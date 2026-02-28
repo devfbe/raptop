@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = ["crates/raptop-core", "crates/raptop-tui", "."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["raptop contributors"]
+license = "MIT"
+repository = "https://github.com/raptop/raptop"
+description = "🦖 A blazing-fast, unified system monitor combining btop + htop + glances"
+
+[workspace.dependencies]
+# Core system info
+sysinfo = "0.34"
+
+# Serialization (for config, snapshots, export)
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# Error handling
+thiserror = "2"
+anyhow = "1"
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+
+# TUI
+ratatui = "0.29"
+crossterm = "0.28"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[package]
+name = "raptop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description.workspace = true
+default-run = "raptop"
+
+[[bin]]
+name = "raptop"
+path = "src/main.rs"
+
+[dependencies]
+raptop-core = { path = "crates/raptop-core" }
+raptop-tui = { path = "crates/raptop-tui" }
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1
