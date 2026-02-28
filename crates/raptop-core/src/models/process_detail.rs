@@ -1,0 +1,312 @@
+//! # 🔍 Process Detail Models
+//!
+//! Deep-dive data structures for a single process, gathered from
+//! `/proc/<pid>/` pseudo-files. Includes cgroups, namespaces,
+//! aggregated memory maps (from `smaps_rollup`), open file descriptor
+//! counts, OOM scores, I/O statistics, and more.
+//!
+//! These structures are intentionally separate from [`ProcessSnapshot`]
+//! because collecting them is expensive (multiple `/proc` reads) and
+//! only needed when the user drills into a specific process.
+
+use serde::{Deserialize, Serialize};
+
+/// 🔍 Full detail view for a single process.
+///
+/// Populated by [`SystemCollector::collect_process_detail`] from various
+/// `/proc/<pid>/*` files. Fields that require elevated privileges and
+/// fail with EPERM are set to `"(not visible without root)"`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::ProcessDetail;
+///
+/// let detail = ProcessDetail::default();
+/// assert_eq!(detail.pid, 0);
+/// assert!(detail.cgroups.is_empty());
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcessDetail {
+    /// Process ID.
+    pub pid: u32,
+
+    /// Full command line (args separated by spaces).
+    /// Sourced from `/proc/PID/cmdline` (null-byte separated).
+    pub cmdline: String,
+
+    /// Resolved executable path (`readlink /proc/PID/exe`).
+    pub exe: String,
+
+    /// Current working directory (`readlink /proc/PID/cwd`).
+    pub cwd: String,
+
+    /// Root directory (`readlink /proc/PID/root`).
+    pub root: String,
+
+    /// Environment variables (`/proc/PID/environ`, null-byte separated).
+    pub environ: Vec<String>,
+
+    // ─── Identity ────────────────────────────────────────────────
+    /// Real UID (first field from `/proc/PID/status` `Uid:` line).
+    pub uid: String,
+
+    /// Real GID (first field from `/proc/PID/status` `Gid:` line).
+    pub gid: String,
+
+    // ─── Threading / scheduling ──────────────────────────────────
+    /// Number of threads (`/proc/PID/status` `Threads:` field).
+    pub threads: u32,
+
+    /// Voluntary context switches (`/proc/PID/status`).
+    pub voluntary_ctxt_switches: u64,
+
+    /// Non-voluntary context switches (`/proc/PID/status`).
+    pub nonvoluntary_ctxt_switches: u64,
+
+    // ─── Cgroups & namespaces ────────────────────────────────────
+    /// Cgroup memberships parsed from `/proc/PID/cgroup`.
+    pub cgroups: Vec<CgroupEntry>,
+
+    /// Namespace inodes from `/proc/PID/ns/*` symlinks.
+    pub namespaces: Vec<NamespaceEntry>,
+
+    // ─── Memory maps (aggregated) ────────────────────────────────
+    /// Aggregated memory map fields from `/proc/PID/smaps_rollup`.
+    /// Includes Rss, Pss, Shared_Clean/Dirty, Private_Clean/Dirty,
+    /// Referenced, Anonymous, Swap, SwapPss, and Locked.
+    pub memory_maps: Vec<MemoryMapEntry>,
+
+    // ─── File descriptors ────────────────────────────────────────
+    /// Number of currently open file descriptors (`/proc/PID/fd/` count).
+    pub open_fds: u32,
+
+    /// File descriptor limit from `/proc/PID/limits`.
+    pub fd_limit: u64,
+
+    // ─── OOM ─────────────────────────────────────────────────────
+    /// OOM score (`/proc/PID/oom_score`). Higher = more likely to be killed.
+    pub oom_score: i32,
+
+    /// OOM score adjustment (`/proc/PID/oom_score_adj`).
+    pub oom_score_adj: i32,
+
+    // ─── I/O statistics ──────────────────────────────────────────
+    /// Total bytes read (from `/proc/PID/io` `read_bytes:`).
+    pub io_read_bytes: u64,
+
+    /// Total bytes written (from `/proc/PID/io` `write_bytes:`).
+    pub io_write_bytes: u64,
+
+    /// Total read system calls (from `/proc/PID/io` `syscr:`).
+    pub io_read_syscalls: u64,
+
+    /// Total write system calls (from `/proc/PID/io` `syscw:`).
+    pub io_write_syscalls: u64,
+
+    // ─── Misc ────────────────────────────────────────────────────
+    /// Login UID from `/proc/PID/loginuid`.
+    pub loginuid: String,
+
+    /// Cpuset from `/proc/PID/cpuset`.
+    pub cpuset: String,
+}
+
+/// 📦 A single cgroup membership entry.
+///
+/// Parsed from `/proc/PID/cgroup`, where each line has the format:
+/// `hierarchy_id:controllers:path`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::CgroupEntry;
+///
+/// let entry = CgroupEntry {
+///     hierarchy_id: 0,
+///     controllers: String::new(),
+///     path: "/user.slice/user-1000.slice".to_string(),
+/// };
+/// assert_eq!(entry.hierarchy_id, 0);
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CgroupEntry {
+    /// Cgroup hierarchy ID (0 for cgroup v2 unified hierarchy).
+    pub hierarchy_id: u32,
+
+    /// Controller names (comma-separated, empty string for cgroup v2).
+    pub controllers: String,
+
+    /// Cgroup path within the hierarchy.
+    pub path: String,
+}
+
+/// 🏷️ A single namespace entry.
+///
+/// Read from `/proc/PID/ns/<type>` symlinks, which point to targets
+/// like `mnt:[4026531840]`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::NamespaceEntry;
+///
+/// let ns = NamespaceEntry {
+///     ns_type: "pid".to_string(),
+///     inode: 4026531836,
+///     value: "pid:[4026531836]".to_string(),
+/// };
+/// assert_eq!(ns.ns_type, "pid");
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NamespaceEntry {
+    /// Namespace type (e.g., "pid", "net", "mnt", "user", "uts", "ipc", "cgroup").
+    pub ns_type: String,
+
+    /// Inode number of this namespace instance. Processes sharing the
+    /// same inode are in the same namespace.
+    pub inode: u64,
+
+    /// Raw symlink target (e.g., `"mnt:[4026531840]"`).
+    pub value: String,
+}
+
+/// 🗺️ A single aggregated memory map entry.
+///
+/// Parsed from `/proc/PID/smaps_rollup`, which provides summary memory
+/// statistics across all mappings. Values are converted from kB to bytes.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::MemoryMapEntry;
+///
+/// let entry = MemoryMapEntry {
+///     key: "Rss".to_string(),
+///     value_bytes: 1024 * 1024 * 50, // 50 MiB
+///     description: "Resident Set Size (physical RAM)".to_string(),
+/// };
+/// assert_eq!(entry.key, "Rss");
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemoryMapEntry {
+    /// Field name (e.g., "Rss", "Pss", "Shared_Clean", "Anonymous").
+    pub key: String,
+
+    /// Value in bytes (converted from the kB values in smaps_rollup).
+    pub value_bytes: u64,
+
+    /// Human-readable description of what this field measures.
+    pub description: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_process_detail_default() {
+        let detail = ProcessDetail::default();
+        assert_eq!(detail.pid, 0);
+        assert!(detail.cmdline.is_empty());
+        assert!(detail.cgroups.is_empty());
+        assert!(detail.namespaces.is_empty());
+        assert!(detail.memory_maps.is_empty());
+        assert_eq!(detail.open_fds, 0);
+        assert_eq!(detail.oom_score, 0);
+    }
+
+    #[test]
+    fn test_cgroup_entry_default() {
+        let entry = CgroupEntry::default();
+        assert_eq!(entry.hierarchy_id, 0);
+        assert!(entry.controllers.is_empty());
+        assert!(entry.path.is_empty());
+    }
+
+    #[test]
+    fn test_namespace_entry_default() {
+        let ns = NamespaceEntry::default();
+        assert!(ns.ns_type.is_empty());
+        assert_eq!(ns.inode, 0);
+        assert!(ns.value.is_empty());
+    }
+
+    #[test]
+    fn test_memory_map_entry_default() {
+        let entry = MemoryMapEntry::default();
+        assert!(entry.key.is_empty());
+        assert_eq!(entry.value_bytes, 0);
+        assert!(entry.description.is_empty());
+    }
+
+    #[test]
+    fn test_process_detail_serialization() {
+        let detail = ProcessDetail {
+            pid: 1234,
+            cmdline: "/usr/bin/test --flag".to_string(),
+            exe: "/usr/bin/test".to_string(),
+            cwd: "/home/user".to_string(),
+            root: "/".to_string(),
+            environ: vec!["PATH=/usr/bin".to_string(), "HOME=/home/user".to_string()],
+            uid: "1000".to_string(),
+            gid: "1000".to_string(),
+            threads: 4,
+            voluntary_ctxt_switches: 1500,
+            nonvoluntary_ctxt_switches: 200,
+            cgroups: vec![CgroupEntry {
+                hierarchy_id: 0,
+                controllers: String::new(),
+                path: "/user.slice".to_string(),
+            }],
+            namespaces: vec![NamespaceEntry {
+                ns_type: "pid".to_string(),
+                inode: 4026531836,
+                value: "pid:[4026531836]".to_string(),
+            }],
+            memory_maps: vec![MemoryMapEntry {
+                key: "Rss".to_string(),
+                value_bytes: 50 * 1024 * 1024,
+                description: "Resident Set Size".to_string(),
+            }],
+            open_fds: 42,
+            fd_limit: 1024,
+            oom_score: 100,
+            oom_score_adj: 0,
+            io_read_bytes: 1_000_000,
+            io_write_bytes: 500_000,
+            io_read_syscalls: 300,
+            io_write_syscalls: 150,
+            loginuid: "1000".to_string(),
+            cpuset: "/".to_string(),
+        };
+
+        let json = serde_json::to_string(&detail).expect("should serialize");
+        assert!(json.contains("1234"));
+        assert!(json.contains("test --flag"));
+        assert!(json.contains("user.slice"));
+        assert!(json.contains("4026531836"));
+        assert!(json.contains("Rss"));
+
+        // Roundtrip
+        let deserialized: ProcessDetail = serde_json::from_str(&json).expect("should deserialize");
+        assert_eq!(deserialized.pid, 1234);
+        assert_eq!(deserialized.threads, 4);
+        assert_eq!(deserialized.cgroups.len(), 1);
+        assert_eq!(deserialized.namespaces.len(), 1);
+    }
+
+    #[test]
+    fn test_cgroup_entry_serialization_roundtrip() {
+        let entry = CgroupEntry {
+            hierarchy_id: 1,
+            controllers: "cpu,cpuacct".to_string(),
+            path: "/docker/abc123".to_string(),
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        let back: CgroupEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.hierarchy_id, 1);
+        assert_eq!(back.controllers, "cpu,cpuacct");
+        assert_eq!(back.path, "/docker/abc123");
+    }
+}

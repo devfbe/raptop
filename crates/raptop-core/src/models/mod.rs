@@ -18,6 +18,7 @@ mod disk;
 mod memory;
 mod network;
 mod process;
+mod process_detail;
 mod sensor;
 mod system;
 
@@ -26,6 +27,7 @@ pub use disk::*;
 pub use memory::*;
 pub use network::*;
 pub use process::*;
+pub use process_detail::*;
 pub use sensor::*;
 pub use system::*;
 
@@ -137,8 +139,7 @@ mod tests {
     fn test_system_snapshot_roundtrip() {
         let snap = SystemSnapshot::default();
         let json = serde_json::to_string(&snap).expect("serialize");
-        let deserialized: SystemSnapshot =
-            serde_json::from_str(&json).expect("deserialize");
+        let deserialized: SystemSnapshot = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(deserialized.uptime_secs, snap.uptime_secs);
     }
 }

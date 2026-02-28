@@ -58,6 +58,10 @@ pub struct ProcessSnapshot {
     pub disk_read_bytes: u64,
     /// Disk written bytes since last refresh.
     pub disk_written_bytes: u64,
+
+    // — Classification —
+    /// Whether this is a kernel thread (ppid == 2 or kthreadd itself).
+    pub is_kernel_thread: bool,
 }
 
 /// 🔄 Process execution state.

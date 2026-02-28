@@ -5,8 +5,12 @@
 //! This binary entry point wires together `raptop-core` (data collection)
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
 
+use std::io;
+
 use anyhow::Result;
 use clap::Parser;
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::execute;
 use tracing_subscriber::EnvFilter;
 
 use raptop_tui::app::App;
@@ -57,14 +61,16 @@ fn main() -> Result<()> {
         "Starting raptop"
     );
 
-    // Initialize terminal
+    // Initialize terminal with mouse capture enabled
     let terminal = ratatui::init();
+    execute!(io::stdout(), EnableMouseCapture)?;
 
     // Create and run the app
     let app = App::new(theme_name, cli.refresh);
     let result = app.run(terminal);
 
     // Restore terminal on exit (always, even on error)
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     ratatui::restore();
 
     result

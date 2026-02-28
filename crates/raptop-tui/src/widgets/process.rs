@@ -233,42 +233,92 @@ pub fn render_processes(
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
         let mem_pct_approx = proc.memory_bytes as f32 / 1_073_741_824.0; // rough GiB for coloring
 
+        // Kernel threads get dimmed styling and a [K] prefix
+        let dim = if proc.is_kernel_thread {
+            Modifier::DIM
+        } else {
+            Modifier::empty()
+        };
+
+        let name_display = if proc.is_kernel_thread {
+            format!("[K] {}", proc.name)
+        } else {
+            proc.name.clone()
+        };
+
         Row::new(vec![
-            Cell::from(proc.pid.to_string()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg)),
-            Cell::from(proc.state.to_string()).style(Style::default().fg(match proc.state {
-                raptop_core::models::ProcessState::Running => theme.cpu_low,
-                raptop_core::models::ProcessState::Zombie => theme.alert_critical,
-                raptop_core::models::ProcessState::Stopped => theme.alert_warning,
-                _ => theme.fg_dim,
-            })),
+            Cell::from(proc.pid.to_string())
+                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg).add_modifier(dim)),
+            Cell::from(proc.state.to_string()).style(
+                Style::default()
+                    .fg(match proc.state {
+                        raptop_core::models::ProcessState::Running => theme.cpu_low,
+                        raptop_core::models::ProcessState::Zombie => theme.alert_critical,
+                        raptop_core::models::ProcessState::Stopped => theme.alert_warning,
+                        _ => theme.fg_dim,
+                    })
+                    .add_modifier(dim),
+            ),
             Cell::from(format!("{:.1}", proc.cpu_percent)).style(
                 Style::default()
-                    .fg(cpu_color)
-                    .add_modifier(if proc.cpu_percent > 50.0 {
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        cpu_color
+                    })
+                    .add_modifier(if proc.cpu_percent > 50.0 && !proc.is_kernel_thread {
                         Modifier::BOLD
                     } else {
-                        Modifier::empty()
+                        dim
                     }),
             ),
-            Cell::from(format_bytes(proc.memory_bytes)).style(Style::default().fg(
-                if mem_pct_approx > 4.0 {
-                    theme.alert_warning
-                } else {
-                    theme.fg
-                },
-            )),
+            Cell::from(format_bytes(proc.memory_bytes)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else if mem_pct_approx > 4.0 {
+                        theme.alert_warning
+                    } else {
+                        theme.fg
+                    })
+                    .add_modifier(dim),
+            ),
             Cell::from(format_bytes(proc.virtual_memory_bytes))
-                .style(Style::default().fg(theme.fg_dim)),
-            Cell::from(proc.thread_count.to_string()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(format_cpu_time(proc.cpu_time_secs)).style(Style::default().fg(theme.fg)),
-            Cell::from(format_bytes(proc.disk_read_bytes))
-                .style(Style::default().fg(theme.disk_read)),
-            Cell::from(format_bytes(proc.disk_written_bytes))
-                .style(Style::default().fg(theme.disk_write)),
-            Cell::from(proc.name.as_str()).style(Style::default().fg(theme.fg_highlight)),
+                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            Cell::from(proc.thread_count.to_string())
+                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            Cell::from(format_cpu_time(proc.cpu_time_secs))
+                .style(Style::default().fg(theme.fg).add_modifier(dim)),
+            Cell::from(format_bytes(proc.disk_read_bytes)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        theme.disk_read
+                    })
+                    .add_modifier(dim),
+            ),
+            Cell::from(format_bytes(proc.disk_written_bytes)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        theme.disk_write
+                    })
+                    .add_modifier(dim),
+            ),
+            Cell::from(name_display).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        theme.fg_highlight
+                    })
+                    .add_modifier(dim),
+            ),
             Cell::from(truncate_command(&proc.command, 40))
-                .style(Style::default().fg(theme.fg_dim)),
+                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
         ])
     });
 

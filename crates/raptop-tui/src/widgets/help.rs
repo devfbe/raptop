@@ -24,6 +24,8 @@ const KEYBINDINGS: &[(&str, &str)] = &[
     ("5", "Network detailed view"),
     ("6", "Process table view"),
     ("7", "Sensor / temperature view"),
+    ("8", "System information (neofetch-style)"),
+    ("9", "Cgroup v2 tree explorer"),
     ("Tab", "Cycle focus between panels"),
     ("↑/k", "Move selection up / scroll up"),
     ("↓/j", "Move selection down / scroll down"),
@@ -32,12 +34,14 @@ const KEYBINDINGS: &[(&str, &str)] = &[
     ("</>", "Change process sort field"),
     ("r", "Reverse sort direction"),
     ("/", "Enter filter mode (processes)"),
-    ("Enter", "Confirm filter / action"),
-    ("Esc", "Cancel filter / close overlay"),
+    ("Enter", "Confirm filter / drill into process detail"),
+    ("Esc", "Cancel filter / go back from detail view"),
     ("t", "Cycle through themes"),
     ("T", "Cycle themes in reverse"),
     ("+/-", "Increase / decrease refresh rate"),
-    ("Space", "Pause / resume auto-refresh"),
+    ("Space", "Pause/resume (or expand/collapse in cgroup)"),
+    ("e", "Expand all (cgroup explorer)"),
+    ("c", "Collapse all (cgroup explorer)"),
 ];
 
 /// ❓ Render the help overlay as a centered popup.

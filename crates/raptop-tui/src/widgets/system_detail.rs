@@ -1,0 +1,201 @@
+//! # 🖥️ System Detail Widget (Neofetch-style)
+//!
+//! Renders a neofetch/fastfetch-inspired OS information panel with
+//! a stylized ASCII logo on the left and system details on the right.
+//! Accessed via key `8` or the `View::System` view.
+
+use ratatui::{
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph},
+    Frame,
+};
+
+use raptop_core::models::SystemInfo;
+
+use crate::theme::{format_bytes, Theme};
+
+/// 🦖 ASCII art logo for the system detail panel.
+const RAPTOP_LOGO: &[&str] = &[
+    r"         __",
+    r"        / _)",
+    r"  _.---'/ /",
+    r" /  ___/ /",
+    r"/ /  __/ /",
+    r"\ \_/ / /",
+    r" \___/_/",
+    r"  {o,o}",
+    r"  |)__)",
+    r"  -'--'-",
+    r"  RAPTOP",
+];
+
+/// 🖥️ Render the neofetch-style system detail panel.
+///
+/// Layout (horizontal split):
+/// - **Left ~30%**: ASCII art logo rendered in the theme's logo color.
+/// - **Right ~70%**: Key-value system info lines with colored labels.
+pub fn render_system_detail(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    info: &SystemInfo,
+    uptime_secs: u64,
+) {
+    let block = Block::default()
+        .title(Line::from(vec![Span::styled(
+            " 🖥️ System Information ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        )]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(theme.border_focused));
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width < 10 || inner.height < 5 {
+        return;
+    }
+
+    // Split: left = ASCII logo, right = info lines
+    let chunks = Layout::horizontal([Constraint::Length(20), Constraint::Min(30)]).split(inner);
+
+    // ─── ASCII logo ──────────────────────────────────────────────
+    let logo_lines: Vec<Line<'_>> = RAPTOP_LOGO
+        .iter()
+        .map(|line| {
+            Line::from(Span::styled(
+                *line,
+                Style::default()
+                    .fg(theme.logo_color)
+                    .add_modifier(Modifier::BOLD),
+            ))
+        })
+        .collect();
+
+    let logo = Paragraph::new(logo_lines);
+    frame.render_widget(logo, chunks[0]);
+
+    // ─── System info lines ───────────────────────────────────────
+    let uptime_str = crate::theme::format_uptime(uptime_secs);
+
+    let gpu_str = if info.gpus.is_empty() || (info.gpus.len() == 1 && info.gpus[0] == "unknown") {
+        "N/A".to_string()
+    } else {
+        info.gpus.join(", ")
+    };
+
+    let info_entries: Vec<(&str, String)> = vec![
+        ("Host", info.hostname.clone()),
+        ("Distro", info.distro.clone()),
+        ("Kernel", info.kernel_version.clone()),
+        ("OS", format!("{} {}", info.os_name, info.os_version)),
+        ("Uptime", uptime_str),
+        (
+            "CPU",
+            format!(
+                "{} ({} cores / {} threads)",
+                info.cpu_brand, info.physical_core_count, info.logical_cpu_count
+            ),
+        ),
+        ("Arch", info.cpu_arch.clone()),
+        ("RAM", format_bytes(info.total_ram_bytes)),
+        ("Swap", format_bytes(info.total_swap_bytes)),
+        ("GPU", gpu_str),
+        ("Shell", info.shell.clone()),
+        ("Terminal", info.terminal.clone()),
+        ("Desktop", info.desktop_env.clone()),
+        ("Locale", info.locale.clone()),
+    ];
+
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(info_entries.len() + 4);
+
+    // Title line
+    lines.push(Line::from(vec![
+        Span::styled(
+            &info.hostname,
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("@", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            &info.distro,
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+
+    // Separator
+    let sep_len = info.hostname.len() + 1 + info.distro.len();
+    lines.push(Line::from(Span::styled(
+        "─".repeat(sep_len.min(inner.width as usize)),
+        Style::default().fg(theme.border),
+    )));
+
+    // Info entries
+    for (label, value) in &info_entries {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{label:>10}"),
+                Style::default()
+                    .fg(theme.logo_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" │ ", Style::default().fg(theme.border)),
+            Span::styled(value.as_str(), Style::default().fg(theme.fg)),
+        ]));
+    }
+
+    // Color palette bar (neofetch-style)
+    lines.push(Line::from(""));
+    let palette_colors = [
+        theme.cpu_low,
+        theme.cpu_mid,
+        theme.cpu_high,
+        theme.mem_used,
+        theme.net_rx,
+        theme.net_tx,
+        theme.disk_read,
+        theme.logo_color,
+    ];
+    let palette_spans: Vec<Span<'_>> = palette_colors
+        .iter()
+        .map(|&color| Span::styled("███", Style::default().fg(color)))
+        .collect();
+    lines.push(Line::from(palette_spans));
+
+    let info_paragraph = Paragraph::new(lines);
+    frame.render_widget(info_paragraph, chunks[1]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_raptop_logo_is_populated() {
+        assert!(RAPTOP_LOGO.len() >= 5);
+        for line in RAPTOP_LOGO {
+            assert!(!line.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_system_detail_with_default_info_no_panic() {
+        // Just ensure the data preparation doesn't panic with default values.
+        let info = SystemInfo::default();
+        let gpu_str = if info.gpus.is_empty() || (info.gpus.len() == 1 && info.gpus[0] == "unknown")
+        {
+            "N/A".to_string()
+        } else {
+            info.gpus.join(", ")
+        };
+        assert_eq!(gpu_str, "N/A");
+    }
+}

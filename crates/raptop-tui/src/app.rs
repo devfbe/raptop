@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
     DefaultTerminal, Frame,
@@ -15,11 +15,14 @@ use ratatui::{
 use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
-    models::{sort_processes, ProcessSnapshot, SystemSnapshot},
+    models::{sort_processes, ProcessDetail, ProcessSnapshot, SystemSnapshot},
 };
 
 use crate::theme::{Theme, ThemeName};
-use crate::widgets::{cpu, disk, header, help, memory, network, process, sensor};
+use crate::widgets::{
+    cgroup_explorer, cpu, disk, header, help, memory, network, process, process_detail, sensor,
+    system_detail,
+};
 
 /// 🖥️ Active view / tab in the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,10 +42,16 @@ pub enum View {
     Process,
     /// Sensor / temperature view.
     Sensor,
+    /// Neofetch-style system information panel.
+    System,
+    /// Cgroup / namespace tree explorer.
+    CgroupExplorer,
+    /// Drill-down detail view for a single process.
+    ProcessDetailView,
 }
 
 impl View {
-    /// Cycle to the next view.
+    /// Cycle to the next view (skips ProcessDetailView — that's only via Enter).
     pub fn next(self) -> Self {
         match self {
             Self::Dashboard => Self::Cpu,
@@ -51,7 +60,11 @@ impl View {
             Self::Disk => Self::Network,
             Self::Network => Self::Process,
             Self::Process => Self::Sensor,
-            Self::Sensor => Self::Dashboard,
+            Self::Sensor => Self::System,
+            Self::System => Self::CgroupExplorer,
+            Self::CgroupExplorer => Self::Dashboard,
+            // ProcessDetailView breaks out of cycle — Esc goes back
+            Self::ProcessDetailView => Self::Process,
         }
     }
 }
@@ -86,6 +99,20 @@ pub struct App {
 
     /// Process table widget state.
     process_state: process::ProcessTableState,
+
+    /// Cgroup explorer widget state.
+    cgroup_state: cgroup_explorer::CgroupExplorerState,
+
+    /// Cached process detail for the drill-down view.
+    selected_process_detail: Option<ProcessDetail>,
+    /// View to return to when pressing Esc from ProcessDetailView.
+    previous_view: Option<View>,
+
+    // ─── Mouse tracking: cached layout areas from last draw ──────
+    /// Area of the process table widget (for click-to-select and scroll).
+    process_area: ratatui::layout::Rect,
+    /// Area of the status bar (for click-to-cycle-theme etc.).
+    status_area: ratatui::layout::Rect,
 }
 
 impl App {
@@ -107,6 +134,11 @@ impl App {
             refresh_interval: Duration::from_millis(refresh_ms),
             should_quit: false,
             process_state: process::ProcessTableState::default(),
+            cgroup_state: cgroup_explorer::CgroupExplorerState::default(),
+            selected_process_detail: None,
+            previous_view: None,
+            process_area: ratatui::layout::Rect::default(),
+            status_area: ratatui::layout::Rect::default(),
         }
     }
 
@@ -133,10 +165,16 @@ impl App {
 
             // Poll for events
             if event::poll(timeout)? {
-                if let Event::Key(key) = event::read()? {
-                    if key.kind == KeyEventKind::Press {
-                        self.handle_key(key.code, key.modifiers);
+                match event::read()? {
+                    Event::Key(key) => {
+                        if key.kind == KeyEventKind::Press {
+                            self.handle_key(key.code, key.modifiers);
+                        }
                     }
+                    Event::Mouse(mouse) => {
+                        self.handle_mouse(mouse.kind, mouse.column, mouse.row);
+                    }
+                    _ => {}
                 }
             }
 
@@ -186,6 +224,13 @@ impl App {
             KeyCode::Esc => {
                 if self.show_help {
                     self.show_help = false;
+                } else if self.view == View::ProcessDetailView {
+                    // Return to the view we came from
+                    self.view = self.previous_view.unwrap_or(View::Process);
+                    self.selected_process_detail = None;
+                    self.previous_view = None;
+                } else if self.view == View::CgroupExplorer || self.view == View::System {
+                    self.view = View::Dashboard;
                 } else {
                     self.should_quit = true;
                 }
@@ -207,17 +252,74 @@ impl App {
             KeyCode::Char('5') => self.view = View::Network,
             KeyCode::Char('6') => self.view = View::Process,
             KeyCode::Char('7') => self.view = View::Sensor,
+            KeyCode::Char('8') => self.view = View::System,
+            KeyCode::Char('9') => {
+                // Refresh cgroup tree when entering the view
+                if self.view != View::CgroupExplorer {
+                    self.cgroup_state.refresh();
+                }
+                self.view = View::CgroupExplorer;
+            }
             KeyCode::Tab => self.view = self.view.next(),
+
+            // ─── Process detail drill-down (Enter) ───────────
+            KeyCode::Enter => {
+                if self.view == View::Process || self.view == View::Dashboard {
+                    let sorted_procs = self.filter_and_sort_processes();
+                    if let Some(pid) = self.process_state.selected_pid(&sorted_procs) {
+                        let detail = self.collector.collect_process_detail(pid);
+                        self.selected_process_detail = Some(detail);
+                        self.previous_view = Some(self.view);
+                        self.view = View::ProcessDetailView;
+                    }
+                }
+            }
 
             // ─── Theme cycling ────────────────────────────────
             KeyCode::Char('t') => self.cycle_theme_forward(),
             KeyCode::Char('T') => self.cycle_theme_backward(),
 
-            // ─── Process navigation ───────────────────────────
-            KeyCode::Down | KeyCode::Char('j') => self.process_state.select_next(),
-            KeyCode::Up | KeyCode::Char('k') => self.process_state.select_previous(),
-            KeyCode::Home | KeyCode::Char('g') => self.process_state.select_first(),
-            KeyCode::End | KeyCode::Char('G') => self.process_state.select_last(),
+            // ─── Cgroup explorer navigation ──────────────────
+            // These keys have special behavior in the cgroup explorer.
+            KeyCode::Down | KeyCode::Char('j') => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.select_next();
+                } else {
+                    self.process_state.select_next();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.select_previous();
+                } else {
+                    self.process_state.select_previous();
+                }
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.selected = 0;
+                    self.cgroup_state.scroll_offset = 0;
+                } else {
+                    self.process_state.select_first();
+                }
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if self.view == View::CgroupExplorer {
+                    if self.cgroup_state.visible_count > 0 {
+                        self.cgroup_state.selected = self.cgroup_state.visible_count - 1;
+                    }
+                } else {
+                    self.process_state.select_last();
+                }
+            }
+
+            // ─── Cgroup expand/collapse ──────────────────────
+            KeyCode::Char('e') if self.view == View::CgroupExplorer => {
+                self.cgroup_state.expand_all();
+            }
+            KeyCode::Char('c') if self.view == View::CgroupExplorer => {
+                self.cgroup_state.collapse_all();
+            }
 
             // ─── Process sorting ──────────────────────────────
             KeyCode::Char('<') | KeyCode::Char(',') => self.process_state.prev_sort_field(),
@@ -243,8 +345,69 @@ impl App {
                 }
             }
 
-            // ─── Pause ───────────────────────────────────────
-            KeyCode::Char(' ') => self.paused = !self.paused,
+            // ─── Pause / Space ────────────────────────────────
+            KeyCode::Char(' ') => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.toggle_expand();
+                } else {
+                    self.paused = !self.paused;
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    /// 🖱️ Handle a mouse event.
+    ///
+    /// Supports scroll wheel on process table, left-click to select a process
+    /// row, and clicking the status bar to cycle themes.
+    fn handle_mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) {
+        match kind {
+            // ─── Scroll wheel on process table / cgroup explorer ─
+            MouseEventKind::ScrollDown => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.select_next();
+                } else if self.process_area.contains((column, row).into()) {
+                    self.process_state.select_next();
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if self.view == View::CgroupExplorer {
+                    self.cgroup_state.select_previous();
+                } else if self.process_area.contains((column, row).into()) {
+                    self.process_state.select_previous();
+                }
+            }
+
+            // ─── Left click ──────────────────────────────────
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                if self.process_area.contains((column, row).into()) {
+                    // Map clicked row to process index.
+                    // process_area includes a 1-row border on each side and a 1-row header.
+                    // So the first data row is at process_area.y + 2 (border + header).
+                    let header_offset = self.process_area.y + 2;
+                    if row >= header_offset {
+                        let clicked_index = (row - header_offset) as usize;
+                        // Account for the current scroll offset in the table state
+                        let offset = self.process_state.table_state.offset();
+                        let absolute_index = offset + clicked_index;
+                        if absolute_index < self.process_state.visible_count {
+                            self.process_state.table_state.select(Some(absolute_index));
+                        }
+                    }
+                } else if self.status_area.contains((column, row).into()) {
+                    // Click on status bar cycles theme forward
+                    self.cycle_theme_forward();
+                }
+            }
+
+            // ─── Right click on status bar cycles backward ───
+            MouseEventKind::Down(crossterm::event::MouseButton::Right) => {
+                if self.status_area.contains((column, row).into()) {
+                    self.cycle_theme_backward();
+                }
+            }
 
             _ => {}
         }
@@ -285,8 +448,11 @@ impl App {
             View::Memory => self.draw_memory_detail(frame, area),
             View::Disk => self.draw_disk_detail(frame, area),
             View::Network => self.draw_network_detail(frame, area),
-            View::Process => self.draw_process_detail(frame, area),
+            View::Process => self.draw_process_full(frame, area),
             View::Sensor => self.draw_sensor_detail(frame, area),
+            View::System => self.draw_system_view(frame, area),
+            View::CgroupExplorer => self.draw_cgroup_explorer(frame, area),
+            View::ProcessDetailView => self.draw_process_detail_view(frame, area),
         }
 
         // Draw help overlay on top if visible
@@ -355,6 +521,9 @@ impl App {
         ])
         .split(body_cols[1]);
 
+        // Cache the process area for mouse hit-testing
+        self.process_area = right_rows[0];
+
         let sorted_procs = self.filter_and_sort_processes();
         process::render_processes(
             frame,
@@ -376,6 +545,7 @@ impl App {
         );
 
         // ─── Status bar ──────────────────────────────────────
+        self.status_area = main_chunks[2];
         self.draw_status_bar(frame, main_chunks[2]);
     }
 
@@ -468,7 +638,7 @@ impl App {
     }
 
     /// Draw full-screen process table view.
-    fn draw_process_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+    fn draw_process_full(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
 
         header::render_header(
@@ -480,6 +650,9 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
         );
+
+        // Cache the process area for mouse hit-testing
+        self.process_area = chunks[1];
 
         let sorted_procs = self.filter_and_sort_processes();
         process::render_processes(
@@ -506,6 +679,75 @@ impl App {
         );
 
         sensor::render_sensors(frame, chunks[1], &self.theme, &self.snapshot.sensors);
+    }
+
+    /// Draw neofetch-style system information view.
+    fn draw_system_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
+
+        header::render_header(
+            frame,
+            chunks[0],
+            &self.theme,
+            &self.snapshot.system_info,
+            &self.snapshot.load_average,
+            self.snapshot.uptime_secs,
+            &self.collector.global_cpu_history,
+        );
+
+        system_detail::render_system_detail(
+            frame,
+            chunks[1],
+            &self.theme,
+            &self.snapshot.system_info,
+            self.snapshot.uptime_secs,
+        );
+    }
+
+    /// Draw the cgroup tree explorer view.
+    fn draw_cgroup_explorer(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
+
+        header::render_header(
+            frame,
+            chunks[0],
+            &self.theme,
+            &self.snapshot.system_info,
+            &self.snapshot.load_average,
+            self.snapshot.uptime_secs,
+            &self.collector.global_cpu_history,
+        );
+
+        cgroup_explorer::render_cgroup_explorer(
+            frame,
+            chunks[1],
+            &self.theme,
+            &mut self.cgroup_state,
+        );
+    }
+
+    /// Draw the process detail drill-down view.
+    fn draw_process_detail_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
+
+        header::render_header(
+            frame,
+            chunks[0],
+            &self.theme,
+            &self.snapshot.system_info,
+            &self.snapshot.load_average,
+            self.snapshot.uptime_secs,
+            &self.collector.global_cpu_history,
+        );
+
+        if let Some(ref detail) = self.selected_process_detail {
+            process_detail::render_process_detail(frame, chunks[1], &self.theme, detail);
+        } else {
+            let msg =
+                ratatui::widgets::Paragraph::new("No process selected. Press Esc to go back.")
+                    .style(ratatui::style::Style::default().fg(self.theme.fg_dim));
+            frame.render_widget(msg, chunks[1]);
+        }
     }
 
     /// Draw the bottom status bar.
@@ -613,7 +855,7 @@ mod tests {
     fn test_view_cycling() {
         assert_eq!(View::Dashboard.next(), View::Cpu);
         assert_eq!(View::Cpu.next(), View::Memory);
-        assert_eq!(View::Sensor.next(), View::Dashboard);
+        assert_eq!(View::Sensor.next(), View::System);
     }
 
     #[test]
