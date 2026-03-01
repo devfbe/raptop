@@ -55,9 +55,9 @@ use crate::theme::{format_bytes, format_bytes_rate, Theme};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkSortField {
     /// Sort by interface name.
+    #[default]
     Interface,
     /// Sort by RX bytes/sec (download rate).
-    #[default]
     RxRate,
     /// Sort by TX bytes/sec (upload rate).
     TxRate,
@@ -452,10 +452,10 @@ mod tests {
     #[test]
     fn test_network_sort_field_cycling() {
         let mut state = NetworkTableState::default();
+        assert_eq!(state.sort_field, NetworkSortField::Interface);
+        state.next_sort_field();
         assert_eq!(state.sort_field, NetworkSortField::RxRate);
         state.next_sort_field();
         assert_eq!(state.sort_field, NetworkSortField::TxRate);
-        state.next_sort_field();
-        assert_eq!(state.sort_field, NetworkSortField::TotalRx);
     }
 }

@@ -438,15 +438,10 @@ fn build_braille_bar_line(
     };
     let label_len = label.len();
 
-    // Percentage suffix — compact format
+    // Percentage suffix — just total usage, clean and minimal.
+    // iowait/steal are visible as colored bar segments.
     let total_used = core.usr_percent + core.sys_percent + core.iowait_percent + core.steal_percent;
-    let mut pct_parts = format!(" {:.0}%", total_used);
-    if core.iowait_percent >= 0.5 {
-        pct_parts = format!(" iow:{:.0}{pct_parts}", core.iowait_percent);
-    }
-    if core.steal_percent >= 0.5 {
-        pct_parts = format!(" stl:{:.0}{pct_parts}", core.steal_percent);
-    }
+    let pct_parts = format!(" {:.0}%", total_used);
     let pct_len = pct_parts.len();
 
     // Bar width in characters
@@ -692,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_braille_bar_iowait_steal_shown_in_pct() {
+    fn test_build_braille_bar_pct_shows_total_only() {
         let core = CpuCoreSnapshot {
             name: "cpu0".to_string(),
             usage_percent: 50.0,
@@ -705,10 +700,11 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         let line = build_braille_bar_line(&core, 80, 4, &theme);
-        // The last span (pct text) should include iow: and stl: labels
+        // Pct text should show only total usage, not iow:/stl: breakdown
         let pct_text = &line.spans.last().unwrap().content;
-        assert!(pct_text.contains("iow:"));
-        assert!(pct_text.contains("stl:"));
+        assert!(pct_text.contains("40%")); // 20+10+5+5 = 40
+        assert!(!pct_text.contains("iow:"));
+        assert!(!pct_text.contains("stl:"));
     }
 
     #[test]

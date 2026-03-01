@@ -1,8 +1,9 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 320
 expression: output
 ---
-╭ 🌐  Network (0) Sort: RX/s ▼ ─────────────────────────────╮
+╭ 🌐  Network (0) Sort: Interface ▼ ────────────────────────╮
 │                                                          │
 │                                                          │
 │                                                          │

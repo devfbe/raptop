@@ -1,11 +1,12 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 297
 expression: output
 ---
-╭ 🌐  Network (2) Sort: RX/s ▼ ───────────────────────────────────────╮
+╭ 🌐  Network (2) Sort: Interface ▼ ──────────────────────────────────╮
 │Interfa RX/s    TX/s    Total  Total T Pkts RX Pkts TX Errs   Drops │
-│eth0    1.4 MiB 244.1 K 9.3 Gi 1.9 GiB 0       0       0      0     │
 │wlan0   488.3 K 97.7 Ki 4.7 Gi 953.7 M 0       0       0      0     │
+│eth0    1.4 MiB 244.1 K 9.3 Gi 1.9 GiB 0       0       0      0     │
 │                                                                    │
 │                                                                    │
 │                                                                    │
