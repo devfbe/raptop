@@ -229,11 +229,30 @@ impl App {
                 break;
             }
 
-            // Refresh data if interval elapsed
+            // Refresh data if interval elapsed.
+            // The refresh can be expensive (sysinfo + /proc parsing), so we
+            // drain any pending events immediately afterwards to keep Ctrl+C
+            // responsive even when the refresh takes hundreds of milliseconds.
             if !self.paused && last_refresh.elapsed() >= self.refresh_interval {
                 self.snapshot = self.collector.refresh();
                 self.alert_engine.evaluate(&self.snapshot);
                 last_refresh = Instant::now();
+
+                // Drain events that arrived during the blocking refresh
+                while event::poll(Duration::ZERO)? {
+                    match event::read()? {
+                        Event::Key(key) if key.kind == KeyEventKind::Press => {
+                            self.handle_key(key.code, key.modifiers);
+                        }
+                        Event::Mouse(mouse) => {
+                            self.handle_mouse(mouse.kind, mouse.column, mouse.row);
+                        }
+                        _ => {}
+                    }
+                }
+                if self.should_quit {
+                    break;
+                }
             }
 
             // Redraw
@@ -644,6 +663,7 @@ impl App {
                         let absolute_index = offset + clicked_index;
                         if absolute_index < self.process_state.visible_count {
                             self.process_state.table_state.select(Some(absolute_index));
+                            self.process_state.tracked_pid = None;
                         }
                     }
                 } else if self.status_area.contains((column, row).into()) {
@@ -1493,5 +1513,44 @@ mod tests {
         let procs = app.filter_and_sort_processes();
         // Should return sorted processes (may be empty in test environment)
         let _ = procs;
+    }
+
+    #[test]
+    fn test_arrow_keys_navigate_process_table() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        assert_eq!(app.view, View::Dashboard);
+
+        // Simulate what the draw loop does: filter_and_sort + set visible_count
+        let procs = app.filter_and_sort_processes();
+        app.process_state.visible_count = procs.len();
+
+        if procs.is_empty() {
+            // No processes in test env — nothing to navigate
+            return;
+        }
+
+        // Initially no selection
+        let before = app.process_state.table_state.selected();
+
+        // Press Down arrow
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        let after = app.process_state.table_state.selected();
+        assert!(
+            after.is_some(),
+            "Down arrow should select a row (before={before:?}, after={after:?})"
+        );
+
+        // Press Down again — should advance
+        let pos1 = app.process_state.table_state.selected().unwrap();
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        let pos2 = app.process_state.table_state.selected().unwrap();
+        if procs.len() > 1 {
+            assert_ne!(pos1, pos2, "Down should move to next row");
+        }
+
+        // Press Up — should go back
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        let pos3 = app.process_state.table_state.selected().unwrap();
+        assert_eq!(pos3, pos1, "Up should return to previous row");
     }
 }

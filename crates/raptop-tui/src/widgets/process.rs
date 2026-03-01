@@ -76,6 +76,8 @@ impl ProcessTableState {
             None => 0,
         };
         self.table_state.select(Some(i));
+        // Clear tracked PID so restore_selection_by_pid won't override us
+        self.tracked_pid = None;
     }
 
     /// Move selection down by one row.
@@ -94,12 +96,15 @@ impl ProcessTableState {
             None => 0,
         };
         self.table_state.select(Some(i));
+        // Clear tracked PID so restore_selection_by_pid won't override us
+        self.tracked_pid = None;
     }
 
     /// Jump to the top of the list.
     pub fn select_first(&mut self) {
         if self.visible_count > 0 {
             self.table_state.select(Some(0));
+            self.tracked_pid = None;
         }
     }
 
@@ -107,6 +112,7 @@ impl ProcessTableState {
     pub fn select_last(&mut self) {
         if self.visible_count > 0 {
             self.table_state.select(Some(self.visible_count - 1));
+            self.tracked_pid = None;
         }
     }
 
