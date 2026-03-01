@@ -851,13 +851,7 @@ impl App {
             &self.collector.global_idle_history,
         );
 
-        memory::render_memory(
-            frame,
-            left_rows[1],
-            &self.theme,
-            &self.snapshot.memory,
-            &self.collector.memory_history,
-        );
+        memory::render_memory(frame, left_rows[1], &self.theme, &self.snapshot.memory);
 
         sensor::render_sensors(
             frame,
@@ -947,13 +941,7 @@ impl App {
             &self.collector.global_cpu_history,
         );
 
-        memory::render_memory(
-            frame,
-            chunks[1],
-            &self.theme,
-            &self.snapshot.memory,
-            &self.collector.memory_history,
-        );
+        memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
     }
 
     /// Draw full-screen disk detail view.

@@ -1,14 +1,12 @@
 //! # 🧮 Memory Widget
 //!
-//! Renders RAM and swap usage with color-coded gauges and sparklines.
-
-use std::collections::VecDeque;
+//! Renders RAM and swap usage with color-coded gauges.
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Gauge, Sparkline},
+    widgets::{Block, BorderType, Borders, Gauge},
     Frame,
 };
 
@@ -17,13 +15,7 @@ use raptop_core::models::MemorySnapshot;
 use crate::theme::{format_bytes, Theme};
 
 /// 🧮 Render the memory and swap panel.
-pub fn render_memory(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    memory: &MemorySnapshot,
-    memory_history: &VecDeque<f32>,
-) {
+pub fn render_memory(frame: &mut Frame, area: Rect, theme: &Theme, memory: &MemorySnapshot) {
     let block = Block::default()
         .title(Line::from(vec![Span::styled(
             " 🧮 Memory ",
@@ -43,7 +35,6 @@ pub fn render_memory(
         Constraint::Length(1), // RAM gauge
         Constraint::Length(1), // Swap label
         Constraint::Length(1), // Swap gauge
-        Constraint::Min(2),    // Sparkline
     ])
     .split(inner);
 
@@ -114,15 +105,6 @@ pub fn render_memory(
         .label("");
 
     frame.render_widget(swap_gauge, chunks[3]);
-
-    // ─── Memory history sparkline ─────────────────────────────────
-    let spark_data: Vec<u64> = memory_history.iter().map(|&v| v as u64).collect();
-    let spark = Sparkline::default()
-        .data(&spark_data)
-        .max(100)
-        .style(Style::default().fg(theme.sparkline_primary));
-
-    frame.render_widget(spark, chunks[4]);
 }
 
 #[cfg(test)]
