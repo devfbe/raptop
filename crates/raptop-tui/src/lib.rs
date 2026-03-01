@@ -9,26 +9,36 @@
 //! ## 🏗️ Architecture
 //!
 //! ```text
-//! ┌───────────────────────────────────────┐
-//! │              raptop-tui               │
-//! │                                       │
-//! │  App ──► draws ──► widgets/           │
-//! │   │                 ├── header         │
-//! │   │                 ├── cpu            │
-//! │   │                 ├── memory         │
-//! │   │                 ├── disk           │
-//! │   │                 ├── network        │
-//! │   │                 ├── process        │
-//! │   │                 ├── sensor         │
-//! │   │                 └── help           │
-//! │   │                                   │
-//! │   └──► theme.rs (7 color themes)      │
-//! └───────────────┬───────────────────────┘
-//!                 │ depends on
-//! ┌───────────────▼───────────────────────┐
-//! │            raptop-core                │
-//! │  SystemCollector → SystemSnapshot     │
-//! └───────────────────────────────────────┘
+//! ┌────────────────────────────────────────────────┐
+//! │                  raptop-tui                     │
+//! │                                                │
+//! │  App ──► draws ──► widgets/ (17 modules)       │
+//! │   │                 ├── header                  │
+//! │   │                 ├── cpu                     │
+//! │   │                 ├── memory                  │
+//! │   │                 ├── disk                    │
+//! │   │                 ├── network                 │
+//! │   │                 ├── process                 │
+//! │   │                 ├── process_detail          │
+//! │   │                 ├── process_tree            │
+//! │   │                 ├── sensor                  │
+//! │   │                 ├── help                    │
+//! │   │                 ├── system_detail           │
+//! │   │                 ├── connections             │
+//! │   │                 ├── battery                 │
+//! │   │                 ├── docker                  │
+//! │   │                 ├── container_detail        │
+//! │   │                 ├── signal_dialog           │
+//! │   │                 └── cgroup_explorer         │
+//! │   │                                            │
+//! │   └──► theme.rs (7 color themes)               │
+//! └────────────────────┬───────────────────────────┘
+//!                      │ depends on
+//! ┌────────────────────▼───────────────────────────┐
+//! │               raptop-core                      │
+//! │  SystemCollector → SystemSnapshot              │
+//! │  AlertEngine (4-tier threshold alerts)         │
+//! └────────────────────────────────────────────────┘
 //! ```
 
 pub mod app;
