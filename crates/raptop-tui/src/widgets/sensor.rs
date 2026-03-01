@@ -73,17 +73,27 @@ pub fn render_sensors(
     ])
     .split(area);
 
+    // Sort sensors alphabetically by label
+    let mut sorted_sensors: Vec<&SensorSnapshot> = sensors.iter().collect();
+    sorted_sensors.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+
     // ─── Sensor table ────────────────────────────────────
-    render_sensor_table(frame, chunks[0], theme, sensors);
+    render_sensor_table(frame, chunks[0], theme, &sorted_sensors);
 
     // ─── Temperature sparklines ──────────────────────────
     if sparkline_height > 0 {
-        render_temp_sparklines(frame, chunks[1], theme, sensors, sensor_temp_history);
+        render_temp_sparklines(
+            frame,
+            chunks[1],
+            theme,
+            &sorted_sensors,
+            sensor_temp_history,
+        );
     }
 }
 
 /// Render the sensor table without sparklines.
-fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[SensorSnapshot]) {
+fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[&SensorSnapshot]) {
     let block = Block::default()
         .title(Line::from(vec![Span::styled(
             " 🌡️ Sensors ",
@@ -159,7 +169,7 @@ fn render_temp_sparklines(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
-    sensors: &[SensorSnapshot],
+    sensors: &[&SensorSnapshot],
     sensor_temp_history: &[(String, VecDeque<f32>)],
 ) {
     let constraints: Vec<Constraint> = sensors

@@ -414,8 +414,10 @@ impl SystemCollector {
                     .exe()
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default();
+                // PID 2 is kthreadd; anything parented to it is a kernel thread.
+                // PID 1 (init/systemd) is a normal userspace process.
                 let is_kernel_thread =
-                    pid_u32 <= 2 || ppid == Some(2) || (ppid == Some(0) && exe_path.is_empty());
+                    pid_u32 == 2 || ppid == Some(2) || (ppid == Some(0) && exe_path.is_empty());
 
                 // Find username for this process
                 let user = proc_info
