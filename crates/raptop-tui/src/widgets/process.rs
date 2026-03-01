@@ -1,7 +1,40 @@
 //! # 📋 Process Table Widget
 //!
+//! ## What it does
+//!
 //! The htop-like core: a sortable, filterable, scrollable process table
 //! with column headers, selection highlighting, and keyboard navigation.
+//!
+//! ## Columns
+//!
+//! PID | User | State | CPU% | **MEM%** | MEM (bytes) | VIRT | THR |
+//! Time | Read | Write | Name | Command
+//!
+//! ## Data source
+//!
+//! Consumes `&[ProcessSnapshot]` from `raptop-core`. The `mem_percent` field
+//! is computed during collection as `(rss / total_mem) * 100`.
+//!
+//! ## Interactions
+//!
+//! - **Up/Down/Home/End** — navigate selection
+//! - **Enter** — drill-down to process detail view
+//! - **p/n/u/s/c/m/d/w/i/r** — sort by column / toggle direction
+//! - **/** — enter filter mode (substring match on name + command)
+//! - **F1–F6** — sort by PID/Name/State/CPU/MEM/User
+//! - **Del/k** — send signal to selected process
+//! - **Mouse click** — select row
+//!
+//! ## PID-based selection stability
+//!
+//! When a process is selected, its PID is tracked. After re-sorting,
+//! `restore_selection_by_pid()` finds the tracked PID's new row index,
+//! so the highlighted process never "jumps" when sort order changes.
+//!
+//! ## Where it's used
+//!
+//! - **Process** view — main panel
+//! - **Overview** view — right column
 
 use ratatui::{
     layout::{Constraint, Rect},
@@ -311,7 +344,7 @@ pub fn render_processes(
                 .fg(theme.fg_highlight)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("em ", Style::default().fg(theme.fg_dim)),
+        Span::styled("em% ", Style::default().fg(theme.fg_dim)),
         Span::styled(
             "d",
             Style::default()
@@ -363,6 +396,7 @@ pub fn render_processes(
         ("User", ProcessSortField::User),
         ("State", ProcessSortField::State),
         ("CPU%", ProcessSortField::CpuPercent),
+        ("MEM%", ProcessSortField::MemPercent),
         ("MEM", ProcessSortField::MemoryBytes),
         ("VIRT", ProcessSortField::MemoryBytes), // shares sort
         ("THR", ProcessSortField::ThreadCount),
@@ -391,7 +425,6 @@ pub fn render_processes(
 
     let rows = processes.iter().map(|proc| {
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
-        let mem_pct_approx = proc.memory_bytes as f32 / 1_073_741_824.0; // rough GiB for coloring
 
         // Kernel threads get dimmed styling and a [K] prefix
         let dim = if proc.is_kernel_thread {
@@ -433,11 +466,29 @@ pub fn render_processes(
                         dim
                     }),
             ),
+            // MEM% — color by threshold
+            Cell::from(format!("{:.1}", proc.mem_percent)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else if proc.mem_percent > 10.0 {
+                        theme.alert_warning
+                    } else if proc.mem_percent > 5.0 {
+                        theme.mem_used
+                    } else {
+                        theme.fg
+                    })
+                    .add_modifier(if proc.mem_percent > 10.0 && !proc.is_kernel_thread {
+                        Modifier::BOLD
+                    } else {
+                        dim
+                    }),
+            ),
             Cell::from(format_bytes(proc.memory_bytes)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
                         theme.fg_dim
-                    } else if mem_pct_approx > 4.0 {
+                    } else if proc.mem_percent > 10.0 {
                         theme.alert_warning
                     } else {
                         theme.fg
@@ -487,6 +538,7 @@ pub fn render_processes(
         Constraint::Length(8),  // User
         Constraint::Length(5),  // State
         Constraint::Length(6),  // CPU%
+        Constraint::Length(6),  // MEM%
         Constraint::Length(9),  // MEM
         Constraint::Length(9),  // VIRT
         Constraint::Length(4),  // THR

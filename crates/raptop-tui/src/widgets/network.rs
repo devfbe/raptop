@@ -1,7 +1,41 @@
-//! # 🌐 Network Widget
+//! # 🌐 Network Widget — Per-Interface Traffic Table + Sparklines
 //!
-//! Renders per-interface network traffic with RX/TX rates, totals,
-//! and sparkline history charts.
+//! ## What it does
+//!
+//! Renders per-interface network traffic as a **selectable, sortable table**
+//! with RX/TX rates, totals, packet counts, and error/drop counters,
+//! plus **sparkline history** charts for the top interfaces:
+//!
+//! ```text
+//! ╭─ 🌐 Network ─────────────────────────────────────────────────╮
+//! │ Interface  RX/s      TX/s      Total RX  Total TX  Errs Drops│
+//! │ eth0       1.2 MiB/s 250 KiB/s 12.3 GiB  3.1 GiB  0    0   │
+//! │ lo         50 KiB/s  50 KiB/s  1.0 GiB   1.0 GiB  0    0   │
+//! │ eth0 ▼RX ▁▂▃▅▇█▇▅▃▂▁   eth0 ▲TX ▁▁▂▃▅▇▆▅▃▂▁              │
+//! ╰──────────────────────────────────────────────────────────────╯
+//! ```
+//!
+//! ## Error/Drop columns
+//!
+//! The `Errs` column sums `rx_errors + tx_errors` and the `Drops` column
+//! sums `rx_drops + tx_drops`. Both turn **red** when > 0 to draw
+//! attention to potential issues.
+//!
+//! ## Data source
+//!
+//! Consumes `&[NetworkSnapshot]` from `raptop-core`. Error/drop counters
+//! are parsed from `/proc/net/dev` during collection.
+//!
+//! ## Interactions
+//!
+//! - **Up/Down** — navigate selection (when Network view is focused)
+//! - **s** — cycle sort field (Interface → RX/s → TX/s)
+//! - **r** — toggle sort direction
+//!
+//! ## Where it's used
+//!
+//! - **Overview** view — right column, below disks
+//! - **Network** view — full-screen
 
 use std::collections::VecDeque;
 
@@ -9,7 +43,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Cell, Row, Sparkline, Table},
+    widgets::{Block, BorderType, Borders, Cell, Row, Sparkline, Table, TableState},
     Frame,
 };
 
@@ -17,10 +51,124 @@ use raptop_core::models::NetworkSnapshot;
 
 use crate::theme::{format_bytes, format_bytes_rate, Theme};
 
+/// Sort fields available for the network table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkSortField {
+    /// Sort by interface name.
+    Interface,
+    /// Sort by RX bytes/sec (download rate).
+    #[default]
+    RxRate,
+    /// Sort by TX bytes/sec (upload rate).
+    TxRate,
+    /// Sort by total received bytes.
+    TotalRx,
+    /// Sort by total transmitted bytes.
+    TotalTx,
+}
+
+impl NetworkSortField {
+    /// All sort fields, in UI cycling order.
+    pub const ALL: &'static [Self] = &[
+        Self::Interface,
+        Self::RxRate,
+        Self::TxRate,
+        Self::TotalRx,
+        Self::TotalTx,
+    ];
+
+    /// Display label for the sort field.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Interface => "Interface",
+            Self::RxRate => "RX/s",
+            Self::TxRate => "TX/s",
+            Self::TotalRx => "Total RX",
+            Self::TotalTx => "Total TX",
+        }
+    }
+}
+
+/// 🌐 State for the network table widget.
+#[derive(Debug, Default)]
+pub struct NetworkTableState {
+    /// Ratatui table state for scroll/selection tracking.
+    pub table_state: TableState,
+    /// Current sort field.
+    pub sort_field: NetworkSortField,
+    /// Sort ascending (true) or descending (false).
+    pub sort_ascending: bool,
+    /// Total visible rows.
+    pub visible_count: usize,
+}
+
+impl NetworkTableState {
+    /// Move selection down.
+    pub fn select_next(&mut self) {
+        if self.visible_count == 0 {
+            return;
+        }
+        let i = self.table_state.selected().map_or(0, |i| {
+            if i + 1 >= self.visible_count {
+                0
+            } else {
+                i + 1
+            }
+        });
+        self.table_state.select(Some(i));
+    }
+
+    /// Move selection up.
+    pub fn select_previous(&mut self) {
+        if self.visible_count == 0 {
+            return;
+        }
+        let i = self.table_state.selected().map_or(0, |i| {
+            if i == 0 {
+                self.visible_count - 1
+            } else {
+                i - 1
+            }
+        });
+        self.table_state.select(Some(i));
+    }
+
+    /// Cycle to next sort field.
+    pub fn next_sort_field(&mut self) {
+        let all = NetworkSortField::ALL;
+        let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
+        self.sort_field = all[(idx + 1) % all.len()];
+    }
+
+    /// Toggle sort direction.
+    pub fn toggle_sort_direction(&mut self) {
+        self.sort_ascending = !self.sort_ascending;
+    }
+}
+
+/// Sort network snapshots according to the current sort configuration.
+fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascending: bool) {
+    nets.sort_by(|a, b| {
+        let ord = match field {
+            NetworkSortField::Interface => a.interface_name.cmp(&b.interface_name),
+            NetworkSortField::RxRate => a.rx_bytes_per_sec.cmp(&b.rx_bytes_per_sec),
+            NetworkSortField::TxRate => a.tx_bytes_per_sec.cmp(&b.tx_bytes_per_sec),
+            NetworkSortField::TotalRx => a.total_rx_bytes.cmp(&b.total_rx_bytes),
+            NetworkSortField::TotalTx => a.total_tx_bytes.cmp(&b.total_tx_bytes),
+        };
+        if ascending {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
 /// 🌐 Render the network traffic panel.
 ///
-/// Shows a table of interfaces with RX/TX rates and totals,
-/// plus sparkline history for the top interfaces.
+/// Shows a selectable, sortable table of interfaces with RX/TX rates,
+/// totals, and error/drop counters, plus sparkline history for the top
+/// interfaces.
 pub fn render_network(
     frame: &mut Frame,
     area: Rect,
@@ -28,14 +176,56 @@ pub fn render_network(
     networks: &[NetworkSnapshot],
     rx_histories: &[(String, VecDeque<u64>)],
     tx_histories: &[(String, VecDeque<u64>)],
+    state: &mut NetworkTableState,
 ) {
+    // Sort a local copy
+    let mut sorted_nets = networks.to_vec();
+    sort_networks(&mut sorted_nets, state.sort_field, state.sort_ascending);
+    state.visible_count = sorted_nets.len();
+
+    // Ensure selection is valid
+    if !sorted_nets.is_empty() && state.table_state.selected().is_none() {
+        state.table_state.select(Some(0));
+    }
+
+    let sort_indicator = if state.sort_ascending { "▲" } else { "▼" };
+
     let block = Block::default()
-        .title(Line::from(vec![Span::styled(
-            " 🌐 Network ",
-            Style::default()
-                .fg(theme.title)
-                .add_modifier(Modifier::BOLD),
-        )]))
+        .title(Line::from(vec![
+            Span::styled(
+                " 🌐 Network ",
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("({}) ", sorted_nets.len()),
+                Style::default().fg(theme.fg_dim),
+            ),
+            Span::styled("Sort: ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                format!("{} {sort_indicator} ", state.sort_field.label()),
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .title_bottom(Line::from(vec![
+            Span::styled(
+                " s",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":sort ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                "r",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":reverse ", Style::default().fg(theme.fg_dim)),
+        ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());
@@ -43,12 +233,12 @@ pub fn render_network(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    if networks.is_empty() {
+    if sorted_nets.is_empty() {
         return;
     }
 
     // Split: table on top, sparklines on bottom
-    let sparkline_count = networks.len().min(4); // Show sparklines for up to 4 interfaces
+    let sparkline_count = sorted_nets.len().min(4);
     let sparkline_height = (sparkline_count as u16 * 3).min(inner.height / 2);
 
     let chunks = Layout::vertical([
@@ -58,27 +248,39 @@ pub fn render_network(
     .split(inner);
 
     // ─── Network table ────────────────────────────────────────────
-    let header_cells = [
-        "Interface",
-        "RX/s",
-        "TX/s",
-        "Total RX",
-        "Total TX",
-        "Pkts RX",
-        "Pkts TX",
-    ]
-    .iter()
-    .map(|h| {
-        Cell::from(*h).style(
+    let column_defs: &[(&str, NetworkSortField)] = &[
+        ("Interface", NetworkSortField::Interface),
+        ("RX/s", NetworkSortField::RxRate),
+        ("TX/s", NetworkSortField::TxRate),
+        ("Total RX", NetworkSortField::TotalRx),
+        ("Total TX", NetworkSortField::TotalTx),
+        ("Pkts RX", NetworkSortField::RxRate), // shares sort
+        ("Pkts TX", NetworkSortField::TxRate), // shares sort
+        ("Errs", NetworkSortField::RxRate),    // no own sort
+        ("Drops", NetworkSortField::RxRate),   // no own sort
+    ];
+
+    let header_cells = column_defs.iter().map(|(label, sort_field)| {
+        let is_active = state.sort_field == *sort_field
+            && !["Pkts RX", "Pkts TX", "Errs", "Drops"].contains(label);
+        let style = if is_active {
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
             Style::default()
                 .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD),
-        )
+                .add_modifier(Modifier::BOLD)
+        };
+        Cell::from(*label).style(style)
     });
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = networks.iter().map(|net| {
+    let rows = sorted_nets.iter().map(|net| {
+        let total_errors = net.rx_errors + net.tx_errors;
+        let total_drops = net.rx_drops + net.tx_drops;
+
         Row::new(vec![
             Cell::from(net.interface_name.as_str()).style(Style::default().fg(theme.fg_highlight)),
             Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
@@ -89,6 +291,16 @@ pub fn render_network(
             Cell::from(format_bytes(net.total_tx_bytes)).style(Style::default().fg(theme.fg)),
             Cell::from(net.rx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
             Cell::from(net.tx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
+            Cell::from(total_errors.to_string()).style(Style::default().fg(if total_errors > 0 {
+                theme.alert_critical
+            } else {
+                theme.fg_dim
+            })),
+            Cell::from(total_drops.to_string()).style(Style::default().fg(if total_drops > 0 {
+                theme.alert_critical
+            } else {
+                theme.fg_dim
+            })),
         ])
     });
 
@@ -100,13 +312,15 @@ pub fn render_network(
         Constraint::Length(10), // Total TX
         Constraint::Length(9),  // Pkts RX
         Constraint::Length(9),  // Pkts TX
+        Constraint::Length(6),  // Errs
+        Constraint::Length(6),  // Drops
     ];
 
     let table = Table::new(rows, widths)
         .header(header)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, chunks[0]);
+    frame.render_stateful_widget(table, chunks[0], &mut state.table_state);
 
     // ─── RX/TX sparklines per interface ───────────────────────────
     if sparkline_height > 0 && !rx_histories.is_empty() {
@@ -116,10 +330,10 @@ pub fn render_network(
         let spark_chunks = Layout::vertical(spark_constraints).split(chunks[1]);
 
         for (i, spark_area) in spark_chunks.iter().enumerate() {
-            if i >= networks.len() {
+            if i >= sorted_nets.len() {
                 break;
             }
-            let iface = &networks[i].interface_name;
+            let iface = &sorted_nets[i].interface_name;
 
             // Split each sparkline row into RX and TX
             let halves =
@@ -180,5 +394,68 @@ mod tests {
     fn test_network_format_rate() {
         assert_eq!(format_bytes_rate(1_048_576), "1.0 MiB/s");
         assert_eq!(format_bytes_rate(0), "0 B/s");
+    }
+
+    #[test]
+    fn test_network_sort_by_rx_rate() {
+        let mut nets = vec![
+            NetworkSnapshot {
+                interface_name: "lo".into(),
+                rx_bytes_per_sec: 100,
+                ..Default::default()
+            },
+            NetworkSnapshot {
+                interface_name: "eth0".into(),
+                rx_bytes_per_sec: 1_000_000,
+                ..Default::default()
+            },
+        ];
+        sort_networks(&mut nets, NetworkSortField::RxRate, false);
+        assert_eq!(nets[0].interface_name, "eth0");
+        assert_eq!(nets[1].interface_name, "lo");
+    }
+
+    #[test]
+    fn test_network_sort_by_interface() {
+        let mut nets = vec![
+            NetworkSnapshot {
+                interface_name: "wlan0".into(),
+                ..Default::default()
+            },
+            NetworkSnapshot {
+                interface_name: "eth0".into(),
+                ..Default::default()
+            },
+        ];
+        sort_networks(&mut nets, NetworkSortField::Interface, true);
+        assert_eq!(nets[0].interface_name, "eth0");
+        assert_eq!(nets[1].interface_name, "wlan0");
+    }
+
+    #[test]
+    fn test_network_table_state_navigation() {
+        let mut state = NetworkTableState {
+            visible_count: 3,
+            ..Default::default()
+        };
+        state.select_next();
+        assert_eq!(state.table_state.selected(), Some(0));
+        state.select_next();
+        assert_eq!(state.table_state.selected(), Some(1));
+        state.select_previous();
+        assert_eq!(state.table_state.selected(), Some(0));
+        // Wrap around
+        state.select_previous();
+        assert_eq!(state.table_state.selected(), Some(2));
+    }
+
+    #[test]
+    fn test_network_sort_field_cycling() {
+        let mut state = NetworkTableState::default();
+        assert_eq!(state.sort_field, NetworkSortField::RxRate);
+        state.next_sort_field();
+        assert_eq!(state.sort_field, NetworkSortField::TxRate);
+        state.next_sort_field();
+        assert_eq!(state.sort_field, NetworkSortField::TotalRx);
     }
 }

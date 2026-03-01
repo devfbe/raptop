@@ -1,12 +1,44 @@
-//! # 🧠 CPU Widget
+//! # 🧠 CPU Widget — usr/sys/idle/iowait/steal Breakdown
 //!
-//! Renders a **usr / sys / idle breakdown** view of CPU usage:
+//! ## What it does
 //!
-//! - **Top**: Three side-by-side line charts showing global user-space,
-//!   system/kernel, and idle time series histories.
+//! Renders a **comprehensive CPU breakdown** with two visualization layers:
+//!
+//! - **Top**: Up to **five** side-by-side line charts showing global time
+//!   series histories for user-space, system/kernel, idle, I/O-wait, and
+//!   steal (hypervisor-stolen) CPU time. When terminal width is limited,
+//!   iowait and steal charts are hidden gracefully.
 //! - **Bottom**: **Horizontal** bar chart showing per-core usage with
-//!   color-segmented bars — the usr portion in one color and the sys
-//!   portion in another, with both percentages **always visible**.
+//!   color-segmented bars — usr, sys, iowait, and steal segments in
+//!   distinct colors, with both percentages **always visible**.
+//!
+//! ## Color legend
+//!
+//! | Metric  | Color              | Meaning                        |
+//! |---------|--------------------|--------------------------------|
+//! | **usr** | cyan-green `#00DCB4` | User-space / application work |
+//! | **sys** | amber `#FFA032`      | Kernel / system overhead      |
+//! | **idle**| dim grey `#646478`   | Nothing happening             |
+//! | **iowait**| rose `#FF6B9D`    | Blocked waiting for disk I/O  |
+//! | **steal** | purple `#B48EFF`   | Stolen by hypervisor (VMs)    |
+//!
+//! ## Data source
+//!
+//! Consumes [`CpuSnapshot`] (from `raptop-core`) which has per-core and
+//! global `usr_percent`, `sys_percent`, `idle_percent`, `iowait_percent`,
+//! and `steal_percent` fields computed from `/proc/stat` deltas.
+//!
+//! History `VecDeque<f32>`s are maintained by `SystemCollector`.
+//!
+//! ## Interactions
+//!
+//! This widget is **read-only** — no selection or key bindings.
+//! It refreshes automatically on each tick.
+//!
+//! ## Where it's used
+//!
+//! - **Overview** view — top-left, main CPU panel
+//! - **System Detail** view — top section
 
 use std::collections::VecDeque;
 
@@ -23,24 +55,28 @@ use raptop_core::models::CpuSnapshot;
 
 use crate::theme::Theme;
 
-/// 🎨 Semantic colors for usr/sys/idle breakdown.
+/// 🎨 Semantic colors for the 5-way CPU breakdown.
 ///
 /// These are fixed RGB values chosen for clarity across all themes:
 /// - **Usr** (user-space): bright cyan-green — normal workload
 /// - **Sys** (kernel): warm amber/orange — kernel overhead
 /// - **Idle**: dim grey — nothing happening
+/// - **Iowait**: rose/pink — blocked on disk I/O
+/// - **Steal**: soft purple — hypervisor stealing cycles
 const USR_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(0, 220, 180);
 const SYS_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(255, 160, 50);
 const IDLE_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(100, 100, 120);
+const IOWAIT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(255, 107, 157);
+const STEAL_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(180, 142, 255);
 
-/// 🧠 Render the CPU panel with usr/sys/idle breakdown.
+/// 🧠 Render the CPU panel with usr/sys/idle/iowait/steal breakdown.
 ///
 /// Layout (vertical split):
-/// - **Top**: Three side-by-side line charts — usr, sys, idle — each showing
-///   the global time series from `/proc/stat` delta computation.
+/// - **Top**: Line charts — usr, sys, idle (always shown), plus iowait and
+///   steal (shown when terminal is wide enough, ≥100 cols inner width).
 /// - **Bottom**: **Horizontal** bar chart showing current per-core usage.
-///   Each bar is color-segmented: usr portion (cyan-green) + sys portion
-///   (amber), with both percentages **always visible** as text labels.
+///   Each bar is color-segmented: usr + sys + iowait + steal + idle.
+#[allow(clippy::too_many_arguments)]
 pub fn render_cpu(
     frame: &mut Frame,
     area: Rect,
@@ -49,6 +85,8 @@ pub fn render_cpu(
     usr_history: &VecDeque<f32>,
     sys_history: &VecDeque<f32>,
     idle_history: &VecDeque<f32>,
+    iowait_history: &VecDeque<f32>,
+    steal_history: &VecDeque<f32>,
 ) {
     let block = Block::default()
         .title(Line::from(vec![
@@ -101,7 +139,7 @@ pub fn render_cpu(
     ])
     .split(inner);
 
-    // ─── Three side-by-side usr/sys/idle charts ──────────────
+    // ─── Breakdown line charts ───────────────────────────────
     render_breakdown_charts(
         frame,
         chunks[0],
@@ -109,6 +147,8 @@ pub fn render_cpu(
         usr_history,
         sys_history,
         idle_history,
+        iowait_history,
+        steal_history,
     );
 
     // ─── Per-core horizontal segmented bar chart ─────────────
@@ -137,11 +177,13 @@ fn compute_bar_area_height(
     needed.clamp(3, max_height.max(3))
 }
 
-/// Render three side-by-side line charts: **usr**, **sys**, **idle**.
+/// Render breakdown line charts: always **usr**, **sys**, **idle**;
+/// plus **iowait** and **steal** if the panel is wide enough (≥100 cols).
 ///
-/// Each chart is a self-contained `Chart` widget with its own y-axis
-/// (0–100%) and colored dataset. The layout splits the area into 3
-/// equal horizontal columns.
+/// The 5-chart layout uses a 3+2 split: first row of 3, second row of 2
+/// would waste vertical space, so instead we use a single row of 5 equal
+/// columns (or 3 if narrow).
+#[allow(clippy::too_many_arguments)]
 fn render_breakdown_charts(
     frame: &mut Frame,
     area: Rect,
@@ -149,24 +191,53 @@ fn render_breakdown_charts(
     usr_history: &VecDeque<f32>,
     sys_history: &VecDeque<f32>,
     idle_history: &VecDeque<f32>,
+    iowait_history: &VecDeque<f32>,
+    steal_history: &VecDeque<f32>,
 ) {
     if area.width < 12 || area.height < 3 {
         return;
     }
 
-    let cols = Layout::horizontal([
-        Constraint::Ratio(1, 3),
-        Constraint::Ratio(1, 3),
-        Constraint::Ratio(1, 3),
-    ])
-    .split(area);
+    // Show 5 charts if we have room (≥100 cols), otherwise 3
+    let show_extended = area.width >= 100;
 
-    render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
-    render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
-    render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+    if show_extended {
+        let cols = Layout::horizontal([
+            Constraint::Ratio(1, 5),
+            Constraint::Ratio(1, 5),
+            Constraint::Ratio(1, 5),
+            Constraint::Ratio(1, 5),
+            Constraint::Ratio(1, 5),
+        ])
+        .split(area);
+
+        render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
+        render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
+        render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+        render_single_chart(
+            frame,
+            cols[3],
+            theme,
+            "iowait",
+            IOWAIT_COLOR,
+            iowait_history,
+        );
+        render_single_chart(frame, cols[4], theme, "steal", STEAL_COLOR, steal_history);
+    } else {
+        let cols = Layout::horizontal([
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+            Constraint::Ratio(1, 3),
+        ])
+        .split(area);
+
+        render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
+        render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
+        render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+    }
 }
 
-/// Render a single line chart for one metric (usr, sys, or idle).
+/// Render a single line chart for one metric (usr, sys, idle, iowait, or steal).
 ///
 /// Handles resize resilience by limiting data points to the available
 /// chart width (braille resolution: `width * 2`).
@@ -247,9 +318,12 @@ fn render_single_chart(
 
 /// Render a **color-segmented horizontal bar chart** for per-core CPU usage.
 ///
-/// Each core gets one row. The bar is split into two segments:
+/// Each core gets one row. The bar is split into segments:
 /// - **Usr** (cyan-green): user-space CPU time
 /// - **Sys** (amber): kernel/system CPU time
+/// - **Iowait** (rose): blocked on disk I/O
+/// - **Steal** (purple): hypervisor-stolen
+/// - **Idle** (dim): remaining idle time
 ///
 /// Both percentages are always printed as text, ensuring visibility
 /// regardless of bar length. Uses manual `Paragraph` rendering for
@@ -262,7 +336,7 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
 
     let block = Block::default()
         .title(Span::styled(
-            " Cores (usr/sys) ",
+            " Cores (usr/sys/iow/stl) ",
             Style::default()
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
@@ -298,12 +372,14 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
 ///
 /// Layout of the line:
 /// ```text
-/// C00 ████████████░░░░░░░░░░░░░░ usr:30% sys:12%
+/// C00 ██████████░░▒▒░░░░░░░░░░░░ usr:30% sys:12% iow:2%
 /// ```
 /// - Label (core name, 3-4 chars)
 /// - Usr segment (filled blocks, USR_COLOR)
 /// - Sys segment (filled blocks, SYS_COLOR)
-/// - Remaining space (empty/dim)
+/// - Iowait segment (filled blocks, IOWAIT_COLOR)
+/// - Steal segment (filled blocks, STEAL_COLOR)
+/// - Remaining space = idle (dim ░)
 /// - Percentage text (always appended at the end)
 fn build_segmented_bar_line(
     core: &raptop_core::models::CpuCoreSnapshot,
@@ -323,9 +399,15 @@ fn build_segmented_bar_line(
     };
     let label_len = label.len();
 
-    // Percentage suffix: " usr:XX% sys:XX%"
-    let pct_text = format!(" {:.0}/{:.0}%", core.usr_percent, core.sys_percent);
-    let pct_len = pct_text.len();
+    // Percentage suffix — only show iowait/steal if non-zero to save space
+    let mut pct_parts = format!(" {:.0}/{:.0}%", core.usr_percent, core.sys_percent);
+    if core.iowait_percent >= 0.5 {
+        pct_parts.push_str(&format!(" iow:{:.0}%", core.iowait_percent));
+    }
+    if core.steal_percent >= 0.5 {
+        pct_parts.push_str(&format!(" stl:{:.0}%", core.steal_percent));
+    }
+    let pct_len = pct_parts.len();
 
     // Bar width = total - label - pct suffix
     let bar_width = w.saturating_sub(label_len + pct_len);
@@ -333,26 +415,27 @@ fn build_segmented_bar_line(
         // Not enough room for a bar; just show label + percentages
         return Line::from(vec![
             Span::styled(label, Style::default().fg(theme.fg_dim)),
-            Span::styled(pct_text, Style::default().fg(theme.fg)),
+            Span::styled(pct_parts, Style::default().fg(theme.fg)),
         ]);
     }
 
     // Compute segment widths (proportional to percentage, out of 100%)
     let usr_blocks = ((core.usr_percent as f64 / 100.0) * bar_width as f64).round() as usize;
     let sys_blocks = ((core.sys_percent as f64 / 100.0) * bar_width as f64).round() as usize;
-    let empty_blocks = bar_width.saturating_sub(usr_blocks + sys_blocks);
-
-    let usr_str: String = "█".repeat(usr_blocks);
-    let sys_str: String = "█".repeat(sys_blocks);
-    let empty_str: String = "░".repeat(empty_blocks);
+    let iow_blocks = ((core.iowait_percent as f64 / 100.0) * bar_width as f64).round() as usize;
+    let stl_blocks = ((core.steal_percent as f64 / 100.0) * bar_width as f64).round() as usize;
+    let filled = (usr_blocks + sys_blocks + iow_blocks + stl_blocks).min(bar_width);
+    let empty_blocks = bar_width.saturating_sub(filled);
 
     Line::from(vec![
         Span::styled(label, Style::default().fg(theme.fg_dim)),
-        Span::styled(usr_str, Style::default().fg(USR_COLOR)),
-        Span::styled(sys_str, Style::default().fg(SYS_COLOR)),
-        Span::styled(empty_str, Style::default().fg(IDLE_COLOR)),
+        Span::styled("█".repeat(usr_blocks), Style::default().fg(USR_COLOR)),
+        Span::styled("█".repeat(sys_blocks), Style::default().fg(SYS_COLOR)),
+        Span::styled("█".repeat(iow_blocks), Style::default().fg(IOWAIT_COLOR)),
+        Span::styled("█".repeat(stl_blocks), Style::default().fg(STEAL_COLOR)),
+        Span::styled("░".repeat(empty_blocks), Style::default().fg(IDLE_COLOR)),
         Span::styled(
-            pct_text,
+            pct_parts,
             Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
         ),
     ])
@@ -463,15 +546,36 @@ mod tests {
             usage_percent: 42.0,
             usr_percent: 30.0,
             sys_percent: 12.0,
+            idle_percent: 56.0,
+            iowait_percent: 1.0,
+            steal_percent: 1.0,
+            frequency_mhz: 3600,
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_segmented_bar_line(&core, 60, 4, &theme);
+        // Line should have 7 spans: label, usr, sys, iowait, steal, idle, pct
+        assert_eq!(line.spans.len(), 7);
+    }
+
+    #[test]
+    fn test_build_segmented_bar_line_no_iowait_steal() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 42.0,
+            usr_percent: 30.0,
+            sys_percent: 12.0,
             idle_percent: 58.0,
             iowait_percent: 0.0,
             steal_percent: 0.0,
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        let line = build_segmented_bar_line(&core, 50, 4, &theme);
-        // Line should have 5 spans: label, usr, sys, empty, pct
-        assert_eq!(line.spans.len(), 5);
+        let line = build_segmented_bar_line(&core, 60, 4, &theme);
+        // Still 7 spans (iowait/steal segments just have 0-width strings)
+        assert_eq!(line.spans.len(), 7);
+        // iowait and steal bar spans should be empty
+        assert_eq!(line.spans[3].content.as_ref(), "");
+        assert_eq!(line.spans[4].content.as_ref(), "");
     }
 
     #[test]
@@ -507,8 +611,28 @@ mod tests {
         let theme = Theme::cyberpunk();
         // When core_count > 16, label uses numeric-only format
         let line = build_segmented_bar_line(&core, 60, 32, &theme);
-        assert_eq!(line.spans.len(), 5);
+        assert_eq!(line.spans.len(), 7);
         // Label should be "15 " (numeric only)
         assert!(line.spans[0].content.contains("15"));
+    }
+
+    #[test]
+    fn test_build_segmented_bar_iowait_steal_shown_in_pct() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 50.0,
+            usr_percent: 20.0,
+            sys_percent: 10.0,
+            idle_percent: 60.0,
+            iowait_percent: 5.0,
+            steal_percent: 5.0,
+            frequency_mhz: 3000,
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_segmented_bar_line(&core, 80, 4, &theme);
+        // The last span (pct text) should include iow: and stl: labels
+        let pct_text = &line.spans.last().unwrap().content;
+        assert!(pct_text.contains("iow:"));
+        assert!(pct_text.contains("stl:"));
     }
 }

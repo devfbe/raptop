@@ -1,8 +1,41 @@
-//! # 🔌 Network Connections Widget
+//! # 🔌 Network Connections Widget — Sortable Socket Table
 //!
-//! Renders active TCP/UDP connections in a sortable, scrollable table
-//! with ss/netstat-style columns: Protocol, Local Address, Remote Address,
-//! State, PID, and Process Name.
+//! ## What it does
+//!
+//! Renders active TCP/UDP connections in a **selectable, sortable** table
+//! with ss/netstat-style columns: Protocol, Local Address, Port, Remote
+//! Address, Port, State, RxQ, TxQ, PID, and Process Name:
+//!
+//! ```text
+//! ╭─ 🔌 Network Connections (42) [▼ State] ──────────────────────╮
+//! │ Proto  Local Addr  Port  Remote Addr   Port  State      RxQ TxQ PID Process│
+//! │ TCP    0.0.0.0     443   0.0.0.0       0     LISTEN     0   0   1234 nginx │
+//! │ TCP    10.0.0.1    52341 93.184.216.34 443   ESTABLISHED 0   128 5678 curl  │
+//! ╰──────────────────────────────────────────────────────────────╯
+//! ```
+//!
+//! ## Queue columns
+//!
+//! `RxQ` and `TxQ` show the kernel socket receive/transmit queue sizes.
+//! Values > 0 are colored **red** (alert_critical) to draw attention to
+//! potential congestion or slow consumers.
+//!
+//! ## Data source
+//!
+//! Consumes `&[NetConnection]` from `raptop-core`. Connections are parsed
+//! from `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/udp`, `/proc/net/udp6`.
+//! Queue sizes come from the `rx_queue`/`tx_queue` columns in those files.
+//!
+//! ## Interactions
+//!
+//! - **Up/Down** — navigate selection
+//! - **s** — cycle sort field (Proto → State → LocalPort → RemotePort → RxQ → TxQ → PID)
+//! - **r** — toggle sort direction
+//! - **l/L** — toggle LISTEN-only filter
+//!
+//! ## Where it's used
+//!
+//! - **Connections** view — full-screen
 
 use ratatui::{
     layout::{Constraint, Rect},
@@ -16,6 +49,52 @@ use raptop_core::models::{NetConnection, NetState};
 
 use crate::theme::Theme;
 
+/// Sort fields available for the connections table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionsSortField {
+    /// Sort by protocol (TCP/UDP).
+    Proto,
+    /// Sort by TCP state.
+    #[default]
+    State,
+    /// Sort by local port.
+    LocalPort,
+    /// Sort by remote port.
+    RemotePort,
+    /// Sort by receive queue size.
+    RxQueue,
+    /// Sort by transmit queue size.
+    TxQueue,
+    /// Sort by PID.
+    Pid,
+}
+
+impl ConnectionsSortField {
+    /// All sort fields, in UI cycling order.
+    pub const ALL: &'static [Self] = &[
+        Self::Proto,
+        Self::State,
+        Self::LocalPort,
+        Self::RemotePort,
+        Self::RxQueue,
+        Self::TxQueue,
+        Self::Pid,
+    ];
+
+    /// Display label for the sort field.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proto => "Proto",
+            Self::State => "State",
+            Self::LocalPort => "LPort",
+            Self::RemotePort => "RPort",
+            Self::RxQueue => "RxQ",
+            Self::TxQueue => "TxQ",
+            Self::Pid => "PID",
+        }
+    }
+}
+
 /// 🔌 State for the network connections view.
 #[derive(Debug, Default)]
 pub struct ConnectionsState {
@@ -27,6 +106,10 @@ pub struct ConnectionsState {
     pub filter_listen_only: bool,
     /// Text filter for process name / address.
     pub filter: String,
+    /// Current sort field.
+    pub sort_field: ConnectionsSortField,
+    /// Sort ascending (true) or descending (false).
+    pub sort_ascending: bool,
 }
 
 impl ConnectionsState {
@@ -53,6 +136,51 @@ impl ConnectionsState {
             .map_or(0, |i| i.saturating_sub(1));
         self.table_state.select(Some(i));
     }
+
+    /// Cycle to next sort field.
+    pub fn next_sort_field(&mut self) {
+        let all = ConnectionsSortField::ALL;
+        let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
+        self.sort_field = all[(idx + 1) % all.len()];
+    }
+
+    /// Toggle sort direction.
+    pub fn toggle_sort_direction(&mut self) {
+        self.sort_ascending = !self.sort_ascending;
+    }
+}
+
+/// Sort connections according to the current sort configuration.
+fn sort_connections(conns: &mut [NetConnection], field: ConnectionsSortField, ascending: bool) {
+    conns.sort_by(|a, b| {
+        let ord = match field {
+            ConnectionsSortField::Proto => a.protocol.to_string().cmp(&b.protocol.to_string()),
+            ConnectionsSortField::State => a.state.to_string().cmp(&b.state.to_string()),
+            ConnectionsSortField::LocalPort => a.local_port.cmp(&b.local_port),
+            ConnectionsSortField::RemotePort => a.remote_port.cmp(&b.remote_port),
+            ConnectionsSortField::RxQueue => a.rx_queue.cmp(&b.rx_queue),
+            ConnectionsSortField::TxQueue => a.tx_queue.cmp(&b.tx_queue),
+            ConnectionsSortField::Pid => a.pid.cmp(&b.pid),
+        };
+        if ascending {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+/// Format a queue size for display — show raw bytes, highlight when > 0.
+fn format_queue(val: u64) -> String {
+    if val == 0 {
+        "0".to_string()
+    } else if val < 1024 {
+        val.to_string()
+    } else if val < 1024 * 1024 {
+        format!("{:.1}K", val as f64 / 1024.0)
+    } else {
+        format!("{:.1}M", val as f64 / (1024.0 * 1024.0))
+    }
 }
 
 /// 🔌 Render the network connections table.
@@ -63,28 +191,6 @@ pub fn render_connections(
     connections: &[NetConnection],
     state: &mut ConnectionsState,
 ) {
-    let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " 🔌 Network Connections ",
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("({}) ", connections.len()),
-                Style::default().fg(theme.fg_dim),
-            ),
-            if state.filter_listen_only {
-                Span::styled("[LISTEN only] ", Style::default().fg(theme.alert_warning))
-            } else {
-                Span::styled("", Style::default())
-            },
-        ]))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
-
     // Filter connections
     let filtered: Vec<&NetConnection> = connections
         .iter()
@@ -111,9 +217,42 @@ pub fn render_connections(
         })
         .collect();
 
-    state.visible_count = filtered.len();
+    // Sort filtered connections: clone into owned vec for sorting
+    let mut sorted: Vec<NetConnection> = filtered.into_iter().cloned().collect();
+    sort_connections(&mut sorted, state.sort_field, state.sort_ascending);
 
-    if filtered.is_empty() {
+    state.visible_count = sorted.len();
+
+    // Sort indicator in title
+    let arrow = if state.sort_ascending { "▲" } else { "▼" };
+
+    let block = Block::default()
+        .title(Line::from(vec![
+            Span::styled(
+                " 🔌 Connections ",
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("({}) ", sorted.len()),
+                Style::default().fg(theme.fg_dim),
+            ),
+            Span::styled(
+                format!("[{}{}] ", arrow, state.sort_field.label()),
+                Style::default().fg(theme.fg_dim),
+            ),
+            if state.filter_listen_only {
+                Span::styled("[LISTEN only] ", Style::default().fg(theme.alert_warning))
+            } else {
+                Span::styled("", Style::default())
+            },
+        ]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
+
+    if sorted.is_empty() {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let msg = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
@@ -131,6 +270,8 @@ pub fn render_connections(
         "Remote Address",
         "Port",
         "State",
+        "RxQ",
+        "TxQ",
         "PID",
         "Process",
     ]
@@ -145,43 +286,79 @@ pub fn render_connections(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = filtered.iter().map(|conn| {
-        let state_color = match conn.state {
-            NetState::Established => theme.alert_ok,
-            NetState::Listen => theme.net_rx,
-            NetState::TimeWait | NetState::FinWait1 | NetState::FinWait2 => theme.alert_careful,
-            NetState::CloseWait | NetState::Close | NetState::LastAck => theme.alert_warning,
-            NetState::SynSent | NetState::SynRecv => theme.alert_careful,
-            NetState::Stateless => theme.fg_dim,
-            _ => theme.fg,
-        };
+    let rows: Vec<Row> = sorted
+        .iter()
+        .map(|conn| {
+            let state_color = match conn.state {
+                NetState::Established => theme.alert_ok,
+                NetState::Listen => theme.net_rx,
+                NetState::TimeWait | NetState::FinWait1 | NetState::FinWait2 => theme.alert_careful,
+                NetState::CloseWait | NetState::Close | NetState::LastAck => theme.alert_warning,
+                NetState::SynSent | NetState::SynRecv => theme.alert_careful,
+                NetState::Stateless => theme.fg_dim,
+                _ => theme.fg,
+            };
 
-        let pid_str = conn.pid.map_or("-".to_string(), |p| p.to_string());
-        let name_str = conn.process_name.as_deref().unwrap_or("-");
+            let pid_str = conn.pid.map_or("-".to_string(), |p| p.to_string());
+            let name_str = conn.process_name.as_deref().unwrap_or("-");
 
-        Row::new(vec![
-            Cell::from(conn.protocol.to_string()).style(Style::default().fg(theme.fg_highlight)),
-            Cell::from(conn.local_addr.as_str()).style(Style::default().fg(theme.fg)),
-            Cell::from(conn.local_port.to_string()).style(Style::default().fg(theme.net_rx)),
-            Cell::from(conn.remote_addr.as_str()).style(Style::default().fg(theme.fg)),
-            Cell::from(conn.remote_port.to_string()).style(Style::default().fg(theme.net_tx)),
-            Cell::from(conn.state.to_string()).style(
-                Style::default()
-                    .fg(state_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Cell::from(pid_str).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(name_str).style(Style::default().fg(theme.fg)),
-        ])
-    });
+            // Queue colors: red when > 0
+            let rxq_color = if conn.rx_queue > 0 {
+                theme.alert_critical
+            } else {
+                theme.fg_dim
+            };
+            let txq_color = if conn.tx_queue > 0 {
+                theme.alert_critical
+            } else {
+                theme.fg_dim
+            };
+
+            Row::new(vec![
+                Cell::from(conn.protocol.to_string())
+                    .style(Style::default().fg(theme.fg_highlight)),
+                Cell::from(conn.local_addr.as_str()).style(Style::default().fg(theme.fg)),
+                Cell::from(conn.local_port.to_string()).style(Style::default().fg(theme.net_rx)),
+                Cell::from(conn.remote_addr.as_str()).style(Style::default().fg(theme.fg)),
+                Cell::from(conn.remote_port.to_string()).style(Style::default().fg(theme.net_tx)),
+                Cell::from(conn.state.to_string()).style(
+                    Style::default()
+                        .fg(state_color)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Cell::from(format_queue(conn.rx_queue)).style(
+                    Style::default()
+                        .fg(rxq_color)
+                        .add_modifier(if conn.rx_queue > 0 {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Cell::from(format_queue(conn.tx_queue)).style(
+                    Style::default()
+                        .fg(txq_color)
+                        .add_modifier(if conn.tx_queue > 0 {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Cell::from(pid_str).style(Style::default().fg(theme.fg_dim)),
+                Cell::from(name_str).style(Style::default().fg(theme.fg)),
+            ])
+        })
+        .collect();
 
     let widths = [
         Constraint::Length(5),  // Proto
-        Constraint::Min(15),    // Local Addr
+        Constraint::Min(12),    // Local Addr
         Constraint::Length(6),  // Local Port
-        Constraint::Min(15),    // Remote Addr
+        Constraint::Min(12),    // Remote Addr
         Constraint::Length(6),  // Remote Port
         Constraint::Length(12), // State
+        Constraint::Length(6),  // RxQ
+        Constraint::Length(6),  // TxQ
         Constraint::Length(7),  // PID
         Constraint::Min(10),    // Process
     ];
@@ -197,12 +374,15 @@ pub fn render_connections(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use raptop_core::models::NetProtocol;
 
     #[test]
     fn test_connections_state_default() {
         let state = ConnectionsState::default();
         assert_eq!(state.visible_count, 0);
         assert!(!state.filter_listen_only);
+        assert_eq!(state.sort_field, ConnectionsSortField::State);
+        assert!(!state.sort_ascending);
     }
 
     #[test]
@@ -217,5 +397,98 @@ mod tests {
         assert_eq!(state.table_state.selected(), Some(1));
         state.select_prev();
         assert_eq!(state.table_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn test_connections_sort_field_cycling() {
+        let mut state = ConnectionsState::default();
+        assert_eq!(state.sort_field, ConnectionsSortField::State);
+
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::LocalPort);
+
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::RemotePort);
+
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::RxQueue);
+
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::TxQueue);
+
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::Pid);
+
+        // Wrap
+        state.next_sort_field();
+        assert_eq!(state.sort_field, ConnectionsSortField::Proto);
+    }
+
+    #[test]
+    fn test_connections_sort_by_local_port() {
+        let mut conns = vec![
+            NetConnection {
+                local_port: 443,
+                ..Default::default()
+            },
+            NetConnection {
+                local_port: 80,
+                ..Default::default()
+            },
+            NetConnection {
+                local_port: 8080,
+                ..Default::default()
+            },
+        ];
+        sort_connections(&mut conns, ConnectionsSortField::LocalPort, true);
+        assert_eq!(conns[0].local_port, 80);
+        assert_eq!(conns[1].local_port, 443);
+        assert_eq!(conns[2].local_port, 8080);
+    }
+
+    #[test]
+    fn test_connections_sort_by_rx_queue_desc() {
+        let mut conns = vec![
+            NetConnection {
+                rx_queue: 0,
+                protocol: NetProtocol::Tcp,
+                ..Default::default()
+            },
+            NetConnection {
+                rx_queue: 4096,
+                protocol: NetProtocol::Tcp,
+                ..Default::default()
+            },
+            NetConnection {
+                rx_queue: 128,
+                protocol: NetProtocol::Tcp,
+                ..Default::default()
+            },
+        ];
+        sort_connections(&mut conns, ConnectionsSortField::RxQueue, false);
+        assert_eq!(conns[0].rx_queue, 4096);
+        assert_eq!(conns[1].rx_queue, 128);
+        assert_eq!(conns[2].rx_queue, 0);
+    }
+
+    #[test]
+    fn test_format_queue_values() {
+        assert_eq!(format_queue(0), "0");
+        assert_eq!(format_queue(512), "512");
+        assert_eq!(format_queue(1024), "1.0K");
+        assert_eq!(format_queue(1536), "1.5K");
+        assert_eq!(format_queue(1048576), "1.0M");
+    }
+
+    #[test]
+    fn test_connections_toggle_sort_direction() {
+        let mut state = ConnectionsState::default();
+        assert!(!state.sort_ascending);
+
+        state.toggle_sort_direction();
+        assert!(state.sort_ascending);
+
+        state.toggle_sort_direction();
+        assert!(!state.sort_ascending);
     }
 }

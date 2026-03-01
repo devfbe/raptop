@@ -1,6 +1,35 @@
 //! # 🖥️ System Info Header Widget
 //!
-//! Renders the top bar with system info, hostname, uptime, and the raptop logo.
+//! Renders the top bar with system info, hostname, uptime, raptop logo,
+//! CPU and memory mini-bars, and process count.
+//!
+//! ## 📐 Layout
+//!
+//! ```text
+//! ╭─ 🦖 RAPTOP ──────────────────────────────────────────────────────────╮
+//! │ hostname OS  🧠 CPU  │ CPU ██████░░ 42.3% │ MEM ████░░ 61% │ Load… │
+//! ╰───────────────────────────────────────────────────────────────────────╯
+//! ```
+//!
+//! ## 📊 Data Sources
+//!
+//! | Field                | Source                                     |
+//! |----------------------|--------------------------------------------|
+//! | `system_info`        | `SystemSnapshot::system_info`              |
+//! | `load_average`       | `SystemSnapshot::load_average`             |
+//! | `uptime_secs`        | `SystemSnapshot::uptime_secs`              |
+//! | `global_cpu_history` | `SystemCollector::global_cpu_history`       |
+//! | `memory`             | `SystemSnapshot::memory`                   |
+//! | `process_count`      | `SystemSnapshot::processes.len()`          |
+//!
+//! ## ⌨️ Interactions
+//!
+//! None — passive display only.
+//!
+//! ## 🗺️ Where It's Used
+//!
+//! Every view renders the header at the top (3 rows). It is the only widget
+//! that is always visible regardless of the active view.
 
 use std::collections::VecDeque;
 
@@ -12,11 +41,15 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{LoadAverage, SystemInfo};
+use raptop_core::models::{LoadAverage, MemorySnapshot, SystemInfo};
 
 use crate::theme::{format_uptime, Theme};
 
 /// 🖥️ Render the system information header bar.
+///
+/// Displays hostname, OS, CPU brand, CPU usage mini-bar, MEM usage mini-bar,
+/// process count, load averages, and system uptime.
+#[allow(clippy::too_many_arguments)]
 pub fn render_header(
     frame: &mut Frame,
     area: Rect,
@@ -25,6 +58,8 @@ pub fn render_header(
     load_average: &LoadAverage,
     uptime_secs: u64,
     global_cpu_history: &VecDeque<f32>,
+    memory: &MemorySnapshot,
+    process_count: usize,
 ) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -47,11 +82,12 @@ pub fn render_header(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    // Split into 3 columns: system info | CPU mini | uptime/load
+    // Split into 4 columns: system info | CPU mini | MEM mini | load/uptime/procs
     let chunks = Layout::horizontal([
-        Constraint::Percentage(40),
         Constraint::Percentage(30),
-        Constraint::Percentage(30),
+        Constraint::Percentage(22),
+        Constraint::Percentage(22),
+        Constraint::Percentage(26),
     ])
     .split(inner);
 
@@ -72,16 +108,16 @@ pub fn render_header(
     ])]);
     frame.render_widget(sys_info, chunks[0]);
 
-    // ─── Middle: Mini CPU sparkline text ──────────────────────────
+    // ─── CPU mini-bar ─────────────────────────────────────────────
     let cpu_val = global_cpu_history.back().copied().unwrap_or(0.0);
     let cpu_color = theme.cpu_color_for_percent(cpu_val);
-    let bar_width = chunks[1].width.saturating_sub(12) as usize;
-    let filled = (cpu_val / 100.0 * bar_width as f32) as usize;
-    let empty = bar_width.saturating_sub(filled);
+    let cpu_bar_width = chunks[1].width.saturating_sub(12) as usize;
+    let cpu_filled = (cpu_val / 100.0 * cpu_bar_width as f32) as usize;
+    let cpu_empty = cpu_bar_width.saturating_sub(cpu_filled);
     let cpu_bar = Line::from(vec![
         Span::styled("CPU ", Style::default().fg(theme.fg_dim)),
-        Span::styled("█".repeat(filled), Style::default().fg(cpu_color)),
-        Span::styled("░".repeat(empty), Style::default().fg(theme.fg_dim)),
+        Span::styled("█".repeat(cpu_filled), Style::default().fg(cpu_color)),
+        Span::styled("░".repeat(cpu_empty), Style::default().fg(theme.fg_dim)),
         Span::styled(
             format!(" {cpu_val:5.1}%"),
             Style::default().fg(cpu_color).bold(),
@@ -89,12 +125,40 @@ pub fn render_header(
     ]);
     frame.render_widget(Paragraph::new(cpu_bar), chunks[1]);
 
-    // ─── Right: Load average + uptime ─────────────────────────────
+    // ─── MEM mini-bar ─────────────────────────────────────────────
+    let mem_pct = if memory.total_bytes > 0 {
+        (memory.used_bytes as f64 / memory.total_bytes as f64 * 100.0) as f32
+    } else {
+        0.0
+    };
+    let mem_color = theme.cpu_color_for_percent(mem_pct); // reuse CPU color gradient
+    let mem_bar_width = chunks[2].width.saturating_sub(11) as usize;
+    let mem_filled = (mem_pct / 100.0 * mem_bar_width as f32) as usize;
+    let mem_empty = mem_bar_width.saturating_sub(mem_filled);
+    let mem_bar = Line::from(vec![
+        Span::styled("MEM ", Style::default().fg(theme.fg_dim)),
+        Span::styled("█".repeat(mem_filled), Style::default().fg(mem_color)),
+        Span::styled("░".repeat(mem_empty), Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!(" {mem_pct:4.0}%"),
+            Style::default().fg(mem_color).bold(),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(mem_bar), chunks[2]);
+
+    // ─── Right: Load average + uptime + process count ─────────────
     let load_line = Line::from(vec![
+        Span::styled(
+            format!("{process_count}"),
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("p ", Style::default().fg(theme.fg_dim)),
         Span::styled("Load ", Style::default().fg(theme.fg_dim)),
         Span::styled(
             format!(
-                "{:.2} {:.2} {:.2}",
+                "{:.1} {:.1} {:.1}",
                 load_average.one, load_average.five, load_average.fifteen
             ),
             Style::default().fg(theme.fg),
@@ -107,7 +171,7 @@ pub fn render_header(
     ]);
     frame.render_widget(
         Paragraph::new(load_line).alignment(Alignment::Right),
-        chunks[2],
+        chunks[3],
     );
 }
 
@@ -118,5 +182,27 @@ mod tests {
     #[test]
     fn test_format_uptime_in_header() {
         assert_eq!(format_uptime(90061), "1d 1h 1m");
+    }
+
+    #[test]
+    fn test_mem_percent_calculation() {
+        let mem = MemorySnapshot {
+            total_bytes: 16_000_000_000,
+            used_bytes: 8_000_000_000,
+            ..Default::default()
+        };
+        let pct = mem.used_bytes as f64 / mem.total_bytes as f64 * 100.0;
+        assert!((pct - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_mem_percent_zero_total() {
+        let mem = MemorySnapshot::default();
+        let pct = if mem.total_bytes > 0 {
+            (mem.used_bytes as f64 / mem.total_bytes as f64 * 100.0) as f32
+        } else {
+            0.0
+        };
+        assert_eq!(pct, 0.0);
     }
 }

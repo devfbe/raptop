@@ -12,13 +12,13 @@ expression: output
 ║╰────────────────────────────────────────────────────────────────────────────────────────────────╯║
 ║╭ Resource Usage ───────────────────────────────╮╭ Cgroup v2 Limits ─────────────────────────────╮║
 ║│         CPU │ 0.1%                            ││     mem.max │ unlimited                       │║
-║│      Memory │ 47.7 MiB (no limit)             ││ mem.current │ 47.7 MiB                        │║
-║│        PIDs │ 1                               ││     cpu.max │ max 100000                      │║
-║│      Net RX │ 0 B                             ││    pids.max │ unlimited                       │║
-║│      Net TX │ 0 B                             ││pids.current │ 1                               │║
-║│    Blk Read │ 0 B                             ││ cgroup path │ /libpod-deadbeef                │║
+║│         CPU │ [░░░░░░░░░░░░░░░░░░░░░░░░░] 0.1%││ mem.current │ 47.7 MiB                        │║
+║│      Memory │ 47.7 MiB (no limit)             ││     cpu.max │ max 100000                      │║
+║│        PIDs │ 1                               ││    pids.max │ unlimited                       │║
+║│      Net RX │ 0 B                             ││pids.current │ 1                               │║
+║│      Net TX │ 0 B                             ││ cgroup path │ /libpod-deadbeef                │║
+║│    Blk Read │ 0 B                             ││                                               │║
 ║│   Blk Write │ 0 B                             ││                                               │║
-║│                                               ││                                               │║
 ║╰───────────────────────────────────────────────╯╰───────────────────────────────────────────────╯║
 ║╭ Processes (1) ─────────────────────────────────────────────────────────────────────────────────╮║
 ║│PID      Name             State      CPU%    Memory    Command                                  │║

@@ -2,6 +2,27 @@
 //!
 //! A modal overlay displaying all keyboard shortcuts and navigation hints.
 //! Rendered as a centered popup on top of the main dashboard.
+//!
+//! ## 📐 Layout
+//!
+//! The popup is wider (70% of screen) and organized into clearly labeled
+//! sections with colored headers. When the content exceeds the visible area
+//! it can be scrolled with Up/Down arrows.
+//!
+//! ## 📊 Data Sources
+//!
+//! None — purely static content (keybinding definitions).
+//!
+//! ## ⌨️ Interactions
+//!
+//! - `?` / `F1` — Toggle visibility.
+//! - `Up`/`Down`/`j`/`k` — Scroll when content overflows.
+//! - `Esc` — Close.
+//!
+//! ## 🗺️ Where It's Used
+//!
+//! Rendered as a modal overlay in `App::draw()` when `show_help == true`.
+//! Visible from every view.
 
 use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout, Rect},
@@ -13,68 +34,83 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-/// Keybinding entry: (key, description).
-const KEYBINDINGS: &[(&str, &str)] = &[
-    // ── General ──────────────────────────────────────────────
-    ("?/F1", "Toggle this help overlay"),
-    ("q/Esc", "Quit raptop"),
-    ("Space", "Pause/resume auto-refresh"),
-    ("t/T", "Cycle themes forward / backward"),
-    ("+/-", "Increase / decrease refresh rate"),
-    ("E", "Export snapshot to JSON file"),
-    // ── Views ────────────────────────────────────────────────
-    ("1", "Dashboard view (all panels)"),
-    ("2", "CPU detailed view"),
-    ("3", "Memory detailed view"),
-    ("4", "Disk detailed view"),
-    ("5", "Network detailed view"),
-    ("6", "Process table view"),
-    ("7", "Sensor / temperature view"),
-    ("8", "System information (neofetch-style)"),
-    ("9", "Cgroup v2 tree explorer"),
-    ("0", "Network connections (ss/netstat)"),
-    ("P", "Process tree (parent-child hierarchy)"),
-    ("B", "Battery / power monitoring"),
-    ("D", "Docker container view"),
-    ("Tab", "Cycle to next view"),
-    // ── Navigation ───────────────────────────────────────────
-    ("↑/k", "Move selection up / scroll up"),
-    ("↓/j", "Move selection down / scroll down"),
-    ("Home/g", "Jump to first item"),
-    ("End/G", "Jump to last item"),
-    ("Enter", "Drill into process detail"),
-    ("Esc", "Go back from detail/sub-view"),
-    // ── Process sorting ──────────────────────────────────────
-    ("</>", "Change process sort field"),
-    ("r", "Reverse sort direction"),
-    ("p", "Sort by PID"),
-    ("n", "Sort by Name"),
-    ("u", "Sort by User"),
-    ("s", "Sort by State"),
-    ("c", "Sort by CPU%"),
-    ("m", "Sort by Memory"),
-    ("d", "Sort by Disk Read"),
-    ("w", "Sort by Disk Write"),
-    ("i", "Sort by CPU Time"),
-    ("F2-F6", "Sort: PID/Name/CPU/MEM/User (any view)"),
-    // ── Process filtering ────────────────────────────────────
-    ("/", "Enter filter mode (processes)"),
-    // ── Signals ──────────────────────────────────────────────
-    ("F9/x", "Send signal to selected process"),
-    // ── Connections view ─────────────────────────────────────
-    ("l/L", "Toggle listen-only filter (connections)"),
-    // ── Tree views ───────────────────────────────────────────
-    ("Space", "Expand/collapse node (tree views)"),
-    ("e", "Expand all (tree views)"),
-    ("c", "Collapse all (tree views)"),
-];
+/// Section entry: either a section header or a keybinding.
+enum HelpEntry {
+    /// A colored section header.
+    Section(&'static str),
+    /// A keybinding: (key, description).
+    Binding(&'static str, &'static str),
+    /// Blank separator line.
+    Blank,
+}
 
-/// ❓ Render the help overlay as a centered popup.
-pub fn render_help(frame: &mut Frame, theme: &Theme) {
+/// All help entries, organized by section.
+fn help_entries() -> Vec<HelpEntry> {
+    vec![
+        HelpEntry::Section("General"),
+        HelpEntry::Binding("?/F1", "Toggle this help overlay"),
+        HelpEntry::Binding("q/Esc", "Quit raptop"),
+        HelpEntry::Binding("Space", "Pause/resume auto-refresh"),
+        HelpEntry::Binding("t/T", "Cycle themes forward / backward"),
+        HelpEntry::Binding("+/-", "Increase / decrease refresh rate"),
+        HelpEntry::Binding("E", "Export snapshot to JSON file"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Views"),
+        HelpEntry::Binding("1", "Dashboard (all panels)"),
+        HelpEntry::Binding("2", "CPU detailed view"),
+        HelpEntry::Binding("3", "Memory detailed view"),
+        HelpEntry::Binding("4", "Disk detailed view"),
+        HelpEntry::Binding("5", "Network detailed view"),
+        HelpEntry::Binding("6", "Process table view"),
+        HelpEntry::Binding("7", "Hardware health (sensors/battery/fans)"),
+        HelpEntry::Binding("8", "System information (neofetch-style)"),
+        HelpEntry::Binding("9", "Cgroup v2 tree explorer"),
+        HelpEntry::Binding("0", "Network connections (ss/netstat)"),
+        HelpEntry::Binding("P", "Process tree (parent-child hierarchy)"),
+        HelpEntry::Binding("B", "Hardware health (alt shortcut)"),
+        HelpEntry::Binding("D", "Docker / Podman container view"),
+        HelpEntry::Binding("Tab", "Cycle to next view"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Navigation"),
+        HelpEntry::Binding("↑/k", "Move selection up"),
+        HelpEntry::Binding("↓/j", "Move selection down"),
+        HelpEntry::Binding("Home/g", "Jump to first item"),
+        HelpEntry::Binding("End/G", "Jump to last item"),
+        HelpEntry::Binding("Enter", "Drill into process/container detail"),
+        HelpEntry::Binding("Esc", "Go back from detail/sub-view"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Process Sorting"),
+        HelpEntry::Binding("</>", "Change sort field"),
+        HelpEntry::Binding("r", "Reverse sort direction"),
+        HelpEntry::Binding("p/n/u", "Sort by PID / Name / User"),
+        HelpEntry::Binding("s/c/m", "Sort by State / CPU% / MEM%"),
+        HelpEntry::Binding("d/w/i", "Sort by DiskR / DiskW / CPUtime"),
+        HelpEntry::Binding("F2-F6", "PID/Name/CPU/MEM/User (any view)"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Table Sorting (views with s/r)"),
+        HelpEntry::Binding("s", "Cycle sort field (Net/Disk/Conn)"),
+        HelpEntry::Binding("r", "Toggle sort direction (Net/Disk/Conn)"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Filtering & Signals"),
+        HelpEntry::Binding("/", "Enter filter mode (processes)"),
+        HelpEntry::Binding("l/L", "Toggle listen-only (connections)"),
+        HelpEntry::Binding("F9/x", "Send signal to selected process"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Tree Views (Cgroup/Process Tree)"),
+        HelpEntry::Binding("Space", "Expand/collapse selected node"),
+        HelpEntry::Binding("e", "Expand all nodes"),
+        HelpEntry::Binding("c", "Collapse all nodes"),
+    ]
+}
+
+/// ❓ Render the help overlay as a centered popup with scroll support.
+///
+/// `scroll_offset` controls how many lines are scrolled from the top.
+pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
     let area = frame.area();
 
-    // Calculate centered popup area (60% width, 85% height)
-    let popup_area = centered_rect(60, 85, area);
+    // Calculate centered popup area (70% width, 85% height)
+    let popup_area = centered_rect(70, 85, area);
 
     // Clear the area behind the popup
     frame.render_widget(Clear, popup_area);
@@ -92,7 +128,7 @@ pub fn render_help(frame: &mut Frame, theme: &Theme) {
         ]))
         .title_bottom(
             Line::from(Span::styled(
-                " Press ? or F1 to close ",
+                " ↑↓ scroll  •  ?/F1/Esc to close ",
                 Style::default().fg(theme.fg_dim),
             ))
             .alignment(Alignment::Center),
@@ -105,10 +141,11 @@ pub fn render_help(frame: &mut Frame, theme: &Theme) {
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
 
-    // Build keybinding lines
-    let mut lines: Vec<Line> = Vec::with_capacity(KEYBINDINGS.len() + 4);
+    // Build lines from entries
+    let entries = help_entries();
+    let mut lines: Vec<Line> = Vec::with_capacity(entries.len() + 4);
 
-    // Header
+    // Title
     lines.push(Line::from(vec![
         Span::styled(
             "  🦖 RAPTOP ",
@@ -116,34 +153,58 @@ pub fn render_help(frame: &mut Frame, theme: &Theme) {
                 .fg(theme.logo_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("— System Monitor", Style::default().fg(theme.fg_dim)),
+        Span::styled("— System Monitor  ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "Themes: cyberpunk · dracula · nord · gruvbox · tokyo-night · catppuccin · matrix",
+            Style::default().fg(theme.fg_dim),
+        ),
     ]));
     lines.push(Line::from(""));
 
-    // Keybindings
-    for (key, desc) in KEYBINDINGS {
-        lines.push(Line::from(vec![
-            Span::styled("  ", Style::default()),
-            Span::styled(
-                format!("{key:>12}"),
-                Style::default()
-                    .fg(theme.fg_highlight)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("  │  ", Style::default().fg(theme.border)),
-            Span::styled(*desc, Style::default().fg(theme.fg)),
-        ]));
+    for entry in &entries {
+        match entry {
+            HelpEntry::Section(title) => {
+                lines.push(Line::from(vec![
+                    Span::styled("  ── ", Style::default().fg(theme.border)),
+                    Span::styled(
+                        *title,
+                        Style::default()
+                            .fg(theme.sparkline_primary)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(" {}", "─".repeat(40)),
+                        Style::default().fg(theme.border),
+                    ),
+                ]));
+            }
+            HelpEntry::Binding(key, desc) => {
+                lines.push(Line::from(vec![
+                    Span::styled("  ", Style::default()),
+                    Span::styled(
+                        format!("{key:>12}"),
+                        Style::default()
+                            .fg(theme.fg_highlight)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("  │  ", Style::default().fg(theme.border)),
+                    Span::styled(*desc, Style::default().fg(theme.fg)),
+                ]));
+            }
+            HelpEntry::Blank => {
+                lines.push(Line::from(""));
+            }
+        }
     }
 
-    // Footer
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![Span::styled(
-        "  Themes: cyberpunk · dracula · nord · gruvbox · tokyo-night · catppuccin · matrix",
-        Style::default().fg(theme.fg_dim),
-    )]));
-
-    let help_text = Paragraph::new(lines);
+    let help_text = Paragraph::new(lines).scroll((scroll_offset, 0));
     frame.render_widget(help_text, inner);
+}
+
+/// Total number of lines in the help content (for scroll bounds).
+pub fn help_line_count() -> u16 {
+    // 2 for title + blank, then each entry is 1 line
+    (2 + help_entries().len()) as u16
 }
 
 /// Calculate a centered rectangle within `outer` at the given percentage size.
@@ -162,15 +223,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_keybindings_are_populated() {
-        assert!(KEYBINDINGS.len() > 10);
+    fn test_help_entries_are_populated() {
+        let entries = help_entries();
+        assert!(entries.len() > 20);
+    }
+
+    #[test]
+    fn test_help_line_count_matches_entries() {
+        let count = help_line_count();
+        assert!(count > 20);
     }
 
     #[test]
     fn test_centered_rect() {
         let outer = Rect::new(0, 0, 100, 50);
         let inner = centered_rect(50, 50, outer);
-        // Should be roughly centered
         assert!(inner.x > 0);
         assert!(inner.y > 0);
         assert!(inner.width <= 50);
@@ -178,10 +245,35 @@ mod tests {
     }
 
     #[test]
-    fn test_keybindings_have_descriptions() {
-        for (key, desc) in KEYBINDINGS {
-            assert!(!key.is_empty(), "Key should not be empty");
-            assert!(!desc.is_empty(), "Description should not be empty");
+    fn test_centered_rect_preserves_containment() {
+        let outer = Rect::new(0, 0, 80, 40);
+        let inner = centered_rect(70, 85, outer);
+        assert!(inner.x + inner.width <= outer.width);
+        assert!(inner.y + inner.height <= outer.height);
+    }
+
+    #[test]
+    fn test_help_entries_sections_have_bindings() {
+        let entries = help_entries();
+        let mut last_was_section = false;
+        let mut section_count = 0;
+        for entry in &entries {
+            match entry {
+                HelpEntry::Section(_) => {
+                    section_count += 1;
+                    last_was_section = true;
+                }
+                HelpEntry::Binding(_, _) => {
+                    last_was_section = false;
+                }
+                HelpEntry::Blank => {}
+            }
         }
+        assert!(section_count >= 5, "Should have at least 5 sections");
+        // last_was_section should be false at the end (no empty section at end)
+        assert!(
+            !last_was_section,
+            "Last entry should not be a section header"
+        );
     }
 }

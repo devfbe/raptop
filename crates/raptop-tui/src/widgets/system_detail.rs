@@ -1,8 +1,37 @@
 //! # 🖥️ System Detail Widget (Neofetch-style)
 //!
-//! Renders a neofetch/fastfetch-inspired OS information panel with
-//! a stylized ASCII logo on the left and system details on the right.
-//! Accessed via key `8` or the `View::System` view.
+//! Renders a neofetch/fastfetch-inspired OS information panel with a stylized
+//! ASCII dinosaur logo on the left and key-value system details on the right.
+//!
+//! ## Data source
+//!
+//! Consumes [`SystemInfo`](raptop_core::models::SystemInfo) from `raptop-core`,
+//! which aggregates hostname, distro, kernel, CPU brand, RAM, GPU, shell,
+//! terminal, desktop environment, locale, and uptime into a single struct.
+//!
+//! ## Interaction
+//!
+//! This panel is **read-only** — no scrolling, sorting, or selection state.
+//! It is accessed via key `8` on the dashboard or by switching to
+//! [`View::System`](crate::app::View::System).
+//!
+//! ## Layout
+//!
+//! ```text
+//! ╔═══════════════════════════════════════════════════════╗
+//! ║  ASCII logo (14 cols)  │  hostname@distro            ║
+//! ║                        │  ──────────────              ║
+//! ║                        │   Host │ ...                 ║
+//! ║                        │ Distro │ ...                 ║
+//! ║                        │    ... │ ...                 ║
+//! ║                        │  ███ palette bar             ║
+//! ╚═══════════════════════════════════════════════════════╝
+//! ```
+//!
+//! ## Where it's used
+//!
+//! Rendered by [`App::draw`](crate::app::App) when the active view is
+//! `View::System`. The entry point is [`render_system_detail`].
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -62,7 +91,7 @@ pub fn render_system_detail(
     }
 
     // Split: left = ASCII logo, right = info lines
-    let chunks = Layout::horizontal([Constraint::Length(20), Constraint::Min(30)]).split(inner);
+    let chunks = Layout::horizontal([Constraint::Length(14), Constraint::Min(30)]).split(inner);
 
     // ─── ASCII logo ──────────────────────────────────────────────
     let logo_lines: Vec<Line<'_>> = RAPTOP_LOGO

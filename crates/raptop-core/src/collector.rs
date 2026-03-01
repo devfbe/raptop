@@ -80,6 +80,10 @@ pub struct SystemCollector {
     pub global_sys_history: VecDeque<f32>,
     /// Global idle CPU usage history (idle+iowait %).
     pub global_idle_history: VecDeque<f32>,
+    /// Global I/O-wait CPU usage history (%).
+    pub global_iowait_history: VecDeque<f32>,
+    /// Global steal CPU usage history (hypervisor-stolen %).
+    pub global_steal_history: VecDeque<f32>,
 
     /// Previous `/proc/stat` per-core raw counters for delta computation.
     prev_cpu_times: Vec<CpuTimes>,
@@ -129,6 +133,8 @@ impl SystemCollector {
             global_usr_history: VecDeque::with_capacity(history_depth),
             global_sys_history: VecDeque::with_capacity(history_depth),
             global_idle_history: VecDeque::with_capacity(history_depth),
+            global_iowait_history: VecDeque::with_capacity(history_depth),
+            global_steal_history: VecDeque::with_capacity(history_depth),
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
             prev_disk_io: std::collections::HashMap::new(),
@@ -1700,6 +1706,18 @@ impl SystemCollector {
             self.global_idle_history.pop_front();
         }
         self.global_idle_history.push_back(cpu.global_idle_percent);
+
+        if self.global_iowait_history.len() >= self.history_depth {
+            self.global_iowait_history.pop_front();
+        }
+        self.global_iowait_history
+            .push_back(cpu.global_iowait_percent);
+
+        if self.global_steal_history.len() >= self.history_depth {
+            self.global_steal_history.pop_front();
+        }
+        self.global_steal_history
+            .push_back(cpu.global_steal_percent);
 
         // Per-core
         if self.cpu_history.len() != cpu.cores.len() {

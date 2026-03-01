@@ -1,11 +1,31 @@
-//! # 🔍 Process Detail Widget
+//! # 🔍 Process Detail Panel
 //!
-//! A drill-down view for a single process showing all the rich data
-//! gathered from `/proc/<pid>/*`: command line, environment, cgroups,
-//! namespaces, memory maps, I/O stats, OOM scores, and open FDs.
+//! A comprehensive drill-down widget for a single Linux process, displaying
+//! all the rich data gathered from `/proc/<pid>/*` pseudo-files.
 //!
-//! Activated by pressing Enter on a selected process in the table,
-//! or by double-clicking a process row.
+//! ## 📊 Data consumed
+//!
+//! The panel renders a [`ProcessDetail`] struct which includes:
+//! - **Identity** 🪪 — PID, cmdline, exe path, cwd, root, UID/GID, login UID
+//! - **Memory maps** 🗺️ — Aggregated `smaps_rollup` entries (Rss, Pss, Shared, Private, Swap, …)
+//! - **I/O stats** 💾 — Read/write bytes and syscall counts from `/proc/PID/io`
+//! - **OOM info** ☠️ — OOM score (0-1000) with visual gauge bar and adjustment value
+//! - **File descriptors** 📂 — Open FD count vs. limit, with visual gauge bar
+//! - **Threading** 🧵 — Thread count, voluntary/involuntary context switches
+//! - **Cgroups** 📦 — Hierarchy IDs, controllers, and paths from `/proc/PID/cgroup`
+//! - **Namespaces** 🏷️ — Type, inode, and raw symlink value from `/proc/PID/ns/*`
+//! - **Environment** 🌍 — Preview of environment variables from `/proc/PID/environ`
+//!
+//! ## ⌨️ Interactions
+//!
+//! - **Enter** on a process row in the main table opens this panel
+//! - **Esc** returns to the process table
+//! - The panel is read-only; future versions may add scrolling for long lists
+//!
+//! ## 🧩 Where it's used
+//!
+//! Rendered by the main TUI app when `AppState::mode == ViewMode::ProcessDetail`.
+//! The outer frame draws a double-bordered box with the PID in the title bar.
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -21,12 +41,13 @@ use crate::theme::{format_bytes, Theme};
 
 /// 🔍 Render the full process detail view.
 ///
-/// The view is split into sections:
-/// - **Top**: Process identity (PID, cmdline, exe, cwd, uid/gid)
-/// - **Middle-left**: Memory map summary (smaps_rollup)
-/// - **Middle-right**: I/O stats, OOM, FD info, context switches
-/// - **Bottom-left**: Cgroup memberships
-/// - **Bottom-right**: Namespace inodes
+/// The view uses a content-adaptive layout:
+/// - **Top**: Process identity (PID, cmdline, exe, cwd, uid/gid) — fixed height
+/// - **Middle-left**: Memory map summary (smaps_rollup) — flexible
+/// - **Middle-left-bottom**: Cgroup memberships — adaptive to content
+/// - **Middle-right-top**: I/O stats, OOM gauge, FD gauge — fixed height
+/// - **Middle-right-bottom**: Namespace inodes — flexible
+/// - **Bottom**: Environment variable preview — adaptive to content
 pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
     let outer_block = Block::default()
         .title(Line::from(vec![
@@ -58,11 +79,17 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
         return;
     }
 
+    // Adaptive environment height: at least 4, at most 8, sized to content
+    let environ_height = (detail.environ.len() + 3).clamp(4, 8) as u16;
+
+    // Adaptive cgroup height: at least 4, sized to content + borders + header
+    let cgroup_height = (detail.cgroups.len() + 3).max(4) as u16;
+
     // Main vertical layout: identity, body, environ
     let main_chunks = Layout::vertical([
-        Constraint::Length(8), // Identity section
-        Constraint::Min(10),   // Body (memory + stats + cgroups + ns)
-        Constraint::Length(6), // Environment preview
+        Constraint::Length(8),              // Identity section (6 lines + borders)
+        Constraint::Min(10),                // Body (memory + stats + cgroups + ns)
+        Constraint::Length(environ_height), // Environment preview (adaptive)
     ])
     .split(inner);
 
@@ -73,16 +100,22 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
     let body_cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(main_chunks[1]);
 
-    // Left body: memory maps + cgroups
-    let left_rows = Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)])
-        .split(body_cols[0]);
+    // Left body: memory maps (flexible) + cgroups (adaptive)
+    let left_rows = Layout::vertical([
+        Constraint::Min(8),                // Memory maps table (flexible)
+        Constraint::Length(cgroup_height), // Cgroups (adaptive to content)
+    ])
+    .split(body_cols[0]);
 
     render_memory_maps(frame, left_rows[0], theme, detail);
     render_cgroups(frame, left_rows[1], theme, detail);
 
-    // Right body: stats + namespaces
-    let right_rows = Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(body_cols[1]);
+    // Right body: stats (fixed) + namespaces (flexible)
+    let right_rows = Layout::vertical([
+        Constraint::Length(16), // Stats (14 lines + 2 borders)
+        Constraint::Min(6),     // Namespaces (flexible)
+    ])
+    .split(body_cols[1]);
 
     render_stats(frame, right_rows[0], theme, detail);
     render_namespaces(frame, right_rows[1], theme, detail);
@@ -216,7 +249,7 @@ fn render_memory_maps(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Pro
     frame.render_widget(table, area);
 }
 
-/// Render I/O, OOM, FD, threading stats.
+/// Render I/O, OOM, FD, threading stats with visual gauge bars.
 fn render_stats(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
     let block = Block::default()
         .title(Span::styled(
@@ -254,22 +287,36 @@ fn render_stats(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDe
     let vol_cs_str = detail.voluntary_ctxt_switches.to_string();
     let invol_cs_str = detail.nonvoluntary_ctxt_switches.to_string();
 
-    let lines = vec![
+    let mut lines = vec![
         make_kv_line("Threads", &threads_str, theme),
         make_kv_line("Open FDs", &fd_ratio, theme),
-        Line::from(vec![
-            Span::styled(
-                format!("{:>12}", "OOM Score"),
-                Style::default()
-                    .fg(theme.logo_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" │ ", Style::default().fg(theme.border)),
-            Span::styled(
-                format!("{} (adj: {})", detail.oom_score, detail.oom_score_adj),
-                Style::default().fg(oom_color).add_modifier(Modifier::BOLD),
-            ),
-        ]),
+    ];
+
+    // FD gauge bar (only when limit > 0)
+    if let Some(fd_gauge) = make_fd_gauge_line(detail.open_fds, detail.fd_limit, theme, inner.width)
+    {
+        lines.push(fd_gauge);
+    }
+
+    // OOM Score text line
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{:>12}", "OOM Score"),
+            Style::default()
+                .fg(theme.logo_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" │ ", Style::default().fg(theme.border)),
+        Span::styled(
+            format!("{} (adj: {})", detail.oom_score, detail.oom_score_adj),
+            Style::default().fg(oom_color).add_modifier(Modifier::BOLD),
+        ),
+    ]));
+
+    // OOM gauge bar
+    lines.push(make_oom_gauge_line(detail.oom_score, theme, inner.width));
+
+    lines.extend([
         make_kv_line("IO Read", &io_read_str, theme),
         make_kv_line("IO Write", &io_write_str, theme),
         make_kv_line("Read Calls", &read_calls_str, theme),
@@ -277,7 +324,7 @@ fn render_stats(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDe
         make_kv_line("Vol CS", &vol_cs_str, theme),
         make_kv_line("Invol CS", &invol_cs_str, theme),
         make_kv_line("Cpuset", &detail.cpuset, theme),
-    ];
+    ]);
 
     let paragraph = Paragraph::new(lines);
     frame.render_widget(paragraph, inner);
@@ -388,7 +435,7 @@ fn render_namespaces(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Proc
 
     let rows = detail.namespaces.iter().map(|ns| {
         let inode_str = if ns.inode == 0 {
-            "—".to_string()
+            "\u{2014}".to_string()
         } else {
             ns.inode.to_string()
         };
@@ -465,9 +512,112 @@ fn make_kv_line<'a>(label: &'a str, value: &'a str, theme: &'a Theme) -> Line<'a
                 .fg(theme.logo_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" │ ", Style::default().fg(theme.border)),
+        Span::styled(" \u{2502} ", Style::default().fg(theme.border)),
         Span::styled(value, Style::default().fg(theme.fg)),
     ])
+}
+
+/// Build a gauge bar line for OOM score (0-1000).
+///
+/// Renders a horizontal bar like:
+/// ```text
+///          OOM │ [████████░░░░░░░░░░░░] 200/1000
+/// ```
+///
+/// Color thresholds:
+/// - 0-200: `theme.alert_ok`
+/// - 201-500: `theme.alert_warning`
+/// - 501-1000: `theme.alert_critical`
+fn make_oom_gauge_line(oom_score: i32, theme: &Theme, width: u16) -> Line<'_> {
+    let bar_width = (width as usize).saturating_sub(20); // space for label + value
+    if bar_width < 4 {
+        return Line::from("");
+    }
+
+    let ratio = (oom_score.max(0) as f64 / 1000.0).min(1.0);
+    let filled = ((ratio * bar_width as f64) as usize).min(bar_width);
+    let empty = bar_width - filled;
+
+    let color = if oom_score > 500 {
+        theme.alert_critical
+    } else if oom_score > 200 {
+        theme.alert_warning
+    } else {
+        theme.alert_ok
+    };
+
+    Line::from(vec![
+        Span::styled(
+            format!("{:>12}", "OOM"),
+            Style::default()
+                .fg(theme.logo_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" \u{2502} ", Style::default().fg(theme.border)),
+        Span::styled("[", Style::default().fg(theme.fg_dim)),
+        Span::styled("\u{2588}".repeat(filled), Style::default().fg(color)),
+        Span::styled("\u{2591}".repeat(empty), Style::default().fg(theme.fg_dim)),
+        Span::styled("] ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!("{}/1000", oom_score),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
+/// Build a gauge bar line for FD usage.
+///
+/// Renders a horizontal bar like:
+/// ```text
+///          FDs │ [██████████░░░░░░░░░░] 42/1024
+/// ```
+///
+/// Returns `None` when `fd_limit` is zero (limit unknown).
+///
+/// Color thresholds (by percentage of limit used):
+/// - < 50%: `theme.alert_ok`
+/// - 50-80%: `theme.alert_warning`
+/// - > 80%: `theme.alert_critical`
+fn make_fd_gauge_line(open_fds: u32, fd_limit: u64, theme: &Theme, width: u16) -> Option<Line<'_>> {
+    if fd_limit == 0 {
+        return None;
+    }
+
+    let bar_width = (width as usize).saturating_sub(24);
+    if bar_width < 4 {
+        return None;
+    }
+
+    let ratio = (open_fds as f64 / fd_limit as f64).min(1.0);
+    let filled = ((ratio * bar_width as f64) as usize).min(bar_width);
+    let empty = bar_width - filled;
+    let percent = ratio * 100.0;
+
+    let color = if percent > 80.0 {
+        theme.alert_critical
+    } else if percent > 50.0 {
+        theme.alert_warning
+    } else {
+        theme.alert_ok
+    };
+
+    Some(Line::from(vec![
+        Span::styled(
+            format!("{:>12}", "FDs"),
+            Style::default()
+                .fg(theme.logo_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" \u{2502} ", Style::default().fg(theme.border)),
+        Span::styled("[", Style::default().fg(theme.fg_dim)),
+        Span::styled("\u{2588}".repeat(filled), Style::default().fg(color)),
+        Span::styled("\u{2591}".repeat(empty), Style::default().fg(theme.fg_dim)),
+        Span::styled("] ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!("{}/{}", open_fds, fd_limit),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+    ]))
 }
 
 #[cfg(test)]
@@ -535,5 +685,74 @@ mod tests {
             format!("{}", detail.open_fds)
         };
         assert_eq!(fd_ratio, "42 / 1024");
+    }
+
+    #[test]
+    fn test_oom_gauge_low_score_uses_ok_color() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let line = make_oom_gauge_line(50, &theme, 60);
+
+        // Should have 7 spans: label, separator, [, filled, empty, ], value
+        assert_eq!(line.spans.len(), 7);
+
+        // The filled portion (index 3) should use alert_ok for low scores
+        let filled_style = line.spans[3].style;
+        assert_eq!(filled_style.fg, Some(theme.alert_ok));
+
+        // The value text (index 6) should also use alert_ok
+        let value_style = line.spans[6].style;
+        assert_eq!(value_style.fg, Some(theme.alert_ok));
+
+        // Value text should contain the score
+        assert!(line.spans[6].content.contains("50/1000"));
+    }
+
+    #[test]
+    fn test_oom_gauge_high_score_uses_critical_color() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let line = make_oom_gauge_line(800, &theme, 60);
+
+        assert_eq!(line.spans.len(), 7);
+
+        // The filled portion (index 3) should use alert_critical for high scores
+        let filled_style = line.spans[3].style;
+        assert_eq!(filled_style.fg, Some(theme.alert_critical));
+
+        // The value text (index 6) should also use alert_critical
+        let value_style = line.spans[6].style;
+        assert_eq!(value_style.fg, Some(theme.alert_critical));
+
+        assert!(line.spans[6].content.contains("800/1000"));
+    }
+
+    #[test]
+    fn test_fd_gauge_zero_limit_returns_none() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let result = make_fd_gauge_line(42, 0, &theme, 60);
+        assert!(
+            result.is_none(),
+            "FD gauge should return None when fd_limit is 0"
+        );
+    }
+
+    #[test]
+    fn test_fd_gauge_high_usage_uses_critical_color() {
+        let theme = crate::theme::Theme::cyberpunk();
+        // 900/1000 = 90% usage, well above the 80% critical threshold
+        let result = make_fd_gauge_line(900, 1000, &theme, 60);
+        assert!(result.is_some(), "FD gauge should render when limit > 0");
+
+        let line = result.unwrap();
+        assert_eq!(line.spans.len(), 7);
+
+        // The filled portion (index 3) should use alert_critical for >80% usage
+        let filled_style = line.spans[3].style;
+        assert_eq!(filled_style.fg, Some(theme.alert_critical));
+
+        // The value text (index 6) should also use alert_critical
+        let value_style = line.spans[6].style;
+        assert_eq!(value_style.fg, Some(theme.alert_critical));
+
+        assert!(line.spans[6].content.contains("900/1000"));
     }
 }

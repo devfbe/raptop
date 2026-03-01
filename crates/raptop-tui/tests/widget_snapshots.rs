@@ -233,7 +233,8 @@ fn snapshot_disk_multiple() {
     ];
 
     let output = render_to_string(70, 12, |frame| {
-        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[]);
+        let mut state = disk::DiskTableState::default();
+        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[], &mut state);
     });
 
     insta::assert_snapshot!("disk_multiple", output);
@@ -245,7 +246,8 @@ fn snapshot_disk_empty() {
     let disks: Vec<DiskSnapshot> = vec![];
 
     let output = render_to_string(60, 6, |frame| {
-        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[]);
+        let mut state = disk::DiskTableState::default();
+        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[], &mut state);
     });
 
     insta::assert_snapshot!("disk_empty", output);
@@ -280,7 +282,16 @@ fn snapshot_network_active() {
     let tx_hist: Vec<(String, VecDeque<u64>)> = vec![];
 
     let output = render_to_string(70, 12, |frame| {
-        network::render_network(frame, frame.area(), &theme, &nets, &rx_hist, &tx_hist);
+        let mut state = network::NetworkTableState::default();
+        network::render_network(
+            frame,
+            frame.area(),
+            &theme,
+            &nets,
+            &rx_hist,
+            &tx_hist,
+            &mut state,
+        );
     });
 
     insta::assert_snapshot!("network_active", output);
@@ -294,7 +305,16 @@ fn snapshot_network_empty() {
     let tx_hist: Vec<(String, VecDeque<u64>)> = vec![];
 
     let output = render_to_string(60, 6, |frame| {
-        network::render_network(frame, frame.area(), &theme, &nets, &rx_hist, &tx_hist);
+        let mut state = network::NetworkTableState::default();
+        network::render_network(
+            frame,
+            frame.area(),
+            &theme,
+            &nets,
+            &rx_hist,
+            &tx_hist,
+            &mut state,
+        );
     });
 
     insta::assert_snapshot!("network_empty", output);
@@ -324,7 +344,18 @@ fn snapshot_header() {
     let cpu_hist: VecDeque<f32> = VecDeque::new();
 
     let output = render_to_string(100, 3, |frame| {
-        header::render_header(frame, frame.area(), &theme, &sys, &load, 3661, &cpu_hist);
+        let mem = MemorySnapshot::default();
+        header::render_header(
+            frame,
+            frame.area(),
+            &theme,
+            &sys,
+            &load,
+            3661,
+            &cpu_hist,
+            &mem,
+            42,
+        );
     });
 
     insta::assert_snapshot!("header", output);
@@ -371,6 +402,8 @@ fn snapshot_cpu_dual_core() {
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
     let idle_hist: VecDeque<f32> = VecDeque::new();
+    let iowait_hist: VecDeque<f32> = VecDeque::new();
+    let steal_hist: VecDeque<f32> = VecDeque::new();
 
     let output = render_to_string(80, 20, |frame| {
         cpu::render_cpu(
@@ -381,6 +414,8 @@ fn snapshot_cpu_dual_core() {
             &usr_hist,
             &sys_hist,
             &idle_hist,
+            &iowait_hist,
+            &steal_hist,
         );
     });
 
@@ -415,6 +450,8 @@ fn snapshot_cpu_eight_cores() {
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
     let idle_hist: VecDeque<f32> = VecDeque::new();
+    let iowait_hist: VecDeque<f32> = VecDeque::new();
+    let steal_hist: VecDeque<f32> = VecDeque::new();
 
     let output = render_to_string(80, 30, |frame| {
         cpu::render_cpu(
@@ -425,6 +462,8 @@ fn snapshot_cpu_eight_cores() {
             &usr_hist,
             &sys_hist,
             &idle_hist,
+            &iowait_hist,
+            &steal_hist,
         );
     });
 
@@ -456,6 +495,8 @@ fn snapshot_cpu_idle() {
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
     let idle_hist: VecDeque<f32> = VecDeque::new();
+    let iowait_hist: VecDeque<f32> = VecDeque::new();
+    let steal_hist: VecDeque<f32> = VecDeque::new();
 
     let output = render_to_string(80, 16, |frame| {
         cpu::render_cpu(
@@ -466,6 +507,8 @@ fn snapshot_cpu_idle() {
             &usr_hist,
             &sys_hist,
             &idle_hist,
+            &iowait_hist,
+            &steal_hist,
         );
     });
 
@@ -563,7 +606,7 @@ fn snapshot_help_dialog() {
     let theme = Theme::cyberpunk();
 
     let output = render_to_string(80, 30, |frame| {
-        help::render_help(frame, &theme);
+        help::render_help(frame, &theme, 0);
     });
 
     insta::assert_snapshot!("help_dialog", output);

@@ -1,7 +1,49 @@
-//! # 🌳 Process Tree Widget
+//! # 🌳 Process Tree Widget — Hierarchical Process Viewer
 //!
-//! Renders the process hierarchy as an indented tree with expand/collapse
-//! support, showing parent-child relationships via ppid.
+//! ## What it does
+//!
+//! Renders the process hierarchy as an indented tree with **proper
+//! Unicode tree-drawing characters** and expand/collapse support:
+//!
+//! ```text
+//! ╭─ 🌳 Process Tree (142 procs) ────────────────────────────────╮
+//! │       PID  User     CPU%  MEM%  MEM       State  Name        │
+//! │ ▼     1    root     0.0   0.1   12.3 MiB  S      systemd     │
+//! │ ├─▼   400  root     0.0   0.2   28.0 MiB  S      systemd-jo  │
+//! │ │ └── 401  root     0.0   0.0   1.2 MiB   S      sd-journal  │
+//! │ ├─►   500  root     0.0   0.1   8.4 MiB   S      sshd        │
+//! │ └─▼   600  user     2.3   1.5   240 MiB   S      firefox     │
+//! │   ├── 601  user     5.1   3.2   512 MiB   S      Web Content │
+//! │   └── 602  user     0.8   0.5   80 MiB    S      GPU Process │
+//! ╰──────────────────────────────────────────────────────────────╯
+//! ```
+//!
+//! Tree-drawing characters used:
+//! - `├──` — child with more siblings below
+//! - `└──` — last child in group
+//! - `│  ` — continuation line from ancestor
+//! - `   ` — no continuation (ancestor was last child)
+//! - `▼` — expanded node with children
+//! - `►` — collapsed node with children
+//!
+//! ## Data source
+//!
+//! Consumes `&[ProcessSnapshot]` from `raptop-core`. Builds the tree
+//! from `pid`/`ppid` relationships. Children are sorted by CPU%
+//! descending within each group.
+//!
+//! ## Interactions
+//!
+//! - **Up/Down** — navigate selection
+//! - **Space** — toggle expand/collapse on selected node
+//! - **e** — expand all nodes
+//! - **c** — collapse all nodes
+//! - **Enter** — drill-down to process detail view
+//! - **F9/x** — send signal to selected process
+//!
+//! ## Where it's used
+//!
+//! - **Tree** view — full-screen process tree
 
 use ratatui::{
     layout::{Constraint, Rect},
@@ -26,6 +68,11 @@ pub struct TreeNode {
     pub expanded: bool,
     /// Whether this node has children.
     pub has_children: bool,
+    /// Whether this node is the last child of its parent.
+    pub is_last_child: bool,
+    /// For each ancestor depth 1..=depth, whether that ancestor was the
+    /// last child of *its* parent. Used to decide `│` vs ` ` continuation.
+    pub ancestor_is_last: Vec<bool>,
 }
 
 /// 🌳 State for the process tree view.
@@ -106,15 +153,20 @@ impl ProcessTreeState {
 }
 
 /// Build the visible tree nodes from a flat process list.
+///
+/// This function performs a DFS traversal, computing for each node
+/// whether it's the last sibling and what the ancestor chain looks
+/// like — information needed to draw proper tree lines.
 pub fn build_tree(
     processes: &[ProcessSnapshot],
     expanded: &std::collections::HashSet<u32>,
     show_kernel_threads: bool,
 ) -> Vec<TreeNode> {
+    use std::collections::{HashMap, HashSet};
+
     // Build parent-child map
-    let mut children_map: std::collections::HashMap<u32, Vec<&ProcessSnapshot>> =
-        std::collections::HashMap::new();
-    let pid_set: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    let mut children_map: HashMap<u32, Vec<&ProcessSnapshot>> = HashMap::new();
+    let pid_set: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
 
     for proc in processes {
         if !show_kernel_threads && proc.is_kernel_thread {
@@ -152,11 +204,15 @@ pub fn build_tree(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    /// DFS helper that tracks the ancestor "is_last" chain for tree-line drawing.
+    #[allow(clippy::too_many_arguments)]
     fn dfs(
         pid: u32,
         depth: usize,
-        children_map: &std::collections::HashMap<u32, Vec<&ProcessSnapshot>>,
-        expanded: &std::collections::HashSet<u32>,
+        is_last: bool,
+        ancestor_is_last: &[bool],
+        children_map: &HashMap<u32, Vec<&ProcessSnapshot>>,
+        expanded: &HashSet<u32>,
         nodes: &mut Vec<TreeNode>,
         proc: &ProcessSnapshot,
     ) {
@@ -168,22 +224,105 @@ pub fn build_tree(
             depth,
             expanded: is_expanded,
             has_children,
+            is_last_child: is_last,
+            ancestor_is_last: ancestor_is_last.to_vec(),
         });
 
         if is_expanded {
             if let Some(children) = children_map.get(&pid) {
-                for child in children {
-                    dfs(child.pid, depth + 1, children_map, expanded, nodes, child);
+                let count = children.len();
+                for (i, child) in children.iter().enumerate() {
+                    let child_is_last = i == count - 1;
+                    // Build ancestor chain for the child: our chain + our own is_last status
+                    let mut child_ancestors = ancestor_is_last.to_vec();
+                    child_ancestors.push(is_last);
+                    dfs(
+                        child.pid,
+                        depth + 1,
+                        child_is_last,
+                        &child_ancestors,
+                        children_map,
+                        expanded,
+                        nodes,
+                        child,
+                    );
                 }
             }
         }
     }
 
-    for root in &roots {
-        dfs(root.pid, 0, &children_map, expanded, &mut nodes, root);
+    let root_count = roots.len();
+    for (i, root) in roots.iter().enumerate() {
+        let is_last = i == root_count - 1;
+        dfs(
+            root.pid,
+            0,
+            is_last,
+            &[],
+            &children_map,
+            expanded,
+            &mut nodes,
+            root,
+        );
     }
 
     nodes
+}
+
+/// Build the tree-drawing prefix string for a node.
+///
+/// The prefix consists of:
+/// 1. Continuation lines from ancestors (`│  ` or `   `)
+/// 2. Branch connector (`├─` or `└─`)
+/// 3. Expand/collapse icon (`▼`/`►` or `─` for leaves)
+///
+/// Root nodes (depth 0) only get the expand/collapse icon.
+fn build_tree_prefix(node: &TreeNode) -> String {
+    let mut prefix = String::new();
+
+    if node.depth == 0 {
+        // Root node — just the expand/collapse icon
+        if node.has_children {
+            prefix.push(if node.expanded { '▼' } else { '►' });
+            prefix.push(' ');
+        } else {
+            prefix.push_str("  ");
+        }
+        return prefix;
+    }
+
+    // Ancestor continuation lines (for depth 1+, draw from depth 0's children)
+    // ancestor_is_last[i] tells us if the ancestor at depth i was the last child
+    // We need continuation lines for depths 1..depth-1 (skip depth 0 since root
+    // doesn't have a branch line)
+    for d in 1..node.depth {
+        if d <= node.ancestor_is_last.len() {
+            if node.ancestor_is_last[d - 1] {
+                prefix.push_str("   "); // ancestor was last child, no continuation
+            } else {
+                prefix.push_str("│  "); // ancestor has more siblings, draw line
+            }
+        } else {
+            prefix.push_str("   ");
+        }
+    }
+
+    // Branch connector for this node
+    if node.is_last_child {
+        prefix.push_str("└─");
+    } else {
+        prefix.push_str("├─");
+    }
+
+    // Expand/collapse icon
+    if node.has_children {
+        prefix.push(if node.expanded { '▼' } else { '►' });
+    } else {
+        prefix.push('─');
+    }
+    prefix.push(' ');
+
+    prefix
 }
 
 /// 🌳 Render the process tree.
@@ -273,7 +412,7 @@ pub fn render_process_tree(
         return nodes;
     }
 
-    let header_cells = ["", "PID", "User", "CPU%", "MEM", "State", "Name"]
+    let header_cells = ["", "PID", "User", "CPU%", "MEM%", "MEM", "State", "Name"]
         .iter()
         .map(|h| {
             Cell::from(*h).style(
@@ -288,27 +427,26 @@ pub fn render_process_tree(
     let rows = nodes.iter().map(|node| {
         let proc = &node.process;
 
-        // Build tree indent prefix
-        let indent = "  ".repeat(node.depth);
-        let expand_icon = if node.has_children {
-            if node.expanded {
-                "▼ "
-            } else {
-                "► "
-            }
-        } else {
-            "  "
-        };
-        let tree_prefix = format!("{indent}{expand_icon}");
+        // Build proper tree-drawing prefix
+        let tree_prefix = build_tree_prefix(node);
 
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
 
         Row::new(vec![
-            Cell::from(tree_prefix).style(Style::default().fg(theme.border)),
+            Cell::from(tree_prefix).style(Style::default().fg(theme.border_focused)),
             Cell::from(proc.pid.to_string()).style(Style::default().fg(theme.fg_dim)),
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg)),
             Cell::from(format!("{:.1}", proc.cpu_percent))
                 .style(Style::default().fg(cpu_color).add_modifier(Modifier::BOLD)),
+            Cell::from(format!("{:.1}", proc.mem_percent)).style(Style::default().fg(
+                if proc.mem_percent > 10.0 {
+                    theme.alert_warning
+                } else if proc.mem_percent > 5.0 {
+                    theme.mem_used
+                } else {
+                    theme.fg
+                },
+            )),
             Cell::from(format_bytes(proc.memory_bytes)).style(Style::default().fg(theme.mem_used)),
             Cell::from(proc.state.to_string()).style(Style::default().fg(theme.fg_dim)),
             Cell::from(proc.name.as_str()).style(
@@ -324,6 +462,7 @@ pub fn render_process_tree(
         Constraint::Length(8),  // PID
         Constraint::Length(10), // User
         Constraint::Length(7),  // CPU%
+        Constraint::Length(6),  // MEM%
         Constraint::Length(9),  // MEM
         Constraint::Length(5),  // State
         Constraint::Min(15),    // Name
@@ -380,6 +519,8 @@ mod tests {
         assert_eq!(nodes[0].process.pid, 1);
         assert_eq!(nodes[0].depth, 0);
         assert!(nodes[0].has_children);
+        // Last child of init should have is_last_child = true
+        assert!(nodes[nodes.len() - 1].is_last_child);
     }
 
     #[test]
@@ -418,5 +559,115 @@ mod tests {
         assert_eq!(state.table_state.selected(), Some(1));
         state.select_prev();
         assert_eq!(state.table_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn test_tree_prefix_root_expanded() {
+        let node = TreeNode {
+            process: ProcessSnapshot {
+                pid: 1,
+                name: "init".into(),
+                ..Default::default()
+            },
+            depth: 0,
+            expanded: true,
+            has_children: true,
+            is_last_child: true,
+            ancestor_is_last: vec![],
+        };
+        assert_eq!(build_tree_prefix(&node), "▼ ");
+    }
+
+    #[test]
+    fn test_tree_prefix_root_collapsed() {
+        let node = TreeNode {
+            process: ProcessSnapshot {
+                pid: 1,
+                name: "init".into(),
+                ..Default::default()
+            },
+            depth: 0,
+            expanded: false,
+            has_children: true,
+            is_last_child: true,
+            ancestor_is_last: vec![],
+        };
+        assert_eq!(build_tree_prefix(&node), "► ");
+    }
+
+    #[test]
+    fn test_tree_prefix_leaf_root() {
+        let node = TreeNode {
+            process: ProcessSnapshot::default(),
+            depth: 0,
+            expanded: false,
+            has_children: false,
+            is_last_child: true,
+            ancestor_is_last: vec![],
+        };
+        assert_eq!(build_tree_prefix(&node), "  ");
+    }
+
+    #[test]
+    fn test_tree_prefix_first_child() {
+        let node = TreeNode {
+            process: ProcessSnapshot::default(),
+            depth: 1,
+            expanded: false,
+            has_children: false,
+            is_last_child: false,
+            ancestor_is_last: vec![true], // parent was last root
+        };
+        // depth=1: no continuation lines, branch = ├─, leaf = ─
+        assert_eq!(build_tree_prefix(&node), "├── ");
+    }
+
+    #[test]
+    fn test_tree_prefix_last_child() {
+        let node = TreeNode {
+            process: ProcessSnapshot::default(),
+            depth: 1,
+            expanded: false,
+            has_children: false,
+            is_last_child: true,
+            ancestor_is_last: vec![true],
+        };
+        assert_eq!(build_tree_prefix(&node), "└── ");
+    }
+
+    #[test]
+    fn test_tree_prefix_nested_with_continuation() {
+        // Grandchild where parent is NOT last child → should show │
+        let node = TreeNode {
+            process: ProcessSnapshot::default(),
+            depth: 2,
+            expanded: false,
+            has_children: true,
+            is_last_child: true,
+            ancestor_is_last: vec![
+                false, // root is not last root
+                false, // parent is not last child
+            ],
+        };
+        // depth=2: continuation for depth 1 ancestor (not last → │  ), branch = └─, has_children+collapsed = ►
+        assert_eq!(build_tree_prefix(&node), "│  └─► ");
+    }
+
+    #[test]
+    fn test_tree_prefix_nested_no_continuation() {
+        // Grandchild where parent IS last child → should show spaces
+        let node = TreeNode {
+            process: ProcessSnapshot::default(),
+            depth: 2,
+            expanded: true,
+            has_children: true,
+            is_last_child: false,
+            ancestor_is_last: vec![
+                true, // root is last root
+                true, // parent is last child
+            ],
+        };
+        // depth=2: continuation for depth 1 ancestor (last → "   "), branch = ├─, expanded = ▼
+        assert_eq!(build_tree_prefix(&node), "   ├─▼ ");
     }
 }

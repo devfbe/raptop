@@ -2,10 +2,10 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╭ 💾  Disks ──────────────────────────────────────────────────────────╮
-│Device   Mount      FS    Size  Used  Avail  Use%  Bar   Read  Write│
-│nvme0n1p /          ext4  465.7 232.8 232.8  50.0% █████ 143.1 76.3 │
-│sda1     /data      btrfs 1.8 T 1.4 T 465.7  75.0% █████ 47.7  19.1 │
+╭ 💾  Disks [▼Use% ] ─────────────────────────────────────────────────╮
+│Device   Mount      FS    Kind Size Used  Avai Use%  Bar  Read  Writ│
+│sda1     /data      btrfs HDD  1.8  1.4 T 465. 75.0% ████ 47.7  19.1│
+│nvme0n1p /          ext4  SSD  465. 232.8 232. 50.0% ████ 143.1 76.3│
 │                                                                    │
 │                                                                    │
 │                                                                    │

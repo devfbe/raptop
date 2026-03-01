@@ -301,8 +301,8 @@ cargo nextest run --workspace
 cargo clippy --workspace -- -D warnings
 ```
 
-Current test coverage: **211 tests** across both crates — 94 unit tests, 12 doc tests,
-38 widget snapshot tests (via [insta](https://insta.rs)), and 67 model/collector tests.
+Current test coverage: **292 tests** across both crates — 132 TUI unit tests, 38 widget
+snapshot tests (via [insta](https://insta.rs)), 97 core unit tests, and 25 doc tests.
 All 17 widget modules have 100% snapshot test coverage.
 
 ## Dependencies

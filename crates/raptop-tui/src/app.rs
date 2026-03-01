@@ -25,7 +25,7 @@ use raptop_core::{
 
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::{
-    battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, help,
+    cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
     memory, network, process, process_detail, process_tree, sensor, signal_dialog, system_detail,
 };
 
@@ -45,8 +45,8 @@ pub enum View {
     Network,
     /// Full-screen process table.
     Process,
-    /// Sensor / temperature view.
-    Sensor,
+    /// 🏥 Combined hardware health: sensors + batteries + fans.
+    Health,
     /// Neofetch-style system information panel.
     System,
     /// Cgroup / namespace tree explorer.
@@ -57,8 +57,6 @@ pub enum View {
     Connections,
     /// 🌳 Process tree (parent-child hierarchy).
     ProcessTree,
-    /// 🔋 Battery / power monitoring.
-    Battery,
     /// 🐳 Docker container grouping.
     Docker,
     /// 🐳 Drill-down detail view for a single container.
@@ -74,13 +72,12 @@ impl View {
             Self::Memory => Self::Disk,
             Self::Disk => Self::Network,
             Self::Network => Self::Process,
-            Self::Process => Self::Sensor,
-            Self::Sensor => Self::System,
+            Self::Process => Self::Health,
+            Self::Health => Self::System,
             Self::System => Self::CgroupExplorer,
             Self::CgroupExplorer => Self::Connections,
             Self::Connections => Self::ProcessTree,
-            Self::ProcessTree => Self::Battery,
-            Self::Battery => Self::Docker,
+            Self::ProcessTree => Self::Docker,
             Self::Docker => Self::Dashboard,
             // ProcessDetailView and ContainerDetailView break out of cycle — Esc goes back
             Self::ProcessDetailView => Self::Process,
@@ -110,6 +107,8 @@ pub struct App {
     view: View,
     /// Whether the help overlay is visible.
     show_help: bool,
+    /// Scroll offset for the help overlay.
+    help_scroll: u16,
     /// Whether auto-refresh is paused.
     paused: bool,
     /// Refresh interval.
@@ -135,6 +134,12 @@ pub struct App {
     /// Docker containers view state.
     docker_state: docker::DockerState,
 
+    /// Network table view state (selection, sorting).
+    network_state: network::NetworkTableState,
+
+    /// Disk table view state (selection, sorting).
+    disk_state: disk::DiskTableState,
+
     /// Cached process detail for the drill-down view.
     selected_process_detail: Option<ProcessDetail>,
     /// Cached container detail for the container drill-down view.
@@ -153,6 +158,9 @@ pub struct App {
     process_area: ratatui::layout::Rect,
     /// Area of the status bar (for click-to-cycle-theme etc.).
     status_area: ratatui::layout::Rect,
+
+    /// Monotonically increasing tick counter for animations (fan spin, etc.).
+    tick: u64,
 }
 
 impl App {
@@ -170,6 +178,7 @@ impl App {
             theme_name,
             view: View::Dashboard,
             show_help: false,
+            help_scroll: 0,
             paused: false,
             refresh_interval: Duration::from_millis(refresh_ms),
             should_quit: false,
@@ -179,6 +188,8 @@ impl App {
             connections_state: connections::ConnectionsState::default(),
             process_tree_state: process_tree::ProcessTreeState::default(),
             docker_state: docker::DockerState::default(),
+            network_state: network::NetworkTableState::default(),
+            disk_state: disk::DiskTableState::default(),
             selected_process_detail: None,
             selected_container_detail: None,
             previous_view: None,
@@ -186,6 +197,7 @@ impl App {
             export_message: None,
             process_area: ratatui::layout::Rect::default(),
             status_area: ratatui::layout::Rect::default(),
+            tick: 0,
         }
     }
 
@@ -236,6 +248,7 @@ impl App {
             if !self.paused && last_refresh.elapsed() >= self.refresh_interval {
                 self.snapshot = self.collector.refresh();
                 self.alert_engine.evaluate(&self.snapshot);
+                self.tick = self.tick.wrapping_add(1);
                 last_refresh = Instant::now();
 
                 // Drain events that arrived during the blocking refresh
@@ -289,6 +302,33 @@ impl App {
             return;
         }
 
+        // ─── Help overlay intercepts navigation keys when visible ──
+        if self.show_help {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
+                    self.show_help = false;
+                    self.help_scroll = 0;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let max = help::help_line_count().saturating_sub(5);
+                    if self.help_scroll < max {
+                        self.help_scroll += 1;
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.help_scroll = self.help_scroll.saturating_sub(1);
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    self.help_scroll = 0;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    self.help_scroll = help::help_line_count().saturating_sub(5);
+                }
+                _ => {}
+            }
+            return;
+        }
+
         // If filter mode is active in process table, route keys there
         if self.process_state.filter_active {
             match code {
@@ -318,9 +358,7 @@ impl App {
             // ─── Quit ─────────────────────────────────────────
             KeyCode::Char('q') | KeyCode::Char('Q') => self.should_quit = true,
             KeyCode::Esc => {
-                if self.show_help {
-                    self.show_help = false;
-                } else if self.view == View::ProcessDetailView {
+                if self.view == View::ProcessDetailView {
                     // Return to the view we came from
                     self.view = self.previous_view.unwrap_or(View::Process);
                     self.selected_process_detail = None;
@@ -336,7 +374,7 @@ impl App {
                         | View::System
                         | View::Connections
                         | View::ProcessTree
-                        | View::Battery
+                        | View::Health
                         | View::Docker
                 ) {
                     self.view = View::Dashboard;
@@ -351,6 +389,9 @@ impl App {
             // ─── Help ─────────────────────────────────────────
             KeyCode::Char('?') | KeyCode::F(1) => {
                 self.show_help = !self.show_help;
+                if self.show_help {
+                    self.help_scroll = 0;
+                }
             }
 
             // ─── View switching ───────────────────────────────
@@ -360,7 +401,7 @@ impl App {
             KeyCode::Char('4') => self.view = View::Disk,
             KeyCode::Char('5') => self.view = View::Network,
             KeyCode::Char('6') => self.view = View::Process,
-            KeyCode::Char('7') => self.view = View::Sensor,
+            KeyCode::Char('7') => self.view = View::Health,
             KeyCode::Char('8') => self.view = View::System,
             KeyCode::Char('9') => {
                 // Refresh cgroup tree when entering the view
@@ -452,6 +493,8 @@ impl App {
                 View::Connections => self.connections_state.select_next(),
                 View::ProcessTree => self.process_tree_state.select_next(),
                 View::Docker => self.docker_state.select_next(),
+                View::Network => self.network_state.select_next(),
+                View::Disk => self.disk_state.select_next(),
                 _ => self.process_state.select_next(),
             },
             KeyCode::Up | KeyCode::Char('k') => match self.view {
@@ -459,6 +502,8 @@ impl App {
                 View::Connections => self.connections_state.select_prev(),
                 View::ProcessTree => self.process_tree_state.select_prev(),
                 View::Docker => self.docker_state.select_prev(),
+                View::Network => self.network_state.select_previous(),
+                View::Disk => self.disk_state.select_previous(),
                 _ => self.process_state.select_previous(),
             },
             KeyCode::Home | KeyCode::Char('g') => match self.view {
@@ -469,6 +514,8 @@ impl App {
                 View::Connections => self.connections_state.table_state.select(Some(0)),
                 View::ProcessTree => self.process_tree_state.table_state.select(Some(0)),
                 View::Docker => self.docker_state.table_state.select(Some(0)),
+                View::Network => self.network_state.table_state.select(Some(0)),
+                View::Disk => self.disk_state.table_state.select(Some(0)),
                 _ => self.process_state.select_first(),
             },
             KeyCode::End | KeyCode::Char('G') => match self.view {
@@ -498,6 +545,20 @@ impl App {
                             .select(Some(self.docker_state.visible_count - 1));
                     }
                 }
+                View::Network => {
+                    if self.network_state.visible_count > 0 {
+                        self.network_state
+                            .table_state
+                            .select(Some(self.network_state.visible_count - 1));
+                    }
+                }
+                View::Disk => {
+                    if self.disk_state.visible_count > 0 {
+                        self.disk_state
+                            .table_state
+                            .select(Some(self.disk_state.visible_count - 1));
+                    }
+                }
                 _ => self.process_state.select_last(),
             },
 
@@ -521,6 +582,30 @@ impl App {
             KeyCode::Char('l') | KeyCode::Char('L') if self.view == View::Connections => {
                 self.connections_state.filter_listen_only =
                     !self.connections_state.filter_listen_only;
+            }
+
+            // ─── Connections sorting ─────────────────────────
+            KeyCode::Char('s') if self.view == View::Connections => {
+                self.connections_state.next_sort_field();
+            }
+            KeyCode::Char('r') if self.view == View::Connections => {
+                self.connections_state.toggle_sort_direction();
+            }
+
+            // ─── Network sorting ─────────────────────────────
+            KeyCode::Char('s') if self.view == View::Network => {
+                self.network_state.next_sort_field();
+            }
+            KeyCode::Char('r') if self.view == View::Network => {
+                self.network_state.toggle_sort_direction();
+            }
+
+            // ─── Disk sorting ────────────────────────────────
+            KeyCode::Char('s') if self.view == View::Disk => {
+                self.disk_state.next_sort_field();
+            }
+            KeyCode::Char('r') if self.view == View::Disk => {
+                self.disk_state.toggle_sort_direction();
             }
 
             // ─── Process sorting ──────────────────────────────
@@ -549,7 +634,7 @@ impl App {
             }
             KeyCode::Char('m') if self.is_process_view() => {
                 self.process_state
-                    .set_sort_field(ProcessSortField::MemoryBytes);
+                    .set_sort_field(ProcessSortField::MemPercent);
             }
             KeyCode::Char('d') if self.is_process_view() => {
                 self.process_state
@@ -608,7 +693,7 @@ impl App {
 
             // ─── View shortcut keys for new views ────────────
             // B = Battery, D = Docker (only when NOT in process view to avoid 'd' conflict)
-            KeyCode::Char('B') => self.view = View::Battery,
+            KeyCode::Char('B') => self.view = View::Health,
             KeyCode::Char('D') => self.view = View::Docker,
             KeyCode::Char('P') => self.view = View::ProcessTree,
 
@@ -631,6 +716,8 @@ impl App {
                 View::Connections => self.connections_state.select_next(),
                 View::ProcessTree => self.process_tree_state.select_next(),
                 View::Docker => self.docker_state.select_next(),
+                View::Network => self.network_state.select_next(),
+                View::Disk => self.disk_state.select_next(),
                 _ => {
                     if self.process_area.contains((column, row).into()) {
                         self.process_state.select_next();
@@ -642,6 +729,8 @@ impl App {
                 View::Connections => self.connections_state.select_prev(),
                 View::ProcessTree => self.process_tree_state.select_prev(),
                 View::Docker => self.docker_state.select_prev(),
+                View::Network => self.network_state.select_previous(),
+                View::Disk => self.disk_state.select_previous(),
                 _ => {
                     if self.process_area.contains((column, row).into()) {
                         self.process_state.select_previous();
@@ -784,13 +873,12 @@ impl App {
             View::Disk => self.draw_disk_detail(frame, body),
             View::Network => self.draw_network_detail(frame, body),
             View::Process => self.draw_process_full(frame, body),
-            View::Sensor => self.draw_sensor_detail(frame, body),
+            View::Health => self.draw_health(frame, body),
             View::System => self.draw_system_view(frame, body),
             View::CgroupExplorer => self.draw_cgroup_explorer(frame, body),
             View::ProcessDetailView => self.draw_process_detail_view(frame, body),
             View::Connections => self.draw_connections(frame, body),
             View::ProcessTree => self.draw_process_tree(frame, body),
-            View::Battery => self.draw_battery(frame, body),
             View::Docker => self.draw_docker(frame, body),
             View::ContainerDetailView => self.draw_container_detail_view(frame, body),
         }
@@ -805,7 +893,7 @@ impl App {
 
         // Draw help overlay on top if visible
         if self.show_help {
-            help::render_help(frame, &self.theme);
+            help::render_help(frame, &self.theme, self.help_scroll);
         }
     }
 
@@ -826,6 +914,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         // ─── Body: 2 columns ────────────────────────────────
@@ -849,6 +939,8 @@ impl App {
             &self.collector.global_usr_history,
             &self.collector.global_sys_history,
             &self.collector.global_idle_history,
+            &self.collector.global_iowait_history,
+            &self.collector.global_steal_history,
         );
 
         memory::render_memory(frame, left_rows[1], &self.theme, &self.snapshot.memory);
@@ -890,6 +982,7 @@ impl App {
             &self.snapshot.disks,
             &self.collector.disk_read_history,
             &self.collector.disk_write_history,
+            &mut self.disk_state,
         );
 
         network::render_network(
@@ -899,6 +992,7 @@ impl App {
             &self.snapshot.networks,
             &self.collector.net_rx_history,
             &self.collector.net_tx_history,
+            &mut self.network_state,
         );
     }
 
@@ -914,6 +1008,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         cpu::render_cpu(
@@ -924,6 +1020,8 @@ impl App {
             &self.collector.global_usr_history,
             &self.collector.global_sys_history,
             &self.collector.global_idle_history,
+            &self.collector.global_iowait_history,
+            &self.collector.global_steal_history,
         );
     }
 
@@ -939,6 +1037,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
@@ -956,6 +1056,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         disk::render_disks(
@@ -965,6 +1067,7 @@ impl App {
             &self.snapshot.disks,
             &self.collector.disk_read_history,
             &self.collector.disk_write_history,
+            &mut self.disk_state,
         );
     }
 
@@ -980,6 +1083,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         network::render_network(
@@ -989,6 +1094,7 @@ impl App {
             &self.snapshot.networks,
             &self.collector.net_rx_history,
             &self.collector.net_tx_history,
+            &mut self.network_state,
         );
     }
 
@@ -1004,6 +1110,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         // Cache the process area for mouse hit-testing
@@ -1021,8 +1129,8 @@ impl App {
         self.process_state.sync_tracked_pid(&sorted_procs);
     }
 
-    /// Draw full-screen sensor view.
-    fn draw_sensor_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+    /// Draw full-screen hardware health view (sensors + batteries + fans).
+    fn draw_health(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
 
         header::render_header(
@@ -1033,14 +1141,20 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
-        sensor::render_sensors(
+        health::render_health(
             frame,
             chunks[1],
             &self.theme,
             &self.snapshot.sensors,
             &self.collector.sensor_temp_history,
+            &self.snapshot.batteries,
+            &self.collector.battery_history,
+            &self.snapshot.fans,
+            self.tick,
         );
     }
 
@@ -1056,6 +1170,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         system_detail::render_system_detail(
@@ -1079,6 +1195,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         cgroup_explorer::render_cgroup_explorer(
@@ -1101,6 +1219,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         if let Some(ref detail) = self.selected_process_detail {
@@ -1125,6 +1245,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         connections::render_connections(
@@ -1148,6 +1270,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         process_tree::render_process_tree(
@@ -1157,23 +1281,6 @@ impl App {
             &self.snapshot.processes,
             &mut self.process_tree_state,
         );
-    }
-
-    /// Draw full-screen battery / power monitoring view.
-    fn draw_battery(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-        );
-
-        battery::render_battery(frame, chunks[1], &self.theme, &self.snapshot.batteries);
     }
 
     /// Draw full-screen Docker container view.
@@ -1188,6 +1295,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         docker::render_docker(
@@ -1211,6 +1320,8 @@ impl App {
             &self.snapshot.load_average,
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
         );
 
         if let Some(ref detail) = self.selected_container_detail {
@@ -1240,12 +1351,11 @@ impl App {
             (View::Disk, "Disk", "4"),
             (View::Network, "Net", "5"),
             (View::Process, "Proc", "6"),
-            (View::Sensor, "Sensor", "7"),
+            (View::Health, "Health", "7"),
             (View::System, "Sys", "8"),
             (View::CgroupExplorer, "Cgrp", "9"),
             (View::Connections, "Conn", "0"),
             (View::ProcessTree, "Tree", "P"),
-            (View::Battery, "Bat", "B"),
             (View::Docker, "Cont", "D"),
         ];
 
@@ -1384,11 +1494,10 @@ mod tests {
     fn test_view_cycling() {
         assert_eq!(View::Dashboard.next(), View::Cpu);
         assert_eq!(View::Cpu.next(), View::Memory);
-        assert_eq!(View::Sensor.next(), View::System);
+        assert_eq!(View::Health.next(), View::System);
         assert_eq!(View::CgroupExplorer.next(), View::Connections);
         assert_eq!(View::Connections.next(), View::ProcessTree);
-        assert_eq!(View::ProcessTree.next(), View::Battery);
-        assert_eq!(View::Battery.next(), View::Docker);
+        assert_eq!(View::ProcessTree.next(), View::Docker);
         assert_eq!(View::Docker.next(), View::Dashboard);
         // Detail views break out of cycle
         assert_eq!(View::ProcessDetailView.next(), View::Process);

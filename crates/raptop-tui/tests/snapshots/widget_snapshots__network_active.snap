@@ -2,10 +2,10 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╭ 🌐  Network ────────────────────────────────────────────────────────╮
-│Interface RX/s      TX/s      Total RX Total TX  Pkts RX   Pkts TX  │
-│eth0      1.4 MiB/s 244.1 KiB 9.3 GiB  1.9 GiB   0         0        │
-│wlan0     488.3 KiB 97.7 KiB/ 4.7 GiB  953.7 MiB 0         0        │
+╭ 🌐  Network (2) Sort: RX/s ▼ ───────────────────────────────────────╮
+│Interfa RX/s    TX/s    Total  Total T Pkts RX Pkts TX Errs   Drops │
+│eth0    1.4 MiB 244.1 K 9.3 Gi 1.9 GiB 0       0       0      0     │
+│wlan0   488.3 K 97.7 Ki 4.7 Gi 953.7 M 0       0       0      0     │
 │                                                                    │
 │                                                                    │
 │                                                                    │
@@ -13,4 +13,4 @@ expression: output
 │                                                                    │
 │                                                                    │
 │                                                                    │
-╰────────────────────────────────────────────────────────────────────╯
+╰ s:sort r:reverse ──────────────────────────────────────────────────╯

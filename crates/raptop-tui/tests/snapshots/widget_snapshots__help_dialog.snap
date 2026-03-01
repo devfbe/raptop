@@ -4,29 +4,29 @@ expression: output
 ---
 
 
-                ╔ ❓  Keyboard Shortcuts ═══════════════════════╗
-                ║  🦖  RAPTOP — System Monitor                  ║
-                ║                                              ║
-                ║          ?/F1  │  Toggle this help overlay   ║
-                ║         q/Esc  │  Quit raptop                ║
-                ║         Space  │  Pause/resume auto-refresh  ║
-                ║           t/T  │  Cycle themes forward / back║
-                ║           +/-  │  Increase / decrease refresh║
-                ║             E  │  Export snapshot to JSON fil║
-                ║             1  │  Dashboard view (all panels)║
-                ║             2  │  CPU detailed view          ║
-                ║             3  │  Memory detailed view       ║
-                ║             4  │  Disk detailed view         ║
-                ║             5  │  Network detailed view      ║
-                ║             6  │  Process table view         ║
-                ║             7  │  Sensor / temperature view  ║
-                ║             8  │  System information (neofetc║
-                ║             9  │  Cgroup v2 tree explorer    ║
-                ║             0  │  Network connections (ss/net║
-                ║             P  │  Process tree (parent-child ║
-                ║             B  │  Battery / power monitoring ║
-                ║             D  │  Docker container view      ║
-                ║           Tab  │  Cycle to next view         ║
-                ║           ↑/k  │  Move selection up / scroll ║
-                ║           ↓/j  │  Move selection down / scrol║
-                ╚═══════════ Press ? or F1 to close ═══════════╝
+            ╔ ❓  Keyboard Shortcuts ═══════════════════════════════╗
+            ║  🦖  RAPTOP — System Monitor  Themes: cyberpunk · drac║
+            ║                                                      ║
+            ║  ── General ──────────────────────────────────────── ║
+            ║          ?/F1  │  Toggle this help overlay           ║
+            ║         q/Esc  │  Quit raptop                        ║
+            ║         Space  │  Pause/resume auto-refresh          ║
+            ║           t/T  │  Cycle themes forward / backward    ║
+            ║           +/-  │  Increase / decrease refresh rate   ║
+            ║             E  │  Export snapshot to JSON file       ║
+            ║                                                      ║
+            ║  ── Views ────────────────────────────────────────   ║
+            ║             1  │  Dashboard (all panels)             ║
+            ║             2  │  CPU detailed view                  ║
+            ║             3  │  Memory detailed view               ║
+            ║             4  │  Disk detailed view                 ║
+            ║             5  │  Network detailed view              ║
+            ║             6  │  Process table view                 ║
+            ║             7  │  Hardware health (sensors/battery/fa║
+            ║             8  │  System information (neofetch-style)║
+            ║             9  │  Cgroup v2 tree explorer            ║
+            ║             0  │  Network connections (ss/netstat)   ║
+            ║             P  │  Process tree (parent-child hierarch║
+            ║             B  │  Hardware health (alt shortcut)     ║
+            ║             D  │  Docker / Podman container view     ║
+            ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

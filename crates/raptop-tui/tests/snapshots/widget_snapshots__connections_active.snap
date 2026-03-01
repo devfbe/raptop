@@ -2,11 +2,11 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╭ 🔌  Network Connections (3) ────────────────────────────────────────────────────────────────────────────────╮
-│Proto Local Address          Port   Remote Address        Port   State        PID     Process               │
-│TCP   127.0.0.1:8080         8080   0.0.0.0:0             0      LISTEN       1234    nginx                 │
-│TCP   10.0.0.5:43210         43210  93.184.216.34:443     443    ESTABLISHED  5678    firefox               │
-│UDP   0.0.0.0:53             53     0.0.0.0:0             0      STATELESS    999     dnsmasq               │
+╭ 🔌  Connections (3) [▼State] ───────────────────────────────────────────────────────────────────────────────╮
+│Proto Local Address     Port   Remote Address    Port   State        RxQ    TxQ    PID     Process          │
+│UDP   0.0.0.0:53        53     0.0.0.0:0         0      STATELESS    0      0      999     dnsmasq          │
+│TCP   127.0.0.1:8080    8080   0.0.0.0:0         0      LISTEN       0      0      1234    nginx            │
+│TCP   10.0.0.5:43210    43210  93.184.216.34:443 443    ESTABLISHED  1.0K   256    5678    firefox          │
 │                                                                                                            │
 │                                                                                                            │
 │                                                                                                            │
