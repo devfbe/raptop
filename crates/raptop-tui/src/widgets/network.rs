@@ -93,13 +93,13 @@ pub fn render_network(
     });
 
     let widths = [
-        Constraint::Min(10),    // Interface
-        Constraint::Length(12), // RX/s
-        Constraint::Length(12), // TX/s
+        Constraint::Length(10), // Interface
+        Constraint::Length(10), // RX/s
+        Constraint::Length(10), // TX/s
         Constraint::Length(10), // Total RX
         Constraint::Length(10), // Total TX
-        Constraint::Length(8),  // Pkts RX
-        Constraint::Length(8),  // Pkts TX
+        Constraint::Length(9),  // Pkts RX
+        Constraint::Length(9),  // Pkts TX
     ];
 
     let table = Table::new(rows, widths)

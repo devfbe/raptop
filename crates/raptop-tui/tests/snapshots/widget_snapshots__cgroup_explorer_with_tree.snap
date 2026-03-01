@@ -1,0 +1,19 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╔ 🌳  Cgroup Explorer (cgroup v2) [Space=expand/collapse  e=expand all  c=collapse all  Esc=back] ══╗
+║╭ Tree ────────────────────────────────────────────────────────╮╭ Details ───────────────────────╮║
+║│▼ 🌐  cgroup [3.7 GiB] (150 procs)                             ││        Name │ cgroup           │║
+║│  ▼ 📁  user.slice [1.9 GiB] (80 procs)                        ││        Path │ /                │║
+║│      📄  user-1000.slice [1.7 GiB] (75 procs)                 ││       Depth │ 0                │║
+║│    📄  system.slice [1.4 GiB] (60 procs)                      ││                                │║
+║│                                                              ││ Controllers │ cpu memory io pid│║
+║│                                                              ││   Processes │ 150              │║
+║│                                                              ││                                │║
+║│                                                              ││ Mem Current │ 3.7 GiB          │║
+║│                                                              ││   Mem Limit │ unlimited        │║
+║│                                                              ││                                │║
+║│                                                              ││    CPU Time │ 13:53:20         │║
+║╰──────────────────────────────────────────────────────────────╯╰────────────────────────────────╯║
+╚══════════════════════════════════════════════════════════════════════════════════════════════════╝

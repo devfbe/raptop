@@ -1,0 +1,28 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+
+
+
+
+
+
+                    ╔ 🔫  Send Signal to PID 1234 ══════════╗
+                    ║  Process: firefox (PID 1234)         ║
+                    ║                                      ║
+                    ║ ► SIGTERM  │  Graceful termination (c║
+                    ║   SIGKILL  │  Forceful kill (CANNOT b║
+                    ║   SIGSTOP  │  Suspend/pause the proce║
+                    ║   SIGCONT  │  Resume a stopped proces║
+                    ║   SIGHUP  │  Hangup / reload config  ║
+                    ║   SIGINT  │  Interrupt (like Ctrl+C) ║
+                    ║   SIGUSR1  │  User-defined signal 1  ║
+                    ║   SIGUSR2  │  User-defined signal 2  ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ╚═ Enter=Send  Esc=Cancel  ↑↓=Select ══╝

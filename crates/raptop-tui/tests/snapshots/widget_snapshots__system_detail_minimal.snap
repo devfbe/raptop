@@ -1,0 +1,26 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╔ 🖥️  System Information ═════════════════════════════════════════════════════════════════╗
+║         __         server@                                                             ║
+║        / _)        ───────                                                             ║
+║  _.---'/ /               Host │ server                                                 ║
+║ /  ___/ /              Distro │                                                        ║
+║/ /  __/ /              Kernel │ 5.15.0                                                 ║
+║\ \_/ / /                   OS │ Linux                                                  ║
+║ \___/_/                Uptime │ 0s                                                     ║
+║  {o,o}                    CPU │  (0 cores / 0 threads)                                 ║
+║  |)__)                   Arch │                                                        ║
+║  -'--'-                   RAM │ 0 B                                                    ║
+║  RAPTOP                  Swap │ 0 B                                                    ║
+║                           GPU │ N/A                                                    ║
+║                         Shell │                                                        ║
+║                      Terminal │                                                        ║
+║                       Desktop │                                                        ║
+║                        Locale │                                                        ║
+║                                                                                        ║
+║                    ████████████████████████                                            ║
+║                                                                                        ║
+║                                                                                        ║
+╚════════════════════════════════════════════════════════════════════════════════════════╝

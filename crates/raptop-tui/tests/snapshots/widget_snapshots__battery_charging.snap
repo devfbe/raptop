@@ -1,0 +1,14 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🔋  Battery / Power ────────────────────────────────────────────────╮
+│ ⚡  BAT0 — Charging  23.0%                                          │
+│████████████████                23%                                 │
+│  Power: 45.0W  Voltage: 12.60V  ~1h 2m remaining                   │
+│  Health: 96.8%  Tech: Li-poly  Cycles: 350                         │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯

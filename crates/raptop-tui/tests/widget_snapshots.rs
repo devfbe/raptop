@@ -3,18 +3,31 @@
 //! Renders each widget into a virtual terminal via `TestBackend` and
 //! compares the output against insta snapshots. Run `cargo insta review`
 //! to accept new/changed snapshots.
+//!
+//! ## 🎯 Coverage
+//!
+//! Every public `render_*` function in `raptop_tui::widgets` has at least
+//! one snapshot test here, plus edge-case scenarios (empty data, boundary
+//! values, all-themes consistency).
 
 use std::collections::VecDeque;
 
 use ratatui::{backend::TestBackend, Terminal};
 
 use raptop_core::models::{
-    DiskKind, DiskSnapshot, LoadAverage, MemorySnapshot, NetworkSnapshot, SensorSnapshot,
+    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
+    ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot,
+    LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
+    NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot,
     SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
-    widgets::{disk, header, memory, network, sensor},
+    widgets::{
+        battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, help,
+        memory, network, process, process_detail, process_tree, sensor, signal_dialog,
+        system_detail,
+    },
 };
 
 // ─── Helper ──────────────────────────────────────────────────────────
@@ -48,7 +61,9 @@ fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut ratatui::Fra
     lines.join("\n")
 }
 
-// ─── Memory Widget ───────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  Memory Widget
+// ═══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn snapshot_memory_normal_usage() {
@@ -98,7 +113,9 @@ fn snapshot_memory_zero() {
     insta::assert_snapshot!("memory_zero", output);
 }
 
-// ─── Sensor Widget ───────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  Sensor Widget
+// ═══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn snapshot_sensors_mixed_status() {
@@ -177,7 +194,9 @@ fn snapshot_sensors_alphabetical_order() {
     insta::assert_snapshot!("sensors_alphabetical_order", output);
 }
 
-// ─── Disk Widget ─────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  Disk Widget
+// ═══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn snapshot_disk_multiple() {
@@ -226,7 +245,9 @@ fn snapshot_disk_empty() {
     insta::assert_snapshot!("disk_empty", output);
 }
 
-// ─── Network Widget ──────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  Network Widget
+// ═══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn snapshot_network_active() {
@@ -273,7 +294,9 @@ fn snapshot_network_empty() {
     insta::assert_snapshot!("network_empty", output);
 }
 
-// ─── Header Widget ───────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  Header Widget
+// ═══════════════════════════════════════════════════════════════════════
 
 #[test]
 fn snapshot_header() {
@@ -301,7 +324,922 @@ fn snapshot_header() {
     insta::assert_snapshot!("header", output);
 }
 
-// ─── Theme Consistency ───────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════
+//  CPU Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_cpu_dual_core() {
+    let theme = Theme::cyberpunk();
+    let cpu_snap = CpuSnapshot {
+        global_usage_percent: 42.5,
+        global_usr_percent: 30.0,
+        global_sys_percent: 12.5,
+        global_idle_percent: 57.5,
+        cores: vec![
+            CpuCoreSnapshot {
+                name: "cpu0".into(),
+                usage_percent: 55.0,
+                usr_percent: 40.0,
+                sys_percent: 15.0,
+                idle_percent: 45.0,
+                frequency_mhz: 4500,
+            },
+            CpuCoreSnapshot {
+                name: "cpu1".into(),
+                usage_percent: 30.0,
+                usr_percent: 20.0,
+                sys_percent: 10.0,
+                idle_percent: 70.0,
+                frequency_mhz: 3800,
+            },
+        ],
+        avg_frequency_mhz: 4150,
+    };
+    let usr_hist: VecDeque<f32> = VecDeque::new();
+    let sys_hist: VecDeque<f32> = VecDeque::new();
+    let idle_hist: VecDeque<f32> = VecDeque::new();
+
+    let output = render_to_string(80, 20, |frame| {
+        cpu::render_cpu(
+            frame,
+            frame.area(),
+            &theme,
+            &cpu_snap,
+            &usr_hist,
+            &sys_hist,
+            &idle_hist,
+        );
+    });
+
+    insta::assert_snapshot!("cpu_dual_core", output);
+}
+
+#[test]
+fn snapshot_cpu_eight_cores() {
+    let theme = Theme::cyberpunk();
+    let cores: Vec<CpuCoreSnapshot> = (0..8)
+        .map(|i| CpuCoreSnapshot {
+            name: format!("cpu{i}"),
+            usage_percent: 10.0 + i as f32 * 12.0,
+            usr_percent: 8.0 + i as f32 * 8.0,
+            sys_percent: 2.0 + i as f32 * 4.0,
+            idle_percent: 90.0 - i as f32 * 12.0,
+            frequency_mhz: 3000 + i as u64 * 200,
+        })
+        .collect();
+    let cpu_snap = CpuSnapshot {
+        global_usage_percent: 58.0,
+        global_usr_percent: 40.0,
+        global_sys_percent: 18.0,
+        global_idle_percent: 42.0,
+        cores,
+        avg_frequency_mhz: 3700,
+    };
+    let usr_hist: VecDeque<f32> = VecDeque::new();
+    let sys_hist: VecDeque<f32> = VecDeque::new();
+    let idle_hist: VecDeque<f32> = VecDeque::new();
+
+    let output = render_to_string(80, 30, |frame| {
+        cpu::render_cpu(
+            frame,
+            frame.area(),
+            &theme,
+            &cpu_snap,
+            &usr_hist,
+            &sys_hist,
+            &idle_hist,
+        );
+    });
+
+    insta::assert_snapshot!("cpu_eight_cores", output);
+}
+
+#[test]
+fn snapshot_cpu_idle() {
+    let theme = Theme::cyberpunk();
+    let cpu_snap = CpuSnapshot {
+        global_usage_percent: 0.5,
+        global_usr_percent: 0.3,
+        global_sys_percent: 0.2,
+        global_idle_percent: 99.5,
+        cores: vec![CpuCoreSnapshot {
+            name: "cpu0".into(),
+            usage_percent: 0.5,
+            usr_percent: 0.3,
+            sys_percent: 0.2,
+            idle_percent: 99.5,
+            frequency_mhz: 800,
+        }],
+        avg_frequency_mhz: 800,
+    };
+    let usr_hist: VecDeque<f32> = VecDeque::new();
+    let sys_hist: VecDeque<f32> = VecDeque::new();
+    let idle_hist: VecDeque<f32> = VecDeque::new();
+
+    let output = render_to_string(80, 16, |frame| {
+        cpu::render_cpu(
+            frame,
+            frame.area(),
+            &theme,
+            &cpu_snap,
+            &usr_hist,
+            &sys_hist,
+            &idle_hist,
+        );
+    });
+
+    insta::assert_snapshot!("cpu_idle", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Process Table Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_process_table_multiple() {
+    let theme = Theme::cyberpunk();
+    let procs = vec![
+        ProcessSnapshot {
+            pid: 1,
+            ppid: None,
+            name: "systemd".into(),
+            command: "/usr/lib/systemd/systemd --system".into(),
+            user: "root".into(),
+            cpu_percent: 0.5,
+            memory_bytes: 12_000_000,
+            state: ProcessState::Sleeping,
+            thread_count: 1,
+            cpu_time_secs: 3600,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 1234,
+            ppid: Some(1),
+            name: "firefox".into(),
+            command: "/usr/lib/firefox/firefox --new-window".into(),
+            user: "alice".into(),
+            cpu_percent: 45.2,
+            memory_bytes: 1_800_000_000,
+            state: ProcessState::Running,
+            thread_count: 120,
+            cpu_time_secs: 7200,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 5678,
+            ppid: Some(1),
+            name: "cargo".into(),
+            command: "cargo build --release".into(),
+            user: "alice".into(),
+            cpu_percent: 98.7,
+            memory_bytes: 500_000_000,
+            state: ProcessState::Running,
+            thread_count: 16,
+            cpu_time_secs: 120,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 9999,
+            ppid: Some(1),
+            name: "zombie".into(),
+            command: "[zombie]".into(),
+            user: "nobody".into(),
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            state: ProcessState::Zombie,
+            thread_count: 0,
+            ..Default::default()
+        },
+    ];
+    let mut state = process::ProcessTableState::default();
+
+    let output = render_to_string(120, 12, |frame| {
+        process::render_processes(frame, frame.area(), &theme, &procs, &mut state);
+    });
+
+    insta::assert_snapshot!("process_table_multiple", output);
+}
+
+#[test]
+fn snapshot_process_table_empty() {
+    let theme = Theme::cyberpunk();
+    let procs: Vec<ProcessSnapshot> = vec![];
+    let mut state = process::ProcessTableState::default();
+
+    let output = render_to_string(100, 8, |frame| {
+        process::render_processes(frame, frame.area(), &theme, &procs, &mut state);
+    });
+
+    insta::assert_snapshot!("process_table_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Help Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_help_dialog() {
+    let theme = Theme::cyberpunk();
+
+    let output = render_to_string(80, 30, |frame| {
+        help::render_help(frame, &theme);
+    });
+
+    insta::assert_snapshot!("help_dialog", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Battery Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_battery_discharging() {
+    let theme = Theme::cyberpunk();
+    let batteries = vec![BatterySnapshot {
+        name: "BAT0".into(),
+        charge_percent: 67.5,
+        state: BatteryState::Discharging,
+        power_watts: -15.3,
+        energy_wh: 40.5,
+        energy_full_wh: 60.0,
+        energy_design_wh: 62.0,
+        voltage_v: 11.4,
+        time_to_empty_secs: 9540,
+        health_percent: 96.8,
+        technology: "Li-ion".into(),
+        cycle_count: Some(142),
+    }];
+
+    let output = render_to_string(70, 10, |frame| {
+        battery::render_battery(frame, frame.area(), &theme, &batteries);
+    });
+
+    insta::assert_snapshot!("battery_discharging", output);
+}
+
+#[test]
+fn snapshot_battery_charging() {
+    let theme = Theme::cyberpunk();
+    let batteries = vec![BatterySnapshot {
+        name: "BAT0".into(),
+        charge_percent: 23.0,
+        state: BatteryState::Charging,
+        power_watts: 45.0,
+        energy_wh: 13.8,
+        energy_full_wh: 60.0,
+        energy_design_wh: 62.0,
+        voltage_v: 12.6,
+        time_to_empty_secs: 3720,
+        health_percent: 96.8,
+        technology: "Li-poly".into(),
+        cycle_count: Some(350),
+    }];
+
+    let output = render_to_string(70, 10, |frame| {
+        battery::render_battery(frame, frame.area(), &theme, &batteries);
+    });
+
+    insta::assert_snapshot!("battery_charging", output);
+}
+
+#[test]
+fn snapshot_battery_full() {
+    let theme = Theme::cyberpunk();
+    let batteries = vec![BatterySnapshot {
+        name: "BAT0".into(),
+        charge_percent: 100.0,
+        state: BatteryState::Full,
+        power_watts: 0.0,
+        energy_wh: 60.0,
+        energy_full_wh: 60.0,
+        energy_design_wh: 62.0,
+        voltage_v: 12.8,
+        time_to_empty_secs: 0,
+        health_percent: 96.8,
+        technology: "Li-ion".into(),
+        cycle_count: None,
+    }];
+
+    let output = render_to_string(70, 10, |frame| {
+        battery::render_battery(frame, frame.area(), &theme, &batteries);
+    });
+
+    insta::assert_snapshot!("battery_full", output);
+}
+
+#[test]
+fn snapshot_battery_empty_list() {
+    let theme = Theme::cyberpunk();
+    let batteries: Vec<BatterySnapshot> = vec![];
+
+    let output = render_to_string(60, 6, |frame| {
+        battery::render_battery(frame, frame.area(), &theme, &batteries);
+    });
+
+    insta::assert_snapshot!("battery_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Connections Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_connections_active() {
+    let theme = Theme::cyberpunk();
+    let conns = vec![
+        NetConnection {
+            protocol: NetProtocol::Tcp,
+            local_addr: "127.0.0.1:8080".into(),
+            local_port: 8080,
+            remote_addr: "0.0.0.0:0".into(),
+            remote_port: 0,
+            state: NetState::Listen,
+            pid: Some(1234),
+            process_name: Some("nginx".into()),
+            inode: 12345,
+            rx_queue: 0,
+            tx_queue: 0,
+        },
+        NetConnection {
+            protocol: NetProtocol::Tcp,
+            local_addr: "10.0.0.5:43210".into(),
+            local_port: 43210,
+            remote_addr: "93.184.216.34:443".into(),
+            remote_port: 443,
+            state: NetState::Established,
+            pid: Some(5678),
+            process_name: Some("firefox".into()),
+            inode: 67890,
+            rx_queue: 1024,
+            tx_queue: 256,
+        },
+        NetConnection {
+            protocol: NetProtocol::Udp,
+            local_addr: "0.0.0.0:53".into(),
+            local_port: 53,
+            remote_addr: "0.0.0.0:0".into(),
+            remote_port: 0,
+            state: NetState::Stateless,
+            pid: Some(999),
+            process_name: Some("dnsmasq".into()),
+            inode: 11111,
+            rx_queue: 0,
+            tx_queue: 0,
+        },
+    ];
+    let mut state = connections::ConnectionsState::default();
+
+    let output = render_to_string(110, 10, |frame| {
+        connections::render_connections(frame, frame.area(), &theme, &conns, &mut state);
+    });
+
+    insta::assert_snapshot!("connections_active", output);
+}
+
+#[test]
+fn snapshot_connections_empty() {
+    let theme = Theme::cyberpunk();
+    let conns: Vec<NetConnection> = vec![];
+    let mut state = connections::ConnectionsState::default();
+
+    let output = render_to_string(100, 8, |frame| {
+        connections::render_connections(frame, frame.area(), &theme, &conns, &mut state);
+    });
+
+    insta::assert_snapshot!("connections_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Process Detail Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_process_detail_full() {
+    let theme = Theme::cyberpunk();
+    let detail = ProcessDetail {
+        pid: 1234,
+        cmdline: "/usr/bin/firefox --new-window https://example.com".into(),
+        exe: "/usr/lib/firefox/firefox".into(),
+        cwd: "/home/alice".into(),
+        root: "/".into(),
+        environ: vec![
+            "HOME=/home/alice".into(),
+            "DISPLAY=:0".into(),
+            "LANG=en_US.UTF-8".into(),
+        ],
+        uid: "1000".into(),
+        gid: "1000".into(),
+        threads: 120,
+        voluntary_ctxt_switches: 500_000,
+        nonvoluntary_ctxt_switches: 12_000,
+        cgroups: vec![CgroupEntry {
+            hierarchy_id: 0,
+            controllers: String::new(),
+            path: "/user.slice/user-1000.slice/session-1.scope".into(),
+        }],
+        namespaces: vec![
+            NamespaceEntry {
+                ns_type: "mnt".into(),
+                inode: 4026531840,
+                value: "mnt:[4026531840]".into(),
+            },
+            NamespaceEntry {
+                ns_type: "pid".into(),
+                inode: 4026531836,
+                value: "pid:[4026531836]".into(),
+            },
+            NamespaceEntry {
+                ns_type: "net".into(),
+                inode: 4026531992,
+                value: "net:[4026531992]".into(),
+            },
+        ],
+        memory_maps: vec![
+            MemoryMapEntry {
+                key: "Rss".into(),
+                value_bytes: 1_800_000_000,
+                description: "Resident set size".into(),
+            },
+            MemoryMapEntry {
+                key: "Pss".into(),
+                value_bytes: 1_200_000_000,
+                description: "Proportional set size".into(),
+            },
+        ],
+        open_fds: 256,
+        fd_limit: 1024,
+        oom_score: 667,
+        oom_score_adj: 0,
+        io_read_bytes: 500_000_000,
+        io_write_bytes: 120_000_000,
+        io_read_syscalls: 1_500_000,
+        io_write_syscalls: 300_000,
+        loginuid: "1000".into(),
+        cpuset: "/".into(),
+    };
+
+    let output = render_to_string(100, 35, |frame| {
+        process_detail::render_process_detail(frame, frame.area(), &theme, &detail);
+    });
+
+    insta::assert_snapshot!("process_detail_full", output);
+}
+
+#[test]
+fn snapshot_process_detail_minimal() {
+    let theme = Theme::cyberpunk();
+    let detail = ProcessDetail {
+        pid: 42,
+        cmdline: "/bin/sleep 3600".into(),
+        exe: "/bin/sleep".into(),
+        ..Default::default()
+    };
+
+    let output = render_to_string(100, 35, |frame| {
+        process_detail::render_process_detail(frame, frame.area(), &theme, &detail);
+    });
+
+    insta::assert_snapshot!("process_detail_minimal", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Container Detail Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_container_detail_running() {
+    let theme = Theme::cyberpunk();
+    let detail = ContainerDetail {
+        id: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+        short_id: "a1b2c3d4e5f6".into(),
+        name: "my-web-app".into(),
+        image: "nginx:1.25-alpine".into(),
+        state: ContainerState::Running,
+        status: "Up 3 hours".into(),
+        runtime: ContainerRuntime::Docker,
+        cpu_percent: 2.5,
+        memory_bytes: 128_000_000,
+        memory_limit_bytes: 512_000_000,
+        memory_percent: 25.0,
+        pids: 4,
+        cgroup_memory_max: 512_000_000,
+        cgroup_memory_current: 128_000_000,
+        cgroup_cpu_max: "100000 100000".into(),
+        cgroup_pids_max: 100,
+        cgroup_pids_current: 4,
+        cgroup_path: "/docker/a1b2c3d4e5f6".into(),
+        net_rx_bytes: 50_000_000,
+        net_tx_bytes: 10_000_000,
+        block_read_bytes: 200_000_000,
+        block_write_bytes: 80_000_000,
+        processes: vec![
+            ContainerProcess {
+                pid: 2001,
+                name: "nginx".into(),
+                cpu_percent: 1.5,
+                memory_bytes: 64_000_000,
+                state: "Running".into(),
+                command: "nginx: master process nginx -g daemon off;".into(),
+            },
+            ContainerProcess {
+                pid: 2002,
+                name: "nginx".into(),
+                cpu_percent: 0.8,
+                memory_bytes: 32_000_000,
+                state: "Sleeping".into(),
+                command: "nginx: worker process".into(),
+            },
+            ContainerProcess {
+                pid: 2003,
+                name: "nginx".into(),
+                cpu_percent: 0.2,
+                memory_bytes: 32_000_000,
+                state: "Sleeping".into(),
+                command: "nginx: worker process".into(),
+            },
+        ],
+    };
+
+    let output = render_to_string(100, 30, |frame| {
+        container_detail::render_container_detail(frame, frame.area(), &theme, &detail);
+    });
+
+    insta::assert_snapshot!("container_detail_running", output);
+}
+
+#[test]
+fn snapshot_container_detail_no_limit() {
+    let theme = Theme::cyberpunk();
+    let detail = ContainerDetail {
+        id: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef".into(),
+        short_id: "deadbeefdead".into(),
+        name: "unlimited-container".into(),
+        image: "ubuntu:22.04".into(),
+        state: ContainerState::Running,
+        status: "Up 1 day".into(),
+        runtime: ContainerRuntime::Podman,
+        cpu_percent: 0.1,
+        memory_bytes: 50_000_000,
+        memory_limit_bytes: 0,
+        memory_percent: 0.0,
+        pids: 1,
+        cgroup_memory_max: u64::MAX,
+        cgroup_memory_current: 50_000_000,
+        cgroup_cpu_max: "max 100000".into(),
+        cgroup_pids_max: u64::MAX,
+        cgroup_pids_current: 1,
+        cgroup_path: "/libpod-deadbeef".into(),
+        processes: vec![ContainerProcess {
+            pid: 3001,
+            name: "bash".into(),
+            cpu_percent: 0.1,
+            memory_bytes: 50_000_000,
+            state: "Sleeping".into(),
+            command: "/bin/bash".into(),
+        }],
+        ..Default::default()
+    };
+
+    let output = render_to_string(100, 25, |frame| {
+        container_detail::render_container_detail(frame, frame.area(), &theme, &detail);
+    });
+
+    insta::assert_snapshot!("container_detail_no_limit", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  System Detail Widget (Neofetch-style)
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_system_detail_full() {
+    let theme = Theme::cyberpunk();
+    let info = SystemInfo {
+        hostname: "devbox".into(),
+        os_name: "Linux".into(),
+        os_version: "NixOS 24.05".into(),
+        kernel_version: "6.8.0-generic".into(),
+        physical_core_count: 16,
+        logical_cpu_count: 32,
+        cpu_arch: "x86_64".into(),
+        cpu_brand: "AMD Ryzen 9 7950X 16-Core Processor".into(),
+        distro: "NixOS".into(),
+        shell: "/run/current-system/sw/bin/zsh".into(),
+        terminal: "alacritty".into(),
+        desktop_env: "sway".into(),
+        total_ram_bytes: 64_000_000_000,
+        total_swap_bytes: 8_000_000_000,
+        gpus: vec!["NVIDIA RTX 4090".into()],
+        locale: "en_US.UTF-8".into(),
+    };
+
+    let output = render_to_string(90, 22, |frame| {
+        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 86400);
+    });
+
+    insta::assert_snapshot!("system_detail_full", output);
+}
+
+#[test]
+fn snapshot_system_detail_minimal() {
+    let theme = Theme::cyberpunk();
+    let info = SystemInfo {
+        hostname: "server".into(),
+        os_name: "Linux".into(),
+        kernel_version: "5.15.0".into(),
+        ..Default::default()
+    };
+
+    let output = render_to_string(90, 22, |frame| {
+        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 0);
+    });
+
+    insta::assert_snapshot!("system_detail_minimal", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Docker / Container List Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_docker_multiple_containers() {
+    let theme = Theme::cyberpunk();
+    let containers = vec![
+        Container {
+            id: "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff6666aaaa1111bbbb2222".into(),
+            short_id: "aaaa1111bbbb".into(),
+            name: "web-frontend".into(),
+            image: "nginx:1.25-alpine".into(),
+            state: ContainerState::Running,
+            status: "Up 3 hours".into(),
+            runtime: ContainerRuntime::Docker,
+            cpu_percent: 2.5,
+            memory_bytes: 128_000_000,
+            memory_limit_bytes: 512_000_000,
+            pids: 4,
+            net_rx_bytes: 50_000_000,
+            net_tx_bytes: 10_000_000,
+            ..Default::default()
+        },
+        Container {
+            id: "1111222233334444555566667777888899990000aaaabbbbccccddddeeee1111".into(),
+            short_id: "111122223333".into(),
+            name: "api-backend".into(),
+            image: "rust:1.77-slim".into(),
+            state: ContainerState::Running,
+            status: "Up 2 hours".into(),
+            runtime: ContainerRuntime::Docker,
+            cpu_percent: 15.3,
+            memory_bytes: 350_000_000,
+            memory_limit_bytes: 1_000_000_000,
+            pids: 8,
+            net_rx_bytes: 200_000_000,
+            net_tx_bytes: 150_000_000,
+            ..Default::default()
+        },
+        Container {
+            id: "deadbeef1234deadbeef1234deadbeef1234deadbeef1234deadbeef12340000".into(),
+            short_id: "deadbeef1234".into(),
+            name: "db-postgres".into(),
+            image: "postgres:16".into(),
+            state: ContainerState::Exited,
+            status: "Exited (0) 5 min ago".into(),
+            runtime: ContainerRuntime::Podman,
+            cpu_percent: 0.0,
+            memory_bytes: 0,
+            memory_limit_bytes: 2_000_000_000,
+            pids: 0,
+            ..Default::default()
+        },
+    ];
+    let mut state = docker::DockerState::default();
+
+    let output = render_to_string(120, 10, |frame| {
+        docker::render_docker(frame, frame.area(), &theme, &containers, &mut state);
+    });
+
+    insta::assert_snapshot!("docker_multiple_containers", output);
+}
+
+#[test]
+fn snapshot_docker_empty() {
+    let theme = Theme::cyberpunk();
+    let containers: Vec<Container> = vec![];
+    let mut state = docker::DockerState::default();
+
+    let output = render_to_string(100, 8, |frame| {
+        docker::render_docker(frame, frame.area(), &theme, &containers, &mut state);
+    });
+
+    insta::assert_snapshot!("docker_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Process Tree Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_process_tree_hierarchy() {
+    let theme = Theme::cyberpunk();
+    let procs = vec![
+        ProcessSnapshot {
+            pid: 1,
+            ppid: None,
+            name: "systemd".into(),
+            command: "/usr/lib/systemd/systemd --system".into(),
+            user: "root".into(),
+            cpu_percent: 0.1,
+            memory_bytes: 12_000_000,
+            state: ProcessState::Sleeping,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 500,
+            ppid: Some(1),
+            name: "sshd".into(),
+            command: "/usr/sbin/sshd -D".into(),
+            user: "root".into(),
+            cpu_percent: 0.0,
+            memory_bytes: 8_000_000,
+            state: ProcessState::Sleeping,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 1001,
+            ppid: Some(500),
+            name: "sshd".into(),
+            command: "sshd: alice [priv]".into(),
+            user: "root".into(),
+            cpu_percent: 0.0,
+            memory_bytes: 6_000_000,
+            state: ProcessState::Sleeping,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 1002,
+            ppid: Some(1001),
+            name: "bash".into(),
+            command: "-bash".into(),
+            user: "alice".into(),
+            cpu_percent: 0.0,
+            memory_bytes: 4_000_000,
+            state: ProcessState::Sleeping,
+            ..Default::default()
+        },
+        ProcessSnapshot {
+            pid: 800,
+            ppid: Some(1),
+            name: "nginx".into(),
+            command: "nginx: master process".into(),
+            user: "root".into(),
+            cpu_percent: 1.2,
+            memory_bytes: 16_000_000,
+            state: ProcessState::Sleeping,
+            ..Default::default()
+        },
+    ];
+    let mut state = process_tree::ProcessTreeState::default();
+    // Pre-expand the root and sshd so we see nested hierarchy
+    state.expanded_pids.insert(1);
+    state.expanded_pids.insert(500);
+    state.expanded_pids.insert(1001);
+
+    let output = render_to_string(100, 14, |frame| {
+        process_tree::render_process_tree(frame, frame.area(), &theme, &procs, &mut state);
+    });
+
+    insta::assert_snapshot!("process_tree_hierarchy", output);
+}
+
+#[test]
+fn snapshot_process_tree_empty() {
+    let theme = Theme::cyberpunk();
+    let procs: Vec<ProcessSnapshot> = vec![];
+    let mut state = process_tree::ProcessTreeState::default();
+
+    let output = render_to_string(100, 8, |frame| {
+        process_tree::render_process_tree(frame, frame.area(), &theme, &procs, &mut state);
+    });
+
+    insta::assert_snapshot!("process_tree_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Signal Dialog Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_signal_dialog_open() {
+    let theme = Theme::cyberpunk();
+    let mut state = signal_dialog::SignalDialogState::default();
+    state.open(1234, "firefox");
+
+    let output = render_to_string(80, 30, |frame| {
+        signal_dialog::render_signal_dialog(frame, &theme, &state);
+    });
+
+    insta::assert_snapshot!("signal_dialog_open", output);
+}
+
+#[test]
+fn snapshot_signal_dialog_with_result() {
+    let theme = Theme::cyberpunk();
+    let mut state = signal_dialog::SignalDialogState::default();
+    state.open(5678, "cargo");
+    state.selected = 2; // SIGQUIT
+    state.result_message = Some((true, "Signal sent successfully".into()));
+
+    let output = render_to_string(80, 30, |frame| {
+        signal_dialog::render_signal_dialog(frame, &theme, &state);
+    });
+
+    insta::assert_snapshot!("signal_dialog_with_result", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Cgroup Explorer Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_cgroup_explorer_with_tree() {
+    let theme = Theme::cyberpunk();
+    let mut state = cgroup_explorer::CgroupExplorerState::default();
+
+    // Build a synthetic tree (don't scan real /sys/fs/cgroup)
+    state.tree = cgroup_explorer::CgroupNode {
+        name: "cgroup".into(),
+        path: "/sys/fs/cgroup".into(),
+        process_count: 150,
+        memory_current: 4_000_000_000,
+        memory_max: 0,
+        cpu_usage_usec: 50_000_000_000,
+        controllers: "cpu memory io pids".into(),
+        depth: 0,
+        children: vec![
+            cgroup_explorer::CgroupNode {
+                name: "user.slice".into(),
+                path: "/sys/fs/cgroup/user.slice".into(),
+                process_count: 80,
+                memory_current: 2_000_000_000,
+                memory_max: 0,
+                cpu_usage_usec: 30_000_000_000,
+                controllers: "cpu memory io pids".into(),
+                depth: 1,
+                children: vec![cgroup_explorer::CgroupNode {
+                    name: "user-1000.slice".into(),
+                    path: "/sys/fs/cgroup/user.slice/user-1000.slice".into(),
+                    process_count: 75,
+                    memory_current: 1_800_000_000,
+                    memory_max: 8_000_000_000,
+                    cpu_usage_usec: 28_000_000_000,
+                    controllers: "cpu memory io pids".into(),
+                    depth: 2,
+                    children: vec![],
+                }],
+            },
+            cgroup_explorer::CgroupNode {
+                name: "system.slice".into(),
+                path: "/sys/fs/cgroup/system.slice".into(),
+                process_count: 60,
+                memory_current: 1_500_000_000,
+                memory_max: 0,
+                cpu_usage_usec: 15_000_000_000,
+                controllers: "cpu memory io pids".into(),
+                depth: 1,
+                children: vec![],
+            },
+        ],
+    };
+    state.loaded = true;
+    // Expand root and user.slice
+    state
+        .expanded
+        .insert("/sys/fs/cgroup/user.slice".to_string());
+
+    let output = render_to_string(100, 15, |frame| {
+        cgroup_explorer::render_cgroup_explorer(frame, frame.area(), &theme, &mut state);
+    });
+
+    insta::assert_snapshot!("cgroup_explorer_with_tree", output);
+}
+
+#[test]
+fn snapshot_cgroup_explorer_not_loaded() {
+    let theme = Theme::cyberpunk();
+    let mut state = cgroup_explorer::CgroupExplorerState::default();
+    // loaded = false by default — should show loading message
+
+    let output = render_to_string(80, 10, |frame| {
+        cgroup_explorer::render_cgroup_explorer(frame, frame.area(), &theme, &mut state);
+    });
+
+    insta::assert_snapshot!("cgroup_explorer_not_loaded", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Theme Consistency
+// ═══════════════════════════════════════════════════════════════════════
 
 /// Ensure the memory widget renders consistently across all themes.
 #[test]

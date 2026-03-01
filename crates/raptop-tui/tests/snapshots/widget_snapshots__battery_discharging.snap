@@ -1,0 +1,14 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🔋  Battery / Power ────────────────────────────────────────────────╮
+│ 🔋  BAT0 — Discharging  67.5%                                       │
+│████████████████████████████████68% ██████████                      │
+│  Power: -15.3W  Voltage: 11.40V  ~2h 39m remaining                 │
+│  Health: 96.8%  Tech: Li-ion  Cycles: 142                          │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯

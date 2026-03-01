@@ -1,0 +1,34 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╔ 🐳  Container Detail a1b2c3d4e5f6 [Esc to go back] ═══════════════════════════════════════════════╗
+║╭ Identity ──────────────────────────────────────────────────────────────────────────────────────╮║
+║│     Runtime │ 🐳  Docker                                                                        │║
+║│       State │ 🟢  Running                                                                       │║
+║│          ID │ a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2                 │║
+║│        Name │ my-web-app                                                                       │║
+║│       Image │ nginx:1.25-alpine                                                                │║
+║╰────────────────────────────────────────────────────────────────────────────────────────────────╯║
+║╭ Resource Usage ───────────────────────────────╮╭ Cgroup v2 Limits ─────────────────────────────╮║
+║│         CPU │ 2.5%                            ││     mem.max │ 488.3 MiB                       │║
+║│      Memory │ 122.1 MiB / 488.3 MiB (25.0%)   ││ mem.current │ 122.1 MiB                       │║
+║│        PIDs │ 4                               ││     cpu.max │ 100000 100000                   │║
+║│      Net RX │ 47.7 MiB                        ││    pids.max │ 100                             │║
+║│      Net TX │ 9.5 MiB                         ││pids.current │ 4                               │║
+║│    Blk Read │ 190.7 MiB                       ││ cgroup path │ /docker/a1b2c3d4e5f6            │║
+║│   Blk Write │ 76.3 MiB                        ││                                               │║
+║│                                               ││                                               │║
+║╰───────────────────────────────────────────────╯╰───────────────────────────────────────────────╯║
+║╭ Processes (3) ─────────────────────────────────────────────────────────────────────────────────╮║
+║│PID      Name             State      CPU%    Memory    Command                                  │║
+║│2001     nginx            Running    1.5     61.0 MiB  nginx: master process nginx -g daemon off│║
+║│2002     nginx            Sleeping   0.8     30.5 MiB  nginx: worker process                    │║
+║│2003     nginx            Sleeping   0.2     30.5 MiB  nginx: worker process                    │║
+║│                                                                                                │║
+║│                                                                                                │║
+║│                                                                                                │║
+║│                                                                                                │║
+║│                                                                                                │║
+║╰────────────────────────────────────────────────────────────────────────────────────────────────╯║
+╚══════════════════════════════════════════════════════════════════════════════════════════════════╝

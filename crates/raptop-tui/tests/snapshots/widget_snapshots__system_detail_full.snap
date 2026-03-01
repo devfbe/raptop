@@ -1,0 +1,26 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╔ 🖥️  System Information ═════════════════════════════════════════════════════════════════╗
+║         __         devbox@NixOS                                                        ║
+║        / _)        ────────────                                                        ║
+║  _.---'/ /               Host │ devbox                                                 ║
+║ /  ___/ /              Distro │ NixOS                                                  ║
+║/ /  __/ /              Kernel │ 6.8.0-generic                                          ║
+║\ \_/ / /                   OS │ Linux NixOS 24.05                                      ║
+║ \___/_/                Uptime │ 1d 0h 0m                                               ║
+║  {o,o}                    CPU │ AMD Ryzen 9 7950X 16-Core Processor (16 cores / 32 thre║
+║  |)__)                   Arch │ x86_64                                                 ║
+║  -'--'-                   RAM │ 59.6 GiB                                               ║
+║  RAPTOP                  Swap │ 7.5 GiB                                                ║
+║                           GPU │ NVIDIA RTX 4090                                        ║
+║                         Shell │ /run/current-system/sw/bin/zsh                         ║
+║                      Terminal │ alacritty                                              ║
+║                       Desktop │ sway                                                   ║
+║                        Locale │ en_US.UTF-8                                            ║
+║                                                                                        ║
+║                    ████████████████████████                                            ║
+║                                                                                        ║
+║                                                                                        ║
+╚════════════════════════════════════════════════════════════════════════════════════════╝

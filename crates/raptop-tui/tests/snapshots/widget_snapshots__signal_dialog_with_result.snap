@@ -1,0 +1,28 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+
+
+
+
+
+
+                    ╔ 🔫  Send Signal to PID 5678 ══════════╗
+                    ║  Process: cargo (PID 5678)           ║
+                    ║                                      ║
+                    ║   SIGTERM  │  Graceful termination (c║
+                    ║   SIGKILL  │  Forceful kill (CANNOT b║
+                    ║ ► SIGSTOP  │  Suspend/pause the proce║
+                    ║   SIGCONT  │  Resume a stopped proces║
+                    ║   SIGHUP  │  Hangup / reload config  ║
+                    ║   SIGINT  │  Interrupt (like Ctrl+C) ║
+                    ║   SIGUSR1  │  User-defined signal 1  ║
+                    ║   SIGUSR2  │  User-defined signal 2  ║
+                    ║                                      ║
+                    ║  ✅  Signal sent successfully         ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ║                                      ║
+                    ╚═ Enter=Send  Esc=Cancel  ↑↓=Select ══╝
