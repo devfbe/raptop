@@ -8,9 +8,10 @@
 //!   series histories for user-space, system/kernel, idle, I/O-wait, and
 //!   steal (hypervisor-stolen) CPU time. When terminal width is limited,
 //!   iowait and steal charts are hidden gracefully.
-//! - **Bottom**: **Horizontal** bar chart showing per-core usage with
-//!   color-segmented bars — usr, sys, iowait, and steal segments in
-//!   distinct colors, with both percentages **always visible**.
+//! - **Bottom**: **Braille-dot bar chart** showing per-core usage with
+//!   color-segmented Braille characters (`⣿⣠⠀`) for a filigree,
+//!   minimalist look. Sub-character precision via 4-level fractional
+//!   edges. Percentages always visible at the end of each row.
 //!
 //! ## Color legend
 //!
@@ -74,8 +75,9 @@ const STEAL_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(180, 142, 
 /// Layout (vertical split):
 /// - **Top**: Line charts — usr, sys, idle (always shown), plus iowait and
 ///   steal (shown when terminal is wide enough, ≥100 cols inner width).
-/// - **Bottom**: **Horizontal** bar chart showing current per-core usage.
-///   Each bar is color-segmented: usr + sys + iowait + steal + idle.
+/// - **Bottom**: **Braille-dot bar chart** showing current per-core usage.
+///   Each bar uses Braille characters for a filigree, minimalist look
+///   with sub-character precision at segment boundaries.
 #[allow(clippy::too_many_arguments)]
 pub fn render_cpu(
     frame: &mut Frame,
@@ -316,19 +318,22 @@ fn render_single_chart(
     frame.render_widget(chart, area);
 }
 
-/// Render a **color-segmented horizontal bar chart** for per-core CPU usage.
+/// Render a **Braille-dot bar chart** for per-core CPU usage.
 ///
-/// Each core gets one row. The bar is split into segments:
+/// Each core gets one row. The bar uses Braille Unicode characters
+/// (`⣿`, `⡇`, `⠃`, etc.) for a filigree, minimalist look — much
+/// lighter than solid block chars. Each Braille cell is a 2×4 dot
+/// grid, giving sub-character resolution for the bar endpoints.
+///
+/// Segments are color-coded:
 /// - **Usr** (cyan-green): user-space CPU time
 /// - **Sys** (amber): kernel/system CPU time
 /// - **Iowait** (rose): blocked on disk I/O
 /// - **Steal** (purple): hypervisor-stolen
-/// - **Idle** (dim): remaining idle time
+/// - **Idle**: empty (no dots)
 ///
-/// Both percentages are always printed as text, ensuring visibility
-/// regardless of bar length. Uses manual `Paragraph` rendering for
-/// full control over segment coloring — ratatui's `BarChart` doesn't
-/// support multi-color segments within a single bar.
+/// Uses manual `Paragraph` rendering for full control over per-segment
+/// Braille coloring — ratatui's `BarChart` doesn't support this.
 fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot) {
     if cpu.cores.is_empty() {
         return;
@@ -336,7 +341,7 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
 
     let block = Block::default()
         .title(Span::styled(
-            " Cores (usr/sys/iow/stl) ",
+            " Cores ",
             Style::default()
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
@@ -362,26 +367,60 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
             height: 1,
         };
 
-        let line = build_segmented_bar_line(core, row_area.width, cpu.cores.len(), theme);
+        let line = build_braille_bar_line(core, row_area.width, cpu.cores.len(), theme);
         let paragraph = Paragraph::new(line);
         frame.render_widget(paragraph, row_area);
     }
 }
 
-/// Build a single-line `Line` for one core's segmented bar.
+/// Braille characters for horizontal bar rendering.
+///
+/// We use the left column of a Braille cell (dots 1,2,3 = bits 0,1,2)
+/// to create a vertical "fill" within one character cell. The Braille
+/// block `0x2800` is the empty cell; adding dots fills it progressively.
+///
+/// For a horizontal bar, we use full-width Braille: `⣿` (all 8 dots)
+/// for a fully filled cell, and partial fills for the fractional edge.
+/// The left half of the braille cell (column 1: dots 1,2,3,7) gives
+/// 4 levels of vertical fill per character.
+///
+/// Horizontal braille bars using left-column dots for fractional edges:
+/// - 0 dots  = `⠀` (empty braille space, U+2800)
+/// - 1 dot   = `⢀` (dot-7, bottom-right, U+2880) — ~25% fill
+/// - 2 dots  = `⣀` (dots 7+8, bottom row, U+28C0) — ~50% fill
+/// - 3 dots  = `⣠` (dots 6+7+8, U+28E0) — ~75% fill  
+/// - 4 dots  = `⣰` (dots 4+6+7+8, U+28F0) — ~87% fill
+/// - full    = `⣿` (all dots, U+28FF) — 100% fill
+const BRAILLE_FULL: char = '⣿';
+const BRAILLE_EMPTY: char = '⠀';
+
+/// Fractional braille characters for sub-cell bar edges.
+/// Index 0 = empty, 1..4 = progressively more filled.
+const BRAILLE_FRAC: [char; 5] = [
+    '⠀', // 0/4
+    '⢀', // 1/4
+    '⣀', // 2/4
+    '⣠', // 3/4
+    '⣰', // 4/4 (almost full, use BRAILLE_FULL for truly full)
+];
+
+/// Build a single-line `Line` for one core's Braille-dot bar.
 ///
 /// Layout of the line:
 /// ```text
-/// C00 ██████████░░▒▒░░░░░░░░░░░░ usr:30% sys:12% iow:2%
+/// C00 ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣠⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀ 40/15%  55%
+///     └─ usr ──┘└ sys ┘↑              └ percentages ┘
+///                      └ fractional edge
 /// ```
-/// - Label (core name, 3-4 chars)
-/// - Usr segment (filled blocks, USR_COLOR)
-/// - Sys segment (filled blocks, SYS_COLOR)
-/// - Iowait segment (filled blocks, IOWAIT_COLOR)
-/// - Steal segment (filled blocks, STEAL_COLOR)
-/// - Remaining space = idle (dim ░)
-/// - Percentage text (always appended at the end)
-fn build_segmented_bar_line(
+///
+/// - **Core label** (left, dimmed)
+/// - **Usr segment** in Braille dots (USR_COLOR)
+/// - **Sys segment** in Braille dots (SYS_COLOR)
+/// - **Iowait segment** (if >0.5%) in Braille dots (IOWAIT_COLOR)
+/// - **Steal segment** (if >0.5%) in Braille dots (STEAL_COLOR)
+/// - **Empty space** as Braille empty `⠀` (IDLE_COLOR)
+/// - **Percentage text** (right-aligned)
+fn build_braille_bar_line(
     core: &raptop_core::models::CpuCoreSnapshot,
     total_width: u16,
     core_count: usize,
@@ -399,46 +438,83 @@ fn build_segmented_bar_line(
     };
     let label_len = label.len();
 
-    // Percentage suffix — only show iowait/steal if non-zero to save space
-    let mut pct_parts = format!(" {:.0}/{:.0}%", core.usr_percent, core.sys_percent);
+    // Percentage suffix — compact format
+    let total_used = core.usr_percent + core.sys_percent + core.iowait_percent + core.steal_percent;
+    let mut pct_parts = format!(" {:.0}%", total_used);
     if core.iowait_percent >= 0.5 {
-        pct_parts.push_str(&format!(" iow:{:.0}%", core.iowait_percent));
+        pct_parts = format!(" iow:{:.0}{pct_parts}", core.iowait_percent);
     }
     if core.steal_percent >= 0.5 {
-        pct_parts.push_str(&format!(" stl:{:.0}%", core.steal_percent));
+        pct_parts = format!(" stl:{:.0}{pct_parts}", core.steal_percent);
     }
     let pct_len = pct_parts.len();
 
-    // Bar width = total - label - pct suffix
+    // Bar width in characters
     let bar_width = w.saturating_sub(label_len + pct_len);
     if bar_width == 0 {
-        // Not enough room for a bar; just show label + percentages
         return Line::from(vec![
             Span::styled(label, Style::default().fg(theme.fg_dim)),
             Span::styled(pct_parts, Style::default().fg(theme.fg)),
         ]);
     }
 
-    // Compute segment widths (proportional to percentage, out of 100%)
-    let usr_blocks = ((core.usr_percent as f64 / 100.0) * bar_width as f64).round() as usize;
-    let sys_blocks = ((core.sys_percent as f64 / 100.0) * bar_width as f64).round() as usize;
-    let iow_blocks = ((core.iowait_percent as f64 / 100.0) * bar_width as f64).round() as usize;
-    let stl_blocks = ((core.steal_percent as f64 / 100.0) * bar_width as f64).round() as usize;
-    let filled = (usr_blocks + sys_blocks + iow_blocks + stl_blocks).min(bar_width);
-    let empty_blocks = bar_width.saturating_sub(filled);
+    // Convert percentages to fractional positions within bar_width.
+    // We use 4 sub-positions per character for the fractional edge.
+    let slots = bar_width * 4; // total sub-slots
+    let usr_slots = ((core.usr_percent as f64 / 100.0) * slots as f64).round() as usize;
+    let sys_slots = ((core.sys_percent as f64 / 100.0) * slots as f64).round() as usize;
+    let iow_slots = ((core.iowait_percent as f64 / 100.0) * slots as f64).round() as usize;
+    let stl_slots = ((core.steal_percent as f64 / 100.0) * slots as f64).round() as usize;
 
-    Line::from(vec![
-        Span::styled(label, Style::default().fg(theme.fg_dim)),
-        Span::styled("█".repeat(usr_blocks), Style::default().fg(USR_COLOR)),
-        Span::styled("█".repeat(sys_blocks), Style::default().fg(SYS_COLOR)),
-        Span::styled("█".repeat(iow_blocks), Style::default().fg(IOWAIT_COLOR)),
-        Span::styled("█".repeat(stl_blocks), Style::default().fg(STEAL_COLOR)),
-        Span::styled("░".repeat(empty_blocks), Style::default().fg(IDLE_COLOR)),
-        Span::styled(
-            pct_parts,
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-        ),
-    ])
+    // Segments: (slots, color)
+    let segments: &[(usize, ratatui::style::Color)] = &[
+        (usr_slots, USR_COLOR),
+        (sys_slots, SYS_COLOR),
+        (iow_slots, IOWAIT_COLOR),
+        (stl_slots, STEAL_COLOR),
+    ];
+
+    let mut spans = Vec::with_capacity(8);
+    spans.push(Span::styled(label, Style::default().fg(theme.fg_dim)));
+
+    let mut chars_used = 0usize;
+
+    for &(slot_count, color) in segments {
+        if slot_count == 0 {
+            spans.push(Span::styled(String::new(), Style::default().fg(color)));
+            continue;
+        }
+
+        let full_chars = slot_count / 4;
+        let remainder = slot_count % 4;
+
+        let mut s = String::with_capacity(full_chars + 1);
+        for _ in 0..full_chars.min(bar_width.saturating_sub(chars_used)) {
+            s.push(BRAILLE_FULL);
+            chars_used += 1;
+        }
+        // Fractional edge character
+        if remainder > 0 && chars_used < bar_width {
+            s.push(BRAILLE_FRAC[remainder]);
+            chars_used += 1;
+        }
+
+        spans.push(Span::styled(s, Style::default().fg(color)));
+    }
+
+    // Fill remaining with empty braille
+    if chars_used < bar_width {
+        let empty_count = bar_width - chars_used;
+        let empty_str: String = std::iter::repeat_n(BRAILLE_EMPTY, empty_count).collect();
+        spans.push(Span::styled(empty_str, Style::default().fg(IDLE_COLOR)));
+    }
+
+    spans.push(Span::styled(
+        pct_parts,
+        Style::default().fg(theme.fg).add_modifier(Modifier::DIM),
+    ));
+
+    Line::from(spans)
 }
 
 /// Extract the most recent `max_points` from a VecDeque as `(f64, f64)` pairs
@@ -540,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn test_build_segmented_bar_line_basic() {
+    fn test_build_braille_bar_line_basic() {
         let core = CpuCoreSnapshot {
             name: "cpu0".to_string(),
             usage_percent: 42.0,
@@ -552,13 +628,15 @@ mod tests {
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        let line = build_segmented_bar_line(&core, 60, 4, &theme);
-        // Line should have 7 spans: label, usr, sys, iowait, steal, idle, pct
-        assert_eq!(line.spans.len(), 7);
+        let line = build_braille_bar_line(&core, 60, 4, &theme);
+        // Should have spans: label, usr, sys, iowait, steal, empty, pct
+        assert!(line.spans.len() >= 6);
+        // First span is the label
+        assert!(line.spans[0].content.contains("0"));
     }
 
     #[test]
-    fn test_build_segmented_bar_line_no_iowait_steal() {
+    fn test_build_braille_bar_line_no_iowait_steal() {
         let core = CpuCoreSnapshot {
             name: "cpu0".to_string(),
             usage_percent: 42.0,
@@ -570,16 +648,14 @@ mod tests {
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        let line = build_segmented_bar_line(&core, 60, 4, &theme);
-        // Still 7 spans (iowait/steal segments just have 0-width strings)
-        assert_eq!(line.spans.len(), 7);
-        // iowait and steal bar spans should be empty
+        let line = build_braille_bar_line(&core, 60, 4, &theme);
+        // iowait and steal segments should be empty strings
         assert_eq!(line.spans[3].content.as_ref(), "");
         assert_eq!(line.spans[4].content.as_ref(), "");
     }
 
     #[test]
-    fn test_build_segmented_bar_line_narrow() {
+    fn test_build_braille_bar_line_narrow() {
         let core = CpuCoreSnapshot {
             name: "cpu0".to_string(),
             usage_percent: 80.0,
@@ -591,13 +667,13 @@ mod tests {
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        // Very narrow — should still produce a valid line (label + pct only)
-        let line = build_segmented_bar_line(&core, 10, 4, &theme);
+        // Very narrow — should still produce a valid line
+        let line = build_braille_bar_line(&core, 10, 4, &theme);
         assert!(!line.spans.is_empty());
     }
 
     #[test]
-    fn test_build_segmented_bar_line_many_cores() {
+    fn test_build_braille_bar_line_many_cores() {
         let core = CpuCoreSnapshot {
             name: "cpu15".to_string(),
             usage_percent: 50.0,
@@ -610,14 +686,13 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         // When core_count > 16, label uses numeric-only format
-        let line = build_segmented_bar_line(&core, 60, 32, &theme);
-        assert_eq!(line.spans.len(), 7);
+        let line = build_braille_bar_line(&core, 60, 32, &theme);
         // Label should be "15 " (numeric only)
         assert!(line.spans[0].content.contains("15"));
     }
 
     #[test]
-    fn test_build_segmented_bar_iowait_steal_shown_in_pct() {
+    fn test_build_braille_bar_iowait_steal_shown_in_pct() {
         let core = CpuCoreSnapshot {
             name: "cpu0".to_string(),
             usage_percent: 50.0,
@@ -629,10 +704,48 @@ mod tests {
             frequency_mhz: 3000,
         };
         let theme = Theme::cyberpunk();
-        let line = build_segmented_bar_line(&core, 80, 4, &theme);
+        let line = build_braille_bar_line(&core, 80, 4, &theme);
         // The last span (pct text) should include iow: and stl: labels
         let pct_text = &line.spans.last().unwrap().content;
         assert!(pct_text.contains("iow:"));
         assert!(pct_text.contains("stl:"));
+    }
+
+    #[test]
+    fn test_braille_full_bar_uses_full_chars() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 100.0,
+            usr_percent: 100.0,
+            sys_percent: 0.0,
+            idle_percent: 0.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 3000,
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_braille_bar_line(&core, 40, 4, &theme);
+        // usr segment (span[1]) should be all BRAILLE_FULL chars
+        let usr_content = &line.spans[1].content;
+        assert!(usr_content.chars().all(|c| c == BRAILLE_FULL));
+    }
+
+    #[test]
+    fn test_braille_empty_bar() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 800,
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_braille_bar_line(&core, 40, 4, &theme);
+        // usr and sys spans should be empty
+        assert_eq!(line.spans[1].content.as_ref(), "");
+        assert_eq!(line.spans[2].content.as_ref(), "");
     }
 }
