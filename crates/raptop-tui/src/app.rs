@@ -18,15 +18,15 @@ use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
     models::{
-        send_signal, sort_processes, ProcessDetail, ProcessSnapshot, ProcessSortField,
-        SystemSnapshot,
+        send_signal, sort_processes, ContainerDetail, ProcessDetail, ProcessSnapshot,
+        ProcessSortField, SystemSnapshot,
     },
 };
 
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::{
-    battery, cgroup_explorer, connections, cpu, disk, docker, header, help, memory, network,
-    process, process_detail, process_tree, sensor, signal_dialog, system_detail,
+    battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, help,
+    memory, network, process, process_detail, process_tree, sensor, signal_dialog, system_detail,
 };
 
 /// 🖥️ Active view / tab in the dashboard.
@@ -61,6 +61,8 @@ pub enum View {
     Battery,
     /// 🐳 Docker container grouping.
     Docker,
+    /// 🐳 Drill-down detail view for a single container.
+    ContainerDetailView,
 }
 
 impl View {
@@ -80,8 +82,9 @@ impl View {
             Self::ProcessTree => Self::Battery,
             Self::Battery => Self::Docker,
             Self::Docker => Self::Dashboard,
-            // ProcessDetailView breaks out of cycle — Esc goes back
+            // ProcessDetailView and ContainerDetailView break out of cycle — Esc goes back
             Self::ProcessDetailView => Self::Process,
+            Self::ContainerDetailView => Self::Docker,
         }
     }
 }
@@ -134,7 +137,9 @@ pub struct App {
 
     /// Cached process detail for the drill-down view.
     selected_process_detail: Option<ProcessDetail>,
-    /// View to return to when pressing Esc from ProcessDetailView.
+    /// Cached container detail for the container drill-down view.
+    selected_container_detail: Option<ContainerDetail>,
+    /// View to return to when pressing Esc from ProcessDetailView / ContainerDetailView.
     previous_view: Option<View>,
 
     /// 📂 Export directory for JSON snapshot dumps.
@@ -175,6 +180,7 @@ impl App {
             process_tree_state: process_tree::ProcessTreeState::default(),
             docker_state: docker::DockerState::default(),
             selected_process_detail: None,
+            selected_container_detail: None,
             previous_view: None,
             export_dir,
             export_message: None,
@@ -300,6 +306,11 @@ impl App {
                     self.view = self.previous_view.unwrap_or(View::Process);
                     self.selected_process_detail = None;
                     self.previous_view = None;
+                } else if self.view == View::ContainerDetailView {
+                    // Return to the view we came from (Docker)
+                    self.view = self.previous_view.unwrap_or(View::Docker);
+                    self.selected_container_detail = None;
+                    self.previous_view = None;
                 } else if matches!(
                     self.view,
                     View::CgroupExplorer
@@ -393,6 +404,21 @@ impl App {
                         self.selected_process_detail = Some(detail);
                         self.previous_view = Some(self.view);
                         self.view = View::ProcessDetailView;
+                    }
+                } else if self.view == View::Docker {
+                    // Enter on Docker view drills into container detail
+                    if let Some(cid) = self
+                        .docker_state
+                        .selected_container_id(&self.snapshot.containers)
+                    {
+                        let detail = self.collector.collect_container_detail(
+                            &cid,
+                            &self.snapshot.containers,
+                            &self.snapshot.processes,
+                        );
+                        self.selected_container_detail = Some(detail);
+                        self.previous_view = Some(self.view);
+                        self.view = View::ContainerDetailView;
                     }
                 }
             }
@@ -746,6 +772,7 @@ impl App {
             View::ProcessTree => self.draw_process_tree(frame, body),
             View::Battery => self.draw_battery(frame, body),
             View::Docker => self.draw_docker(frame, body),
+            View::ContainerDetailView => self.draw_container_detail_view(frame, body),
         }
 
         // Always draw the tab bar
@@ -1164,6 +1191,30 @@ impl App {
         );
     }
 
+    /// 🐳 Draw the container detail drill-down view.
+    fn draw_container_detail_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
+
+        header::render_header(
+            frame,
+            chunks[0],
+            &self.theme,
+            &self.snapshot.system_info,
+            &self.snapshot.load_average,
+            self.snapshot.uptime_secs,
+            &self.collector.global_cpu_history,
+        );
+
+        if let Some(ref detail) = self.selected_container_detail {
+            container_detail::render_container_detail(frame, chunks[1], &self.theme, detail);
+        } else {
+            let msg =
+                ratatui::widgets::Paragraph::new("No container selected. Press Esc to go back.")
+                    .style(ratatui::style::Style::default().fg(self.theme.fg_dim));
+            frame.render_widget(msg, chunks[1]);
+        }
+    }
+
     /// 📑 Draw the bottom tab bar showing all views with their shortcuts.
     ///
     /// The active view is highlighted with the theme's selection color.
@@ -1196,7 +1247,8 @@ impl App {
 
         for (i, (view, label, key)) in TABS.iter().enumerate() {
             let is_active = self.view == *view
-                || (self.view == View::ProcessDetailView && *view == View::Process);
+                || (self.view == View::ProcessDetailView && *view == View::Process)
+                || (self.view == View::ContainerDetailView && *view == View::Docker);
 
             if is_active {
                 spans.push(Span::styled(
@@ -1330,6 +1382,9 @@ mod tests {
         assert_eq!(View::ProcessTree.next(), View::Battery);
         assert_eq!(View::Battery.next(), View::Docker);
         assert_eq!(View::Docker.next(), View::Dashboard);
+        // Detail views break out of cycle
+        assert_eq!(View::ProcessDetailView.next(), View::Process);
+        assert_eq!(View::ContainerDetailView.next(), View::Docker);
     }
 
     #[test]

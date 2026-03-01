@@ -49,6 +49,14 @@ impl DockerState {
             .map_or(0, |i| i.saturating_sub(1));
         self.table_state.select(Some(i));
     }
+
+    /// Get the container ID of the currently selected row.
+    ///
+    /// Returns `None` if nothing is selected or the index is out of bounds.
+    pub fn selected_container_id(&self, containers: &[Container]) -> Option<String> {
+        let idx = self.table_state.selected()?;
+        containers.get(idx).map(|c| c.id.clone())
+    }
 }
 
 /// 📦 Render the containers table (Docker + Podman).
@@ -203,5 +211,46 @@ mod tests {
         assert_eq!(state.table_state.selected(), Some(1));
         state.select_prev();
         assert_eq!(state.table_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn test_selected_container_id() {
+        let mut state = DockerState::default();
+        let containers = vec![
+            Container {
+                id: "abc123".to_string(),
+                name: "container-1".to_string(),
+                ..Default::default()
+            },
+            Container {
+                id: "def456".to_string(),
+                name: "container-2".to_string(),
+                ..Default::default()
+            },
+        ];
+
+        // Nothing selected
+        assert_eq!(state.selected_container_id(&containers), None);
+
+        // Select first
+        state.table_state.select(Some(0));
+        assert_eq!(
+            state.selected_container_id(&containers),
+            Some("abc123".to_string())
+        );
+
+        // Select second
+        state.table_state.select(Some(1));
+        assert_eq!(
+            state.selected_container_id(&containers),
+            Some("def456".to_string())
+        );
+
+        // Out of bounds
+        state.table_state.select(Some(5));
+        assert_eq!(state.selected_container_id(&containers), None);
+
+        // Empty containers
+        assert_eq!(state.selected_container_id(&[]), None);
     }
 }

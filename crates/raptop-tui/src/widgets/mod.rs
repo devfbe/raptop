@@ -6,6 +6,7 @@
 pub mod battery;
 pub mod cgroup_explorer;
 pub mod connections;
+pub mod container_detail;
 pub mod cpu;
 pub mod disk;
 pub mod docker;

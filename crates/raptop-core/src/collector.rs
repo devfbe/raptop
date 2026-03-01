@@ -17,10 +17,11 @@ use std::collections::VecDeque;
 use sysinfo::{Components, Disks, Networks, System, Users};
 
 use crate::models::{
-    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerRuntime, ContainerState,
-    CpuCoreSnapshot, CpuSnapshot, CpuTimes, DiskKind, DiskSnapshot, LoadAverage, MemoryMapEntry,
-    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
-    ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
+    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
+    ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, CpuTimes, DiskKind,
+    DiskSnapshot, LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry, NetConnection,
+    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState,
+    SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -1124,6 +1125,183 @@ impl SystemCollector {
             loginuid,
             cpuset,
         }
+    }
+
+    // ─── Parsing helpers for process detail ──────────────────────────
+
+    // ─── Container detail collection (reads cgroup v2 + /proc) ───────
+
+    /// Collect detailed information for a single container.
+    ///
+    /// Looks up the container by ID in the current snapshot, then reads
+    /// cgroup v2 resource controllers (memory.max, memory.current,
+    /// cpu.max, pids.max, pids.current) and gathers per-process
+    /// breakdowns for all PIDs in the container.
+    ///
+    /// Falls back gracefully with default/zero values when cgroup files
+    /// are unavailable.
+    pub fn collect_container_detail(
+        &self,
+        container_id: &str,
+        containers: &[Container],
+        processes: &[ProcessSnapshot],
+    ) -> ContainerDetail {
+        // Find the container in the current snapshot
+        let container = containers.iter().find(|c| c.id == container_id);
+        let Some(container) = container else {
+            return ContainerDetail {
+                id: container_id.to_string(),
+                short_id: if container_id.len() >= 12 {
+                    container_id[..12].to_string()
+                } else {
+                    container_id.to_string()
+                },
+                name: "unknown".to_string(),
+                status: "not found".to_string(),
+                ..Default::default()
+            };
+        };
+
+        // ─── Discover the cgroup path for this container ────────
+        let cgroup_path = Self::find_container_cgroup_path(container_id, &container.process_pids);
+
+        // ─── Read cgroup v2 resource limits ─────────────────────
+        let (cgroup_memory_max, cgroup_memory_current) = Self::read_cgroup_memory(&cgroup_path);
+        let cgroup_cpu_max = Self::read_cgroup_cpu_max(&cgroup_path);
+        let (cgroup_pids_max, cgroup_pids_current) = Self::read_cgroup_pids(&cgroup_path);
+
+        // ─── Build per-process list ─────────────────────────────
+        let container_processes: Vec<ContainerProcess> = container
+            .process_pids
+            .iter()
+            .filter_map(|&pid| {
+                processes
+                    .iter()
+                    .find(|p| p.pid == pid)
+                    .map(|p| ContainerProcess {
+                        pid: p.pid,
+                        name: p.name.clone(),
+                        cpu_percent: p.cpu_percent,
+                        memory_bytes: p.memory_bytes,
+                        state: format!("{}", p.state),
+                        command: p.command.clone(),
+                    })
+            })
+            .collect();
+
+        let mem_pct = if container.memory_limit_bytes > 0 {
+            container.memory_bytes as f64 / container.memory_limit_bytes as f64 * 100.0
+        } else {
+            0.0
+        };
+
+        ContainerDetail {
+            id: container.id.clone(),
+            short_id: container.short_id.clone(),
+            name: container.name.clone(),
+            image: container.image.clone(),
+            state: container.state,
+            status: container.status.clone(),
+            runtime: container.runtime,
+            cpu_percent: container.cpu_percent,
+            memory_bytes: container.memory_bytes,
+            memory_limit_bytes: container.memory_limit_bytes,
+            memory_percent: mem_pct as f32,
+            pids: container.pids,
+            cgroup_memory_max,
+            cgroup_memory_current,
+            cgroup_cpu_max,
+            cgroup_pids_max,
+            cgroup_pids_current,
+            cgroup_path,
+            net_rx_bytes: container.net_rx_bytes,
+            net_tx_bytes: container.net_tx_bytes,
+            block_read_bytes: container.block_read_bytes,
+            block_write_bytes: container.block_write_bytes,
+            processes: container_processes,
+        }
+    }
+
+    /// Find the cgroup path for a container by scanning its processes.
+    ///
+    /// Reads `/proc/PID/cgroup` for the first available PID and extracts
+    /// the cgroup v2 unified path (hierarchy 0).
+    fn find_container_cgroup_path(container_id: &str, pids: &[u32]) -> String {
+        for &pid in pids {
+            let cgroup_file = format!("/proc/{pid}/cgroup");
+            let Ok(content) = std::fs::read_to_string(&cgroup_file) else {
+                continue;
+            };
+            for line in content.lines() {
+                let parts: Vec<&str> = line.splitn(3, ':').collect();
+                if parts.len() == 3 && parts[0] == "0" {
+                    // cgroup v2 unified hierarchy
+                    return parts[2].to_string();
+                }
+            }
+        }
+        // Fallback: construct a plausible path
+        format!("/system.slice/docker-{container_id}.scope")
+    }
+
+    /// Read cgroup v2 memory limits and current usage.
+    ///
+    /// Returns `(memory_max_bytes, memory_current_bytes)`.
+    /// `memory_max` is `u64::MAX` when set to "max" (unlimited).
+    fn read_cgroup_memory(cgroup_path: &str) -> (u64, u64) {
+        let base = format!("/sys/fs/cgroup{cgroup_path}");
+
+        let memory_max = std::fs::read_to_string(format!("{base}/memory.max"))
+            .map(|s| {
+                let trimmed = s.trim();
+                if trimmed == "max" {
+                    u64::MAX
+                } else {
+                    trimmed.parse::<u64>().unwrap_or(0)
+                }
+            })
+            .unwrap_or(0);
+
+        let memory_current = std::fs::read_to_string(format!("{base}/memory.current"))
+            .map(|s| s.trim().parse::<u64>().unwrap_or(0))
+            .unwrap_or(0);
+
+        (memory_max, memory_current)
+    }
+
+    /// Read cgroup v2 CPU max quota.
+    ///
+    /// Returns the raw content of `cpu.max` (e.g., "100000 100000" or "max 100000").
+    fn read_cgroup_cpu_max(cgroup_path: &str) -> String {
+        let base = format!("/sys/fs/cgroup{cgroup_path}");
+        std::fs::read_to_string(format!("{base}/cpu.max"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| "N/A".to_string())
+    }
+
+    /// Read cgroup v2 PIDs limit and current count.
+    ///
+    /// Returns `(pids_max, pids_current)`.
+    /// `pids_max` is `u64::MAX` when set to "max" (unlimited).
+    fn read_cgroup_pids(cgroup_path: &str) -> (u64, u64) {
+        let base = format!("/sys/fs/cgroup{cgroup_path}");
+
+        let pids_max = std::fs::read_to_string(format!("{base}/pids.max"))
+            .map(|s| {
+                let trimmed = s.trim();
+                if trimmed == "max" {
+                    u64::MAX
+                } else {
+                    trimmed.parse::<u64>().unwrap_or(0)
+                }
+            })
+            .unwrap_or(0);
+
+        let pids_current = std::fs::read_to_string(format!("{base}/pids.current"))
+            .map(|s| s.trim().parse::<u64>().unwrap_or(0))
+            .unwrap_or(0);
+
+        (pids_max, pids_current)
     }
 
     // ─── Parsing helpers for process detail ──────────────────────────
