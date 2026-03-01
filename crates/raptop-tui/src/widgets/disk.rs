@@ -12,7 +12,7 @@
 //! │ Device  Mount  FS   Kind Size  Used  Avail Use%  Bar  R/s  W/s│
 //! │ nvme0n1 /      ext4 SSD  500G  300G  200G  60%  ██████░░░░ …  │
 //! │ sda1    /home  xfs  HDD  2.0T  1.2T  800G  60%  ██████░░░░ …  │
-//! │ R:nvme0n1 ▁▂▃▅▇█▇▅▃▂▁   W:nvme0n1 ▁▁▂▃▅▇▆▅▃▂▁              │
+//! │ R:nvme0n1p1 ▁▂▃▅▇█▇▅▃▂▁  W:nvme0n1p1 ▁▁▂▃▅▇▆▅▃▂▁            │
 //! ╰──────────────────────────────────────────────────────────────╯
 //! ```
 //!
@@ -374,8 +374,8 @@ fn render_disk_sparklines(
     disk_read_history: &[(String, VecDeque<u64>)],
     disk_write_history: &[(String, VecDeque<u64>)],
 ) {
-    // Two rows per disk: read sparkline + write sparkline
-    let constraints: Vec<Constraint> = disks
+    // Collect disks that have history data
+    let active_disks: Vec<&DiskSnapshot> = disks
         .iter()
         .filter(|d| {
             disk_read_history
@@ -385,17 +385,28 @@ fn render_disk_sparklines(
                     .iter()
                     .any(|(name, h)| name == &d.name && !h.is_empty())
         })
-        .flat_map(|_| [Constraint::Length(1), Constraint::Length(1)])
         .collect();
 
-    if constraints.is_empty() {
+    if active_disks.is_empty() {
         return;
     }
 
+    // Two rows per disk: read sparkline + write sparkline
+    let constraints: Vec<Constraint> = active_disks
+        .iter()
+        .flat_map(|_| [Constraint::Length(1), Constraint::Length(1)])
+        .collect();
+
     let chunks = Layout::vertical(constraints).split(area);
+
+    // Compute label column width from longest device name.
+    // Format is " R:{name} " / " W:{name} ", so width = 4 + name.len() + 1.
+    let max_name_len = active_disks.iter().map(|d| d.name.len()).max().unwrap_or(4);
+    let label_width = (max_name_len + 5) as u16; // " R:" + name + " "
+
     let mut chunk_idx = 0;
 
-    for disk in disks {
+    for disk in &active_disks {
         let read_hist = disk_read_history
             .iter()
             .find(|(name, _)| name == &disk.name)
@@ -404,13 +415,6 @@ fn render_disk_sparklines(
             .iter()
             .find(|(name, _)| name == &disk.name)
             .map(|(_, h)| h);
-
-        let has_data =
-            read_hist.is_some_and(|h| !h.is_empty()) || write_hist.is_some_and(|h| !h.is_empty());
-
-        if !has_data {
-            continue;
-        }
 
         if chunk_idx + 1 >= chunks.len() {
             break;
@@ -429,9 +433,9 @@ fn render_disk_sparklines(
                     .fg(theme.disk_read)
                     .add_modifier(Modifier::BOLD),
             )));
-            // Render label at start, sparkline fills the rest
-            let row_chunks = Layout::horizontal([Constraint::Length(12), Constraint::Min(4)])
-                .split(chunks[chunk_idx]);
+            let row_chunks =
+                Layout::horizontal([Constraint::Length(label_width), Constraint::Min(4)])
+                    .split(chunks[chunk_idx]);
             frame.render_widget(label, row_chunks[0]);
             frame.render_widget(sparkline, row_chunks[1]);
         }
@@ -450,8 +454,9 @@ fn render_disk_sparklines(
                     .fg(theme.disk_write)
                     .add_modifier(Modifier::BOLD),
             )));
-            let row_chunks = Layout::horizontal([Constraint::Length(12), Constraint::Min(4)])
-                .split(chunks[chunk_idx]);
+            let row_chunks =
+                Layout::horizontal([Constraint::Length(label_width), Constraint::Min(4)])
+                    .split(chunks[chunk_idx]);
             frame.render_widget(label, row_chunks[0]);
             frame.render_widget(sparkline, row_chunks[1]);
         }
