@@ -748,8 +748,10 @@ mod tests {
 
     #[test]
     fn test_state_navigation() {
-        let mut state = CgroupExplorerState::default();
-        state.visible_count = 5;
+        let mut state = CgroupExplorerState {
+            visible_count: 5,
+            ..Default::default()
+        };
 
         state.select_next();
         assert_eq!(state.selected, 1);
@@ -770,8 +772,10 @@ mod tests {
 
     #[test]
     fn test_state_navigation_at_end() {
-        let mut state = CgroupExplorerState::default();
-        state.visible_count = 3;
+        let mut state = CgroupExplorerState {
+            visible_count: 3,
+            ..Default::default()
+        };
 
         state.select_next(); // 1
         state.select_next(); // 2
@@ -781,17 +785,19 @@ mod tests {
 
     #[test]
     fn test_toggle_expand() {
-        let mut state = CgroupExplorerState::default();
-        state.tree = CgroupNode {
-            name: "root".to_string(),
-            path: "/sys/fs/cgroup".to_string(),
-            depth: 0,
-            children: vec![CgroupNode {
-                name: "child".to_string(),
-                path: "/sys/fs/cgroup/child".to_string(),
-                depth: 1,
+        let mut state = CgroupExplorerState {
+            tree: CgroupNode {
+                name: "root".to_string(),
+                path: "/sys/fs/cgroup".to_string(),
+                depth: 0,
+                children: vec![CgroupNode {
+                    name: "child".to_string(),
+                    path: "/sys/fs/cgroup/child".to_string(),
+                    depth: 1,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
+            },
             ..Default::default()
         };
 
@@ -821,23 +827,25 @@ mod tests {
 
     #[test]
     fn test_expand_and_collapse_all() {
-        let mut state = CgroupExplorerState::default();
-        state.tree = CgroupNode {
-            name: "root".to_string(),
-            path: "/sys/fs/cgroup".to_string(),
-            depth: 0,
-            children: vec![CgroupNode {
-                name: "a".to_string(),
-                path: "/sys/fs/cgroup/a".to_string(),
-                depth: 1,
+        let mut state = CgroupExplorerState {
+            tree: CgroupNode {
+                name: "root".to_string(),
+                path: "/sys/fs/cgroup".to_string(),
+                depth: 0,
                 children: vec![CgroupNode {
-                    name: "b".to_string(),
-                    path: "/sys/fs/cgroup/a/b".to_string(),
-                    depth: 2,
+                    name: "a".to_string(),
+                    path: "/sys/fs/cgroup/a".to_string(),
+                    depth: 1,
+                    children: vec![CgroupNode {
+                        name: "b".to_string(),
+                        path: "/sys/fs/cgroup/a/b".to_string(),
+                        depth: 2,
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 }],
                 ..Default::default()
-            }],
+            },
             ..Default::default()
         };
 

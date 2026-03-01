@@ -74,6 +74,9 @@ fn snapshot_memory_normal_usage() {
         available_bytes: 9_600_000_000,
         swap_total_bytes: 4_000_000_000,
         swap_used_bytes: 512_000_000,
+        cached_bytes: 0,
+        buffers_bytes: 0,
+        shared_bytes: 0,
     };
 
     let output = render_to_string(60, 8, |frame| {
@@ -92,6 +95,9 @@ fn snapshot_memory_high_usage() {
         available_bytes: 2_000_000_000,
         swap_total_bytes: 8_000_000_000,
         swap_used_bytes: 7_000_000_000,
+        cached_bytes: 0,
+        buffers_bytes: 0,
+        shared_bytes: 0,
     };
 
     let output = render_to_string(60, 8, |frame| {
@@ -336,6 +342,8 @@ fn snapshot_cpu_dual_core() {
         global_usr_percent: 30.0,
         global_sys_percent: 12.5,
         global_idle_percent: 57.5,
+        global_iowait_percent: 0.0,
+        global_steal_percent: 0.0,
         cores: vec![
             CpuCoreSnapshot {
                 name: "cpu0".into(),
@@ -343,6 +351,8 @@ fn snapshot_cpu_dual_core() {
                 usr_percent: 40.0,
                 sys_percent: 15.0,
                 idle_percent: 45.0,
+                iowait_percent: 0.0,
+                steal_percent: 0.0,
                 frequency_mhz: 4500,
             },
             CpuCoreSnapshot {
@@ -351,6 +361,8 @@ fn snapshot_cpu_dual_core() {
                 usr_percent: 20.0,
                 sys_percent: 10.0,
                 idle_percent: 70.0,
+                iowait_percent: 0.0,
+                steal_percent: 0.0,
                 frequency_mhz: 3800,
             },
         ],
@@ -385,6 +397,8 @@ fn snapshot_cpu_eight_cores() {
             usr_percent: 8.0 + i as f32 * 8.0,
             sys_percent: 2.0 + i as f32 * 4.0,
             idle_percent: 90.0 - i as f32 * 12.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
             frequency_mhz: 3000 + i as u64 * 200,
         })
         .collect();
@@ -393,6 +407,8 @@ fn snapshot_cpu_eight_cores() {
         global_usr_percent: 40.0,
         global_sys_percent: 18.0,
         global_idle_percent: 42.0,
+        global_iowait_percent: 0.0,
+        global_steal_percent: 0.0,
         cores,
         avg_frequency_mhz: 3700,
     };
@@ -423,12 +439,16 @@ fn snapshot_cpu_idle() {
         global_usr_percent: 0.3,
         global_sys_percent: 0.2,
         global_idle_percent: 99.5,
+        global_iowait_percent: 0.0,
+        global_steal_percent: 0.0,
         cores: vec![CpuCoreSnapshot {
             name: "cpu0".into(),
             usage_percent: 0.5,
             usr_percent: 0.3,
             sys_percent: 0.2,
             idle_percent: 99.5,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
             frequency_mhz: 800,
         }],
         avg_frequency_mhz: 800,
@@ -1164,54 +1184,54 @@ fn snapshot_signal_dialog_with_result() {
 #[test]
 fn snapshot_cgroup_explorer_with_tree() {
     let theme = Theme::cyberpunk();
-    let mut state = cgroup_explorer::CgroupExplorerState::default();
-
-    // Build a synthetic tree (don't scan real /sys/fs/cgroup)
-    state.tree = cgroup_explorer::CgroupNode {
-        name: "cgroup".into(),
-        path: "/sys/fs/cgroup".into(),
-        process_count: 150,
-        memory_current: 4_000_000_000,
-        memory_max: 0,
-        cpu_usage_usec: 50_000_000_000,
-        controllers: "cpu memory io pids".into(),
-        depth: 0,
-        children: vec![
-            cgroup_explorer::CgroupNode {
-                name: "user.slice".into(),
-                path: "/sys/fs/cgroup/user.slice".into(),
-                process_count: 80,
-                memory_current: 2_000_000_000,
-                memory_max: 0,
-                cpu_usage_usec: 30_000_000_000,
-                controllers: "cpu memory io pids".into(),
-                depth: 1,
-                children: vec![cgroup_explorer::CgroupNode {
-                    name: "user-1000.slice".into(),
-                    path: "/sys/fs/cgroup/user.slice/user-1000.slice".into(),
-                    process_count: 75,
-                    memory_current: 1_800_000_000,
-                    memory_max: 8_000_000_000,
-                    cpu_usage_usec: 28_000_000_000,
+    let mut state = cgroup_explorer::CgroupExplorerState {
+        tree: cgroup_explorer::CgroupNode {
+            name: "cgroup".into(),
+            path: "/sys/fs/cgroup".into(),
+            process_count: 150,
+            memory_current: 4_000_000_000,
+            memory_max: 0,
+            cpu_usage_usec: 50_000_000_000,
+            controllers: "cpu memory io pids".into(),
+            depth: 0,
+            children: vec![
+                cgroup_explorer::CgroupNode {
+                    name: "user.slice".into(),
+                    path: "/sys/fs/cgroup/user.slice".into(),
+                    process_count: 80,
+                    memory_current: 2_000_000_000,
+                    memory_max: 0,
+                    cpu_usage_usec: 30_000_000_000,
                     controllers: "cpu memory io pids".into(),
-                    depth: 2,
+                    depth: 1,
+                    children: vec![cgroup_explorer::CgroupNode {
+                        name: "user-1000.slice".into(),
+                        path: "/sys/fs/cgroup/user.slice/user-1000.slice".into(),
+                        process_count: 75,
+                        memory_current: 1_800_000_000,
+                        memory_max: 8_000_000_000,
+                        cpu_usage_usec: 28_000_000_000,
+                        controllers: "cpu memory io pids".into(),
+                        depth: 2,
+                        children: vec![],
+                    }],
+                },
+                cgroup_explorer::CgroupNode {
+                    name: "system.slice".into(),
+                    path: "/sys/fs/cgroup/system.slice".into(),
+                    process_count: 60,
+                    memory_current: 1_500_000_000,
+                    memory_max: 0,
+                    cpu_usage_usec: 15_000_000_000,
+                    controllers: "cpu memory io pids".into(),
+                    depth: 1,
                     children: vec![],
-                }],
-            },
-            cgroup_explorer::CgroupNode {
-                name: "system.slice".into(),
-                path: "/sys/fs/cgroup/system.slice".into(),
-                process_count: 60,
-                memory_current: 1_500_000_000,
-                memory_max: 0,
-                cpu_usage_usec: 15_000_000_000,
-                controllers: "cpu memory io pids".into(),
-                depth: 1,
-                children: vec![],
-            },
-        ],
+                },
+            ],
+        },
+        loaded: true,
+        ..Default::default()
     };
-    state.loaded = true;
     // Expand root and user.slice
     state
         .expanded
@@ -1250,6 +1270,9 @@ fn snapshot_memory_all_themes() {
         available_bytes: 8_000_000_000,
         swap_total_bytes: 4_000_000_000,
         swap_used_bytes: 1_000_000_000,
+        cached_bytes: 0,
+        buffers_bytes: 0,
+        shared_bytes: 0,
     };
 
     let themes = [

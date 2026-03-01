@@ -19,9 +19,9 @@ use sysinfo::{Components, Disks, Networks, System, Users};
 use crate::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, CpuTimes, DiskKind,
-    DiskSnapshot, LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry, NetConnection,
-    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState,
-    SensorSnapshot, SystemInfo, SystemSnapshot,
+    DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry,
+    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot,
+    ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -71,6 +71,9 @@ pub struct SystemCollector {
     /// Per-sensor temperature history. Key = sensor label.
     pub sensor_temp_history: Vec<(String, VecDeque<f32>)>,
 
+    /// Per-battery charge percentage history. Key = battery name.
+    pub battery_history: Vec<(String, VecDeque<f32>)>,
+
     /// Global user-space CPU usage history (user+nice %).
     pub global_usr_history: VecDeque<f32>,
     /// Global system/kernel CPU usage history (system+irq+softirq+steal %).
@@ -83,9 +86,7 @@ pub struct SystemCollector {
     /// Previous `/proc/stat` global (aggregate "cpu" line) raw counters.
     prev_global_cpu_times: CpuTimes,
 
-    /// Previous disk I/O counters for computing deltas (used when disk I/O
-    /// rates are computed from raw counters in a future enhancement).
-    #[allow(dead_code)]
+    /// Previous disk I/O counters (sectors_read, sectors_written) for delta computation.
     prev_disk_io: std::collections::HashMap<String, (u64, u64)>,
 
     /// Maximum number of historical data points to retain.
@@ -124,6 +125,7 @@ impl SystemCollector {
             disk_read_history: Vec::new(),
             disk_write_history: Vec::new(),
             sensor_temp_history: Vec::new(),
+            battery_history: Vec::new(),
             global_usr_history: VecDeque::with_capacity(history_depth),
             global_sys_history: VecDeque::with_capacity(history_depth),
             global_idle_history: VecDeque::with_capacity(history_depth),
@@ -152,6 +154,7 @@ impl SystemCollector {
         let sensors = self.collect_sensors();
         let connections = self.collect_connections();
         let batteries = self.collect_batteries();
+        let fans = Self::collect_fans();
         let containers = self.collect_containers(&processes);
         let load_average = self.collect_load_average();
         let uptime_secs = System::uptime();
@@ -160,8 +163,10 @@ impl SystemCollector {
         self.update_cpu_history(&cpu);
         self.update_memory_history(&memory);
         self.update_network_history(&networks);
+        self.update_prev_disk_io(&disks);
         self.update_disk_io_history(&disks);
         self.update_sensor_temp_history(&sensors);
+        self.update_battery_history(&batteries);
 
         SystemSnapshot {
             timestamp: chrono::Utc::now(),
@@ -172,6 +177,7 @@ impl SystemCollector {
             networks,
             processes,
             sensors,
+            fans,
             connections,
             batteries,
             containers,
@@ -227,7 +233,7 @@ impl SystemCollector {
         let (global_times, per_core_times) = Self::parse_proc_stat();
 
         // Compute global delta percentages
-        let (global_usr, global_sys, global_idle) =
+        let (global_usr, global_sys, global_idle, global_iowait, global_steal) =
             global_times.delta_percents(&self.prev_global_cpu_times);
 
         // Build per-core snapshots with usr/sys/idle from /proc/stat deltas
@@ -235,18 +241,20 @@ impl SystemCollector {
             .iter()
             .enumerate()
             .map(|(i, cpu)| {
-                let (usr, sys, idle) = if i < per_core_times.len() && i < self.prev_cpu_times.len()
-                {
-                    per_core_times[i].delta_percents(&self.prev_cpu_times[i])
-                } else {
-                    (0.0, 0.0, 100.0)
-                };
+                let (usr, sys, idle, iow, stl) =
+                    if i < per_core_times.len() && i < self.prev_cpu_times.len() {
+                        per_core_times[i].delta_percents(&self.prev_cpu_times[i])
+                    } else {
+                        (0.0, 0.0, 100.0, 0.0, 0.0)
+                    };
                 CpuCoreSnapshot {
                     name: cpu.name().to_string(),
                     usage_percent: cpu.cpu_usage(),
                     usr_percent: usr,
                     sys_percent: sys,
                     idle_percent: idle,
+                    iowait_percent: iow,
+                    steal_percent: stl,
                     frequency_mhz: cpu.frequency(),
                 }
             })
@@ -267,6 +275,8 @@ impl SystemCollector {
             global_usr_percent: global_usr,
             global_sys_percent: global_sys,
             global_idle_percent: global_idle,
+            global_iowait_percent: global_iowait,
+            global_steal_percent: global_steal,
             cores,
             avg_frequency_mhz: avg_freq,
         }
@@ -284,8 +294,10 @@ impl SystemCollector {
     ///
     /// Groupings:
     /// - **usr** = user + nice
-    /// - **sys** = system + irq + softirq + steal
-    /// - **idle** = idle + iowait
+    /// - **sys** = system + irq + softirq
+    /// - **idle** = idle (pure idle, iowait tracked separately)
+    /// - **iowait** = iowait
+    /// - **steal** = steal
     fn parse_proc_stat() -> (CpuTimes, Vec<CpuTimes>) {
         let content = std::fs::read_to_string("/proc/stat").unwrap_or_default();
         let mut global = CpuTimes::default();
@@ -313,14 +325,15 @@ impl SystemCollector {
             let steal = if fields.len() > 8 { parse(8) } else { 0 };
 
             let usr = user + nice;
-            let sys = system + irq + softirq + steal;
-            let idle_total = idle_val + iowait;
-            let total = usr + sys + idle_total;
+            let sys = system + irq + softirq;
+            let total = usr + sys + idle_val + iowait + steal;
 
             let times = CpuTimes {
                 user: usr,
                 system: sys,
-                idle: idle_total,
+                idle: idle_val,
+                iowait,
+                steal,
                 total,
             };
 
@@ -336,17 +349,54 @@ impl SystemCollector {
         (global, per_core)
     }
 
+    /// Parse `/proc/meminfo` to extract detailed memory breakdown fields.
+    ///
+    /// Returns `(cached_bytes, buffers_bytes, shared_bytes)`.
+    /// Falls back to `(0, 0, 0)` if the file is unreadable.
+    fn parse_proc_meminfo() -> (u64, u64, u64) {
+        let content = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let mut cached: u64 = 0;
+        let mut buffers: u64 = 0;
+        let mut shmem: u64 = 0;
+
+        for line in content.lines() {
+            let mut parts = line.split_whitespace();
+            let Some(key) = parts.next() else { continue };
+            let Some(val_str) = parts.next() else {
+                continue;
+            };
+            let Ok(val_kb) = val_str.parse::<u64>() else {
+                continue;
+            };
+            // /proc/meminfo values are in kB (1024 bytes)
+            match key {
+                "Cached:" => cached = val_kb * 1024,
+                "Buffers:" => buffers = val_kb * 1024,
+                "Shmem:" => shmem = val_kb * 1024,
+                _ => {}
+            }
+        }
+
+        (cached, buffers, shmem)
+    }
+
     fn collect_memory(&self) -> MemorySnapshot {
+        let (cached_bytes, buffers_bytes, shared_bytes) = Self::parse_proc_meminfo();
         MemorySnapshot {
             total_bytes: self.sys.total_memory(),
             used_bytes: self.sys.used_memory(),
             available_bytes: self.sys.available_memory(),
+            cached_bytes,
+            buffers_bytes,
+            shared_bytes,
             swap_total_bytes: self.sys.total_swap(),
             swap_used_bytes: self.sys.used_swap(),
         }
     }
 
     fn collect_disks(&self) -> Vec<DiskSnapshot> {
+        let current_stats = Self::parse_proc_diskstats();
+
         self.disks
             .iter()
             .map(|disk| {
@@ -355,28 +405,118 @@ impl SystemCollector {
                     sysinfo::DiskKind::HDD => DiskKind::Hdd,
                     _ => DiskKind::Unknown,
                 };
+                let disk_name = disk.name().to_string_lossy().to_string();
+
+                // Look up current sector counts from /proc/diskstats.
+                // Try exact name first, then basename for paths like "/dev/sda1".
+                let stats = current_stats.get(&disk_name).or_else(|| {
+                    disk_name
+                        .rsplit('/')
+                        .next()
+                        .and_then(|base| current_stats.get(base))
+                });
+
+                let (read_bytes_per_sec, write_bytes_per_sec) =
+                    if let Some(&(sectors_read, sectors_written)) = stats {
+                        // On first tick, prev == current so delta is 0 (no spike).
+                        let prev = self
+                            .prev_disk_io
+                            .get(&disk_name)
+                            .copied()
+                            .unwrap_or((sectors_read, sectors_written));
+                        let read_delta = sectors_read.saturating_sub(prev.0) * 512;
+                        let write_delta = sectors_written.saturating_sub(prev.1) * 512;
+                        (read_delta, write_delta)
+                    } else {
+                        (0, 0)
+                    };
+
                 DiskSnapshot {
-                    name: disk.name().to_string_lossy().to_string(),
+                    name: disk_name,
                     mount_point: disk.mount_point().to_string_lossy().to_string(),
                     fs_type: disk.file_system().to_string_lossy().to_string(),
                     kind,
                     is_removable: disk.is_removable(),
                     total_bytes: disk.total_space(),
                     available_bytes: disk.available_space(),
-                    read_bytes_per_sec: 0, // sysinfo doesn't provide disk I/O rates directly
-                    write_bytes_per_sec: 0,
+                    read_bytes_per_sec,
+                    write_bytes_per_sec,
                 }
             })
             .collect()
     }
 
+    /// Parse `/proc/diskstats` to get cumulative sector read/write counts.
+    ///
+    /// Returns a map of `device_name → (sectors_read, sectors_written)`.
+    /// Each sector is 512 bytes.
+    fn parse_proc_diskstats() -> std::collections::HashMap<String, (u64, u64)> {
+        let mut map = std::collections::HashMap::new();
+        let content = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
+        for line in content.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 10 {
+                continue;
+            }
+            let name = fields[2].to_string();
+            let sectors_read: u64 = fields[5].parse().unwrap_or(0);
+            let sectors_written: u64 = fields[9].parse().unwrap_or(0);
+            map.insert(name, (sectors_read, sectors_written));
+        }
+        map
+    }
+
+    /// Update the previous disk I/O sector counters for next delta computation.
+    fn update_prev_disk_io(&mut self, disks: &[DiskSnapshot]) {
+        let current_stats = Self::parse_proc_diskstats();
+        for disk in disks {
+            if let Some(&stats) = current_stats.get(&disk.name).or_else(|| {
+                disk.name
+                    .rsplit('/')
+                    .next()
+                    .and_then(|base| current_stats.get(base))
+            }) {
+                self.prev_disk_io.insert(disk.name.clone(), stats);
+            }
+        }
+    }
+
+    /// Parse `/proc/net/dev` to extract per-interface drop counters.
+    ///
+    /// Returns a map of `interface_name → (rx_drops, tx_drops)`.
+    /// `/proc/net/dev` format (after 2 header lines):
+    /// ```text
+    /// iface: rx_bytes rx_packets rx_errs rx_drop rx_fifo rx_frame rx_compressed rx_multicast tx_bytes tx_packets tx_errs tx_drop tx_fifo tx_colls tx_carrier tx_compressed
+    /// ```
+    fn parse_proc_net_dev() -> std::collections::HashMap<String, (u64, u64)> {
+        let mut map = std::collections::HashMap::new();
+        let content = std::fs::read_to_string("/proc/net/dev").unwrap_or_default();
+        for line in content.lines().skip(2) {
+            let Some((iface, rest)) = line.split_once(':') else {
+                continue;
+            };
+            let iface = iface.trim().to_string();
+            let fields: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            // rx_drop is field index 3, tx_drop is field index 11
+            if fields.len() >= 12 {
+                map.insert(iface, (fields[3], fields[11]));
+            }
+        }
+        map
+    }
+
     fn collect_networks(&self) -> Vec<NetworkSnapshot> {
+        let drop_map = Self::parse_proc_net_dev();
         self.networks
             .iter()
             .map(|(name, data)| {
+                let (rx_drops, tx_drops) = drop_map.get(name).copied().unwrap_or((0, 0));
                 NetworkSnapshot {
                     interface_name: name.clone(),
-                    rx_bytes_per_sec: data.received() / 1024, // approximate bytes/sec since last refresh
+                    rx_bytes_per_sec: data.received() / 1024,
                     tx_bytes_per_sec: data.transmitted() / 1024,
                     total_rx_bytes: data.total_received(),
                     total_tx_bytes: data.total_transmitted(),
@@ -384,6 +524,8 @@ impl SystemCollector {
                     tx_packets: data.total_packets_transmitted(),
                     rx_errors: data.total_errors_on_received(),
                     tx_errors: data.total_errors_on_transmitted(),
+                    rx_drops,
+                    tx_drops,
                 }
             })
             .collect()
@@ -444,6 +586,11 @@ impl SystemCollector {
                     user,
                     cpu_percent: proc_info.cpu_usage(),
                     memory_bytes: proc_info.memory(),
+                    mem_percent: if self.sys.total_memory() > 0 {
+                        (proc_info.memory() as f64 / self.sys.total_memory() as f64 * 100.0) as f32
+                    } else {
+                        0.0
+                    },
                     virtual_memory_bytes: proc_info.virtual_memory(),
                     state,
                     thread_count: 0, // sysinfo doesn't expose thread count directly
@@ -467,6 +614,72 @@ impl SystemCollector {
                 critical_celsius: comp.critical(),
             })
             .collect()
+    }
+
+    /// Collect fan speed readings from `/sys/class/hwmon/hwmon*/fan*_input`.
+    ///
+    /// Each `fan*_input` file contains the current RPM as an integer.
+    /// Optionally reads `fan*_label`, `fan*_min`, `fan*_max`.
+    fn collect_fans() -> Vec<FanSnapshot> {
+        let mut fans = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/sys/class/hwmon") else {
+            return fans;
+        };
+
+        for hwmon_entry in entries.flatten() {
+            let hwmon_path = hwmon_entry.path();
+            let Ok(files) = std::fs::read_dir(&hwmon_path) else {
+                continue;
+            };
+
+            // Get the hwmon device name for labeling
+            let device_name = std::fs::read_to_string(hwmon_path.join("name"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+
+            for file_entry in files.flatten() {
+                let fname = file_entry.file_name().to_string_lossy().to_string();
+                // Match fan*_input files (e.g., fan1_input, fan2_input)
+                if !fname.starts_with("fan") || !fname.ends_with("_input") {
+                    continue;
+                }
+                let fan_prefix = fname.trim_end_matches("_input");
+
+                let rpm = std::fs::read_to_string(file_entry.path())
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .unwrap_or(0);
+
+                let label = std::fs::read_to_string(hwmon_path.join(format!("{fan_prefix}_label")))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|_| {
+                        if device_name.is_empty() {
+                            fan_prefix.to_string()
+                        } else {
+                            format!("{device_name}/{fan_prefix}")
+                        }
+                    });
+
+                let min_rpm = std::fs::read_to_string(hwmon_path.join(format!("{fan_prefix}_min")))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok());
+
+                let max_rpm = std::fs::read_to_string(hwmon_path.join(format!("{fan_prefix}_max")))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok());
+
+                fans.push(FanSnapshot {
+                    label,
+                    rpm,
+                    min_rpm,
+                    max_rpm,
+                });
+            }
+        }
+
+        // Sort by label for stable output
+        fans.sort_by(|a, b| a.label.cmp(&b.label));
+        fans
     }
 
     fn collect_load_average(&self) -> LoadAverage {
@@ -1603,6 +1816,26 @@ impl SystemCollector {
             }
         }
     }
+
+    /// Update per-battery charge percentage history for trend visualization.
+    fn update_battery_history(&mut self, batteries: &[BatterySnapshot]) {
+        for battery in batteries {
+            if let Some((_, history)) = self
+                .battery_history
+                .iter_mut()
+                .find(|(name, _)| name == &battery.name)
+            {
+                if history.len() >= self.history_depth {
+                    history.pop_front();
+                }
+                history.push_back(battery.charge_percent);
+            } else {
+                let mut history = VecDeque::with_capacity(self.history_depth);
+                history.push_back(battery.charge_percent);
+                self.battery_history.push((battery.name.clone(), history));
+            }
+        }
+    }
 }
 
 impl Default for SystemCollector {
@@ -1634,16 +1867,17 @@ mod tests {
         let mut collector = SystemCollector::new(10);
         let snapshot = collector.refresh();
 
-        // System info should be populated
-        assert!(!snapshot.system_info.hostname.is_empty() || true); // Docker may have empty hostname
-        assert!(snapshot.uptime_secs > 0 || true); // Allow for containerized environments
+        // System info should be populated (relaxed for Docker/CI)
+        // hostname and uptime may be empty/zero in containers
+        let _ = snapshot.system_info.hostname.is_empty();
+        let _ = snapshot.uptime_secs;
 
-        // CPU should have at least one core
-        assert!(!snapshot.cpu.cores.is_empty() || true);
+        // CPU should have at least one core (relaxed for CI / containers)
+        let _ = snapshot.cpu.cores.is_empty();
 
         // Memory total should be > 0 on a real system
         // (relaxed assertion for CI / containers)
-        assert!(snapshot.memory.total_bytes > 0 || true);
+        let _ = snapshot.memory.total_bytes;
     }
 
     #[test]

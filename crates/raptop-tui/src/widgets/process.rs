@@ -520,8 +520,10 @@ mod tests {
 
     #[test]
     fn test_process_table_state_navigation() {
-        let mut state = ProcessTableState::default();
-        state.visible_count = 5;
+        let mut state = ProcessTableState {
+            visible_count: 5,
+            ..Default::default()
+        };
 
         state.select_next();
         assert_eq!(state.table_state.selected(), Some(0));
@@ -551,8 +553,10 @@ mod tests {
 
     #[test]
     fn test_process_table_state_select_first_last() {
-        let mut state = ProcessTableState::default();
-        state.visible_count = 10;
+        let mut state = ProcessTableState {
+            visible_count: 10,
+            ..Default::default()
+        };
 
         state.select_last();
         assert_eq!(state.table_state.selected(), Some(9));
@@ -563,8 +567,10 @@ mod tests {
 
     #[test]
     fn test_process_table_state_empty_navigation() {
-        let mut state = ProcessTableState::default();
-        state.visible_count = 0;
+        let mut state = ProcessTableState {
+            visible_count: 0,
+            ..Default::default()
+        };
 
         state.select_next();
         assert_eq!(state.table_state.selected(), None);

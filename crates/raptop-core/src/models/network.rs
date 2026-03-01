@@ -46,6 +46,12 @@ pub struct NetworkSnapshot {
     pub rx_errors: u64,
     /// Total transmit errors.
     pub tx_errors: u64,
+
+    // — Drop counters —
+    /// Total receive drops (packets dropped by kernel/driver).
+    pub rx_drops: u64,
+    /// Total transmit drops.
+    pub tx_drops: u64,
 }
 
 #[cfg(test)]
@@ -72,6 +78,8 @@ mod tests {
             tx_packets: 500,
             rx_errors: 0,
             tx_errors: 0,
+            rx_drops: 0,
+            tx_drops: 0,
         };
         let json = serde_json::to_string(&net).unwrap();
         assert!(json.contains("eth0"));

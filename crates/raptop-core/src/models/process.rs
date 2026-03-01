@@ -38,6 +38,8 @@ pub struct ProcessSnapshot {
     pub cpu_percent: f32,
     /// Resident memory in bytes.
     pub memory_bytes: u64,
+    /// Memory usage as a percentage of total system RAM (0.0 — 100.0).
+    pub mem_percent: f32,
     /// Virtual memory in bytes.
     pub virtual_memory_bytes: u64,
 
@@ -106,6 +108,7 @@ pub enum ProcessSortField {
     #[default]
     CpuPercent,
     MemoryBytes,
+    MemPercent,
     User,
     State,
     ThreadCount,
@@ -122,6 +125,7 @@ impl ProcessSortField {
         Self::Name,
         Self::CpuPercent,
         Self::MemoryBytes,
+        Self::MemPercent,
         Self::User,
         Self::State,
         Self::ThreadCount,
@@ -139,6 +143,7 @@ impl std::fmt::Display for ProcessSortField {
             Self::Name => write!(f, "Name"),
             Self::CpuPercent => write!(f, "CPU%"),
             Self::MemoryBytes => write!(f, "MEM"),
+            Self::MemPercent => write!(f, "MEM%"),
             Self::User => write!(f, "User"),
             Self::State => write!(f, "State"),
             Self::ThreadCount => write!(f, "Threads"),
@@ -183,6 +188,10 @@ pub fn sort_processes(
                 .partial_cmp(&b.cpu_percent)
                 .unwrap_or(std::cmp::Ordering::Equal),
             ProcessSortField::MemoryBytes => a.memory_bytes.cmp(&b.memory_bytes),
+            ProcessSortField::MemPercent => a
+                .mem_percent
+                .partial_cmp(&b.mem_percent)
+                .unwrap_or(std::cmp::Ordering::Equal),
             ProcessSortField::User => a.user.cmp(&b.user),
             ProcessSortField::State => a.state.to_string().cmp(&b.state.to_string()),
             ProcessSortField::ThreadCount => a.thread_count.cmp(&b.thread_count),
@@ -296,7 +305,7 @@ mod tests {
 
     #[test]
     fn test_process_sort_field_all() {
-        assert_eq!(ProcessSortField::ALL.len(), 11);
+        assert_eq!(ProcessSortField::ALL.len(), 12);
     }
 
     #[test]

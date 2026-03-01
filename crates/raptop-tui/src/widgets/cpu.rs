@@ -425,6 +425,8 @@ mod tests {
                     usr_percent: 0.0,
                     sys_percent: 0.0,
                     idle_percent: 100.0,
+                    iowait_percent: 0.0,
+                    steal_percent: 0.0,
                     frequency_mhz: 0,
                 })
                 .collect()
@@ -462,6 +464,8 @@ mod tests {
             usr_percent: 30.0,
             sys_percent: 12.0,
             idle_percent: 58.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
@@ -478,6 +482,8 @@ mod tests {
             usr_percent: 60.0,
             sys_percent: 20.0,
             idle_percent: 20.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
@@ -494,6 +500,8 @@ mod tests {
             usr_percent: 35.0,
             sys_percent: 15.0,
             idle_percent: 50.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
             frequency_mhz: 2800,
         };
         let theme = Theme::cyberpunk();

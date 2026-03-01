@@ -85,6 +85,9 @@ pub struct SystemSnapshot {
     /// 🌡️ Temperature sensors and hardware components.
     pub sensors: Vec<SensorSnapshot>,
 
+    /// 🌀 Fan speed readings (from /sys/class/hwmon/).
+    pub fans: Vec<FanSnapshot>,
+
     /// 🔌 Active network connections (TCP/UDP sockets).
     pub connections: Vec<NetConnection>,
 
@@ -112,6 +115,7 @@ impl Default for SystemSnapshot {
             networks: Vec::new(),
             processes: Vec::new(),
             sensors: Vec::new(),
+            fans: Vec::new(),
             connections: Vec::new(),
             batteries: Vec::new(),
             containers: Vec::new(),

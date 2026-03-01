@@ -203,8 +203,10 @@ mod tests {
 
     #[test]
     fn test_docker_state_navigation() {
-        let mut state = DockerState::default();
-        state.visible_count = 3;
+        let mut state = DockerState {
+            visible_count: 3,
+            ..Default::default()
+        };
         state.select_next();
         assert_eq!(state.table_state.selected(), Some(0));
         state.select_next();

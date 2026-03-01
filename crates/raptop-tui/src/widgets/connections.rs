@@ -207,8 +207,10 @@ mod tests {
 
     #[test]
     fn test_connections_state_navigation() {
-        let mut state = ConnectionsState::default();
-        state.visible_count = 5;
+        let mut state = ConnectionsState {
+            visible_count: 5,
+            ..Default::default()
+        };
         state.select_next();
         assert_eq!(state.table_state.selected(), Some(0));
         state.select_next();

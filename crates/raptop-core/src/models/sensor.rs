@@ -1,6 +1,8 @@
-//! # 🌡️ Sensor / Temperature Models
+//! # 🌡️ Sensor / Temperature / Fan Models
 //!
-//! Data structures for hardware temperature sensors and components.
+//! Data structures for hardware temperature sensors, components, and fan speeds.
+//! Temperature data comes from `sysinfo::Components`, fan speeds from
+//! `/sys/class/hwmon/hwmon*/fan*_input`.
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,48 @@ impl SensorSnapshot {
     pub fn is_warning(&self) -> bool {
         self.critical_celsius
             .is_some_and(|crit| self.temperature_celsius >= crit * 0.8)
+    }
+}
+
+/// 🌀 Snapshot of a single fan speed sensor.
+///
+/// Fan speed data is read from `/sys/class/hwmon/hwmon*/fan*_input`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::FanSnapshot;
+///
+/// let fan = FanSnapshot::default();
+/// assert!(fan.label.is_empty());
+/// assert_eq!(fan.rpm, 0);
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FanSnapshot {
+    /// Human-readable label (e.g., "cpu_fan", "sys_fan1").
+    pub label: String,
+    /// Current fan speed in RPM (0 = off or not spinning).
+    pub rpm: u32,
+    /// Minimum RPM (if available from `fan*_min`).
+    pub min_rpm: Option<u32>,
+    /// Maximum RPM (if available from `fan*_max`).
+    pub max_rpm: Option<u32>,
+}
+
+impl FanSnapshot {
+    /// Returns `true` if the fan is not spinning.
+    pub fn is_stopped(&self) -> bool {
+        self.rpm == 0
+    }
+
+    /// Returns a speed category for UI display: "off", "low", "medium", "high".
+    pub fn speed_category(&self) -> &'static str {
+        match self.rpm {
+            0 => "off",
+            1..=800 => "low",
+            801..=1500 => "medium",
+            _ => "high",
+        }
     }
 }
 
@@ -87,5 +131,36 @@ mod tests {
         };
         assert!(!sensor.is_critical());
         assert!(!sensor.is_warning());
+    }
+
+    #[test]
+    fn test_fan_default() {
+        let fan = FanSnapshot::default();
+        assert!(fan.label.is_empty());
+        assert_eq!(fan.rpm, 0);
+        assert!(fan.is_stopped());
+        assert_eq!(fan.speed_category(), "off");
+    }
+
+    #[test]
+    fn test_fan_speed_categories() {
+        let low = FanSnapshot {
+            rpm: 500,
+            ..Default::default()
+        };
+        assert_eq!(low.speed_category(), "low");
+        assert!(!low.is_stopped());
+
+        let medium = FanSnapshot {
+            rpm: 1200,
+            ..Default::default()
+        };
+        assert_eq!(medium.speed_category(), "medium");
+
+        let high = FanSnapshot {
+            rpm: 3000,
+            ..Default::default()
+        };
+        assert_eq!(high.speed_category(), "high");
     }
 }

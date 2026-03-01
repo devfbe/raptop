@@ -1,6 +1,11 @@
 //! # 🧮 Memory Models
 //!
 //! Data structures for RAM and swap usage metrics.
+//!
+//! The snapshot includes both high-level sysinfo data **and** detailed
+//! breakdown fields (`cached`, `buffers`, `shared`) parsed directly from
+//! `/proc/meminfo`.  These extra fields enable the TUI to render
+//! multi-segment memory bars (used | cached | buffers | free) like htop.
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +13,10 @@ use serde::{Deserialize, Serialize};
 ///
 /// All values are in **bytes**. Formatting into human-readable units
 /// (KiB, MiB, GiB) is the frontend's responsibility.
+///
+/// The `cached_bytes`, `buffers_bytes`, and `shared_bytes` fields are
+/// sourced from `/proc/meminfo` rather than `sysinfo`, because `sysinfo`
+/// does not expose them individually.
 ///
 /// # Examples
 ///
@@ -27,6 +36,14 @@ pub struct MemorySnapshot {
     pub used_bytes: u64,
     /// Available memory in bytes (accounts for caches/buffers).
     pub available_bytes: u64,
+
+    // — Detailed breakdown (from /proc/meminfo) —
+    /// Page-cache memory in bytes (`Cached` from `/proc/meminfo`).
+    pub cached_bytes: u64,
+    /// Kernel buffer memory in bytes (`Buffers` from `/proc/meminfo`).
+    pub buffers_bytes: u64,
+    /// Shared memory (tmpfs / shmem) in bytes (`Shmem` from `/proc/meminfo`).
+    pub shared_bytes: u64,
 
     // — Swap —
     /// Total swap space in bytes.
@@ -65,6 +82,30 @@ impl MemorySnapshot {
     pub fn swap_free_bytes(&self) -> u64 {
         self.swap_total_bytes.saturating_sub(self.swap_used_bytes)
     }
+
+    /// Returns cached memory as a percentage of total (0.0 — 100.0).
+    pub fn cached_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.cached_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
+
+    /// Returns buffer memory as a percentage of total (0.0 — 100.0).
+    pub fn buffers_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.buffers_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
+
+    /// Returns shared memory as a percentage of total (0.0 — 100.0).
+    pub fn shared_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.shared_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +126,9 @@ mod tests {
             total_bytes: 16_000_000_000,
             used_bytes: 8_000_000_000,
             available_bytes: 8_000_000_000,
+            cached_bytes: 0,
+            buffers_bytes: 0,
+            shared_bytes: 0,
             swap_total_bytes: 4_000_000_000,
             swap_used_bytes: 1_000_000_000,
         };
@@ -98,6 +142,9 @@ mod tests {
             total_bytes: 1000,
             used_bytes: 600,
             available_bytes: 400,
+            cached_bytes: 0,
+            buffers_bytes: 0,
+            shared_bytes: 0,
             swap_total_bytes: 500,
             swap_used_bytes: 200,
         };
@@ -111,6 +158,9 @@ mod tests {
             total_bytes: 0,
             used_bytes: 0,
             available_bytes: 0,
+            cached_bytes: 0,
+            buffers_bytes: 0,
+            shared_bytes: 0,
             swap_total_bytes: 0,
             swap_used_bytes: 0,
         };
@@ -125,10 +175,30 @@ mod tests {
             total_bytes: 100,
             used_bytes: 200,
             available_bytes: 0,
+            cached_bytes: 0,
+            buffers_bytes: 0,
+            shared_bytes: 0,
             swap_total_bytes: 50,
             swap_used_bytes: 100,
         };
         assert_eq!(mem.free_bytes(), 0);
         assert_eq!(mem.swap_free_bytes(), 0);
+    }
+
+    #[test]
+    fn test_memory_breakdown_percentages() {
+        let mem = MemorySnapshot {
+            total_bytes: 16_000_000_000,
+            used_bytes: 4_000_000_000,
+            available_bytes: 12_000_000_000,
+            cached_bytes: 6_000_000_000,
+            buffers_bytes: 2_000_000_000,
+            shared_bytes: 1_000_000_000,
+            swap_total_bytes: 0,
+            swap_used_bytes: 0,
+        };
+        assert!((mem.cached_percent() - 37.5).abs() < 0.1);
+        assert!((mem.buffers_percent() - 12.5).abs() < 0.1);
+        assert!((mem.shared_percent() - 6.25).abs() < 0.1);
     }
 }
