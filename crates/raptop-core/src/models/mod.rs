@@ -89,8 +89,8 @@ pub struct SystemSnapshot {
     /// 🔋 Battery / power supply snapshots (empty on desktops).
     pub batteries: Vec<BatterySnapshot>,
 
-    /// 🐳 Docker containers detected on the system.
-    pub containers: Vec<DockerContainer>,
+    /// 🐳 Containers detected on the system (Docker + Podman).
+    pub containers: Vec<Container>,
 
     /// ⚖️ System load averages (1, 5, 15 minutes).
     pub load_average: LoadAverage,

@@ -1,23 +1,58 @@
-//! # 🐳 Docker / Container Models
+//! # 🐳 Container Models (Docker + Podman)
 //!
-//! Data structures for container monitoring. Supports Docker containers
-//! detected via cgroup v2 paths and the Docker Engine API socket.
+//! Data structures for container monitoring. Supports Docker and Podman
+//! containers detected via cgroup v2 paths. The runtime is auto-detected
+//! from the cgroup path pattern.
 
 use serde::{Deserialize, Serialize};
 
-/// 🐳 Snapshot of a single container.
+/// 🏭 Container runtime that manages this container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContainerRuntime {
+    /// 🐳 Docker Engine.
+    Docker,
+    /// 🦭 Podman (rootful or rootless).
+    Podman,
+    /// ❓ Unknown or unrecognized runtime.
+    #[default]
+    Unknown,
+}
+
+impl std::fmt::Display for ContainerRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Docker => write!(f, "Docker"),
+            Self::Podman => write!(f, "Podman"),
+            Self::Unknown => write!(f, "Unknown"),
+        }
+    }
+}
+
+impl ContainerRuntime {
+    /// Emoji icon for the container runtime.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Docker => "🐳",
+            Self::Podman => "🦭",
+            Self::Unknown => "📦",
+        }
+    }
+}
+
+/// 📦 Snapshot of a single container (Docker or Podman).
 ///
 /// # Examples
 ///
 /// ```
-/// use raptop_core::models::{DockerContainer, ContainerState};
+/// use raptop_core::models::{Container, ContainerState, ContainerRuntime};
 ///
-/// let container = DockerContainer::default();
+/// let container = Container::default();
 /// assert!(container.id.is_empty());
 /// assert_eq!(container.state, ContainerState::Unknown);
+/// assert_eq!(container.runtime, ContainerRuntime::Unknown);
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct DockerContainer {
+pub struct Container {
     /// Full container ID (64 hex chars).
     pub id: String,
     /// Short container ID (first 12 chars).
@@ -32,6 +67,8 @@ pub struct DockerContainer {
     pub status: String,
     /// Container creation timestamp.
     pub created: String,
+    /// Container runtime (Docker, Podman, Unknown).
+    pub runtime: ContainerRuntime,
 
     // — Resource usage —
     /// CPU usage percentage.
@@ -55,7 +92,10 @@ pub struct DockerContainer {
     pub process_pids: Vec<u32>,
 }
 
-impl DockerContainer {
+/// Backward-compatible type alias for existing code.
+pub type DockerContainer = Container;
+
+impl Container {
     /// Memory usage percentage relative to the limit.
     pub fn memory_percent(&self) -> f32 {
         if self.memory_limit_bytes == 0 {
@@ -138,16 +178,17 @@ mod tests {
 
     #[test]
     fn test_container_default() {
-        let c = DockerContainer::default();
+        let c = Container::default();
         assert!(c.id.is_empty());
         assert!(c.name.is_empty());
         assert_eq!(c.state, ContainerState::Unknown);
+        assert_eq!(c.runtime, ContainerRuntime::Unknown);
         assert_eq!(c.cpu_percent, 0.0);
     }
 
     #[test]
     fn test_container_memory_percent() {
-        let c = DockerContainer {
+        let c = Container {
             memory_bytes: 500_000_000,
             memory_limit_bytes: 1_000_000_000,
             ..Default::default()
@@ -157,7 +198,7 @@ mod tests {
 
     #[test]
     fn test_container_memory_percent_no_limit() {
-        let c = DockerContainer {
+        let c = Container {
             memory_bytes: 500_000_000,
             memory_limit_bytes: 0,
             ..Default::default()
@@ -200,14 +241,29 @@ mod tests {
     }
 
     #[test]
+    fn test_container_runtime_display() {
+        assert_eq!(ContainerRuntime::Docker.to_string(), "Docker");
+        assert_eq!(ContainerRuntime::Podman.to_string(), "Podman");
+        assert_eq!(ContainerRuntime::Unknown.to_string(), "Unknown");
+    }
+
+    #[test]
+    fn test_container_runtime_icon() {
+        assert_eq!(ContainerRuntime::Docker.icon(), "🐳");
+        assert_eq!(ContainerRuntime::Podman.icon(), "🦭");
+        assert_eq!(ContainerRuntime::Unknown.icon(), "📦");
+    }
+
+    #[test]
     fn test_container_serialization() {
-        let c = DockerContainer {
+        let c = Container {
             id: "abc123def456".to_string(),
             short_id: "abc123def456".to_string(),
             name: "my-nginx".to_string(),
             image: "nginx:latest".to_string(),
             state: ContainerState::Running,
             status: "Up 3 hours".to_string(),
+            runtime: ContainerRuntime::Docker,
             cpu_percent: 2.5,
             memory_bytes: 128_000_000,
             memory_limit_bytes: 512_000_000,
@@ -218,5 +274,13 @@ mod tests {
         assert!(json.contains("my-nginx"));
         assert!(json.contains("nginx:latest"));
         assert!(json.contains("Running"));
+        assert!(json.contains("Docker"));
+    }
+
+    #[test]
+    fn test_docker_type_alias_compat() {
+        // DockerContainer is a type alias for Container — ensure backward compat
+        let c: DockerContainer = Container::default();
+        assert_eq!(c.runtime, ContainerRuntime::Unknown);
     }
 }

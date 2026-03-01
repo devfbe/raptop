@@ -17,10 +17,10 @@ use std::collections::VecDeque;
 use sysinfo::{Components, Disks, Networks, System, Users};
 
 use crate::models::{
-    BatterySnapshot, BatteryState, CgroupEntry, ContainerState, CpuCoreSnapshot, CpuSnapshot,
-    CpuTimes, DiskKind, DiskSnapshot, DockerContainer, LoadAverage, MemoryMapEntry, MemorySnapshot,
-    NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail,
-    ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
+    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerRuntime, ContainerState,
+    CpuCoreSnapshot, CpuSnapshot, CpuTimes, DiskKind, DiskSnapshot, LoadAverage, MemoryMapEntry,
+    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
+    ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -719,15 +719,26 @@ impl SystemCollector {
         batteries
     }
 
-    // ─── Docker container detection (cgroup-based) ────────────────────
+    // ─── Container detection (Docker + Podman via cgroup) ──────────────
 
-    /// Detect Docker containers by scanning cgroup paths of running processes.
+    /// Detect containers by scanning cgroup paths of running processes.
     ///
-    /// Looks for cgroup paths matching `/docker/<container_id>` or
-    /// `/system.slice/docker-<id>.scope`. Falls back gracefully if
-    /// Docker is not running.
-    fn collect_containers(&self, processes: &[ProcessSnapshot]) -> Vec<DockerContainer> {
-        let mut container_map: std::collections::HashMap<String, DockerContainer> =
+    /// Supports both Docker and Podman runtimes. Detects containers via
+    /// cgroup path patterns:
+    ///
+    /// **Docker:**
+    /// - `/docker/<64-hex-chars>`
+    /// - `/system.slice/docker-<64-hex-chars>.scope`
+    ///
+    /// **Podman:**
+    /// - `/libpod-<64-hex-chars>`
+    /// - `/machine.slice/libpod-<64-hex-chars>.scope`
+    /// - `/user.slice/user-*.slice/user@*.service/.../libpod-<hex>.scope`
+    /// - `libpod_parent/libpod-<64-hex-chars>`
+    ///
+    /// Falls back gracefully if no container runtime is detected.
+    fn collect_containers(&self, processes: &[ProcessSnapshot]) -> Vec<Container> {
+        let mut container_map: std::collections::HashMap<String, Container> =
             std::collections::HashMap::new();
 
         for proc in processes {
@@ -746,9 +757,9 @@ impl SystemCollector {
                 }
                 let path = parts[2];
 
-                // Match Docker cgroup patterns
-                let container_id = Self::extract_docker_id(path);
-                let Some(id) = container_id else {
+                // Match Docker or Podman cgroup patterns
+                let container_match = Self::extract_container_id(path);
+                let Some((id, runtime)) = container_match else {
                     continue;
                 };
 
@@ -759,13 +770,14 @@ impl SystemCollector {
                         id.clone()
                     };
 
-                    DockerContainer {
+                    Container {
                         id: id.clone(),
                         short_id,
                         name: Self::read_container_name(&id),
                         image: String::new(),
                         state: ContainerState::Running,
                         status: "Running".to_string(),
+                        runtime,
                         ..Default::default()
                     }
                 });
@@ -781,16 +793,20 @@ impl SystemCollector {
         container_map.into_values().collect()
     }
 
-    /// Extract a Docker container ID from a cgroup path.
-    fn extract_docker_id(path: &str) -> Option<String> {
+    /// Extract a container ID and runtime from a cgroup path.
+    ///
+    /// Returns `Some((id, runtime))` if the path matches a known Docker or
+    /// Podman cgroup pattern, or `None` otherwise.
+    fn extract_container_id(path: &str) -> Option<(String, ContainerRuntime)> {
+        // ── Docker patterns ──────────────────────────────────────────
         // Pattern: /docker/<64-hex-chars>
         if let Some(rest) = path.strip_prefix("/docker/") {
             let id = rest.split('/').next().unwrap_or("");
             if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some(id.to_string());
+                return Some((id.to_string(), ContainerRuntime::Docker));
             }
         }
-        // Pattern: /system.slice/docker-<64-hex-chars>.scope
+        // Pattern: /system.slice/docker-<64-hex-chars>.scope (or anywhere with "docker-")
         if path.contains("docker-") {
             if let Some(start) = path.find("docker-") {
                 let after = &path[start + 7..];
@@ -799,11 +815,36 @@ impl SystemCollector {
                     .take_while(|c| c.is_ascii_hexdigit())
                     .collect();
                 if id.len() == 64 {
-                    return Some(id);
+                    return Some((id, ContainerRuntime::Docker));
                 }
             }
         }
-        // Pattern: /lxc/<name> or /kubepods/...
+
+        // ── Podman patterns ──────────────────────────────────────────
+        // Pattern: /libpod-<64-hex-chars> (direct path segment)
+        // Pattern: /machine.slice/libpod-<64-hex-chars>.scope
+        // Pattern: /user.slice/user-1000.slice/user@1000.service/.../libpod-<hex>.scope
+        // Pattern: libpod_parent/libpod-<64-hex-chars>
+        if path.contains("libpod-") {
+            if let Some(start) = path.find("libpod-") {
+                let after = &path[start + 7..];
+                let id: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if id.len() == 64 {
+                    return Some((id, ContainerRuntime::Podman));
+                }
+            }
+        }
+        // Pattern: /libpod_parent/<64-hex-chars> (older Podman)
+        if let Some(rest) = path.strip_prefix("/libpod_parent/") {
+            let id = rest.split('/').next().unwrap_or("");
+            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some((id.to_string(), ContainerRuntime::Podman));
+            }
+        }
+
         None
     }
 
@@ -1451,5 +1492,64 @@ mod tests {
         let snapshot = collector.refresh();
         let json = serde_json::to_string(&snapshot);
         assert!(json.is_ok());
+    }
+
+    // ─── Container ID extraction tests ───────────────────────────────
+
+    #[test]
+    fn test_extract_container_id_docker_direct() {
+        let id = "a".repeat(64);
+        let path = format!("/docker/{id}");
+        let result = SystemCollector::extract_container_id(&path);
+        assert_eq!(result, Some((id, ContainerRuntime::Docker)));
+    }
+
+    #[test]
+    fn test_extract_container_id_docker_systemd_scope() {
+        let id = "b".repeat(64);
+        let path = format!("/system.slice/docker-{id}.scope");
+        let result = SystemCollector::extract_container_id(&path);
+        assert_eq!(result, Some((id, ContainerRuntime::Docker)));
+    }
+
+    #[test]
+    fn test_extract_container_id_podman_libpod() {
+        let id = "c".repeat(64);
+        let path = format!("/machine.slice/libpod-{id}.scope");
+        let result = SystemCollector::extract_container_id(&path);
+        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
+    }
+
+    #[test]
+    fn test_extract_container_id_podman_user_slice() {
+        let id = "d".repeat(64);
+        let path =
+            format!("/user.slice/user-1000.slice/user@1000.service/app.slice/libpod-{id}.scope");
+        let result = SystemCollector::extract_container_id(&path);
+        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
+    }
+
+    #[test]
+    fn test_extract_container_id_podman_libpod_parent() {
+        let id = "e".repeat(64);
+        let path = format!("/libpod_parent/{id}");
+        let result = SystemCollector::extract_container_id(&path);
+        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
+    }
+
+    #[test]
+    fn test_extract_container_id_no_match() {
+        assert!(SystemCollector::extract_container_id("/system.slice/sshd.service").is_none());
+        assert!(SystemCollector::extract_container_id("/user.slice/user-1000.slice").is_none());
+        assert!(SystemCollector::extract_container_id("/").is_none());
+        assert!(SystemCollector::extract_container_id("").is_none());
+    }
+
+    #[test]
+    fn test_extract_container_id_short_hex_no_match() {
+        // 32 chars is not long enough (need 64)
+        let short_id = "a".repeat(32);
+        let path = format!("/docker/{short_id}");
+        assert!(SystemCollector::extract_container_id(&path).is_none());
     }
 }

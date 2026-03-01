@@ -721,22 +721,35 @@ impl App {
             area,
         );
 
+        // Split into body + tab bar
+        let outer = Layout::vertical([
+            Constraint::Min(4),    // Main content
+            Constraint::Length(1), // Tab bar
+        ])
+        .split(area);
+
+        let body = outer[0];
+        let tab_area = outer[1];
+
         match self.view {
-            View::Dashboard => self.draw_dashboard(frame, area),
-            View::Cpu => self.draw_cpu_detail(frame, area),
-            View::Memory => self.draw_memory_detail(frame, area),
-            View::Disk => self.draw_disk_detail(frame, area),
-            View::Network => self.draw_network_detail(frame, area),
-            View::Process => self.draw_process_full(frame, area),
-            View::Sensor => self.draw_sensor_detail(frame, area),
-            View::System => self.draw_system_view(frame, area),
-            View::CgroupExplorer => self.draw_cgroup_explorer(frame, area),
-            View::ProcessDetailView => self.draw_process_detail_view(frame, area),
-            View::Connections => self.draw_connections(frame, area),
-            View::ProcessTree => self.draw_process_tree(frame, area),
-            View::Battery => self.draw_battery(frame, area),
-            View::Docker => self.draw_docker(frame, area),
+            View::Dashboard => self.draw_dashboard(frame, body),
+            View::Cpu => self.draw_cpu_detail(frame, body),
+            View::Memory => self.draw_memory_detail(frame, body),
+            View::Disk => self.draw_disk_detail(frame, body),
+            View::Network => self.draw_network_detail(frame, body),
+            View::Process => self.draw_process_full(frame, body),
+            View::Sensor => self.draw_sensor_detail(frame, body),
+            View::System => self.draw_system_view(frame, body),
+            View::CgroupExplorer => self.draw_cgroup_explorer(frame, body),
+            View::ProcessDetailView => self.draw_process_detail_view(frame, body),
+            View::Connections => self.draw_connections(frame, body),
+            View::ProcessTree => self.draw_process_tree(frame, body),
+            View::Battery => self.draw_battery(frame, body),
+            View::Docker => self.draw_docker(frame, body),
         }
+
+        // Always draw the tab bar
+        self.draw_tab_bar(frame, tab_area);
 
         // Draw signal dialog overlay on top if visible
         if self.signal_dialog_state.visible {
@@ -754,7 +767,6 @@ impl App {
         let main_chunks = Layout::vertical([
             Constraint::Length(3), // Header
             Constraint::Min(10),   // Body
-            Constraint::Length(1), // Status bar
         ])
         .split(area);
 
@@ -847,10 +859,6 @@ impl App {
             &self.collector.net_rx_history,
             &self.collector.net_tx_history,
         );
-
-        // ─── Status bar ──────────────────────────────────────
-        self.status_area = main_chunks[2];
-        self.draw_status_bar(frame, main_chunks[2]);
     }
 
     /// Draw full-screen CPU detail view.
@@ -1156,12 +1164,65 @@ impl App {
         );
     }
 
-    /// Draw the bottom status bar.
-    fn draw_status_bar(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        use ratatui::style::Style;
+    /// 📑 Draw the bottom tab bar showing all views with their shortcuts.
+    ///
+    /// The active view is highlighted with the theme's selection color.
+    /// Right-hand side shows status info (theme, refresh, alerts, export messages).
+    fn draw_tab_bar(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        use ratatui::style::{Modifier, Style};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::Paragraph;
 
+        /// Tab definition: (View, label, shortcut key).
+        const TABS: &[(View, &str, &str)] = &[
+            (View::Dashboard, "Dash", "1"),
+            (View::Cpu, "CPU", "2"),
+            (View::Memory, "Mem", "3"),
+            (View::Disk, "Disk", "4"),
+            (View::Network, "Net", "5"),
+            (View::Process, "Proc", "6"),
+            (View::Sensor, "Sensor", "7"),
+            (View::System, "Sys", "8"),
+            (View::CgroupExplorer, "Cgrp", "9"),
+            (View::Connections, "Conn", "0"),
+            (View::ProcessTree, "Tree", "P"),
+            (View::Battery, "Bat", "B"),
+            (View::Docker, "Cont", "D"),
+        ];
+
+        let mut spans: Vec<Span> = Vec::with_capacity(TABS.len() * 3 + 10);
+
+        spans.push(Span::styled(" ", Style::default()));
+
+        for (i, (view, label, key)) in TABS.iter().enumerate() {
+            let is_active = self.view == *view
+                || (self.view == View::ProcessDetailView && *view == View::Process);
+
+            if is_active {
+                spans.push(Span::styled(
+                    format!(" {label}({key}) "),
+                    Style::default()
+                        .fg(self.theme.bg)
+                        .bg(self.theme.fg_highlight)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                spans.push(Span::styled(
+                    label.to_string(),
+                    Style::default().fg(self.theme.fg),
+                ));
+                spans.push(Span::styled(
+                    format!("({key})"),
+                    Style::default().fg(self.theme.fg_dim),
+                ));
+            }
+
+            if i < TABS.len() - 1 {
+                spans.push(Span::styled(" ", Style::default()));
+            }
+        }
+
+        // ─── Right side: status info ─────────────────────────
         let refresh_ms = self.refresh_interval.as_millis();
         let alert_count = self
             .alert_engine
@@ -1170,77 +1231,54 @@ impl App {
             .filter(|a| a.level != raptop_core::alert::AlertLevel::Ok)
             .count();
 
-        let mut spans = vec![
-            Span::styled(
-                " 🦖 raptop ",
-                Style::default()
-                    .fg(self.theme.logo_color)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
-            ),
-            Span::styled("│ ", Style::default().fg(self.theme.border)),
-            Span::styled(
-                format!("Theme: {} ", self.theme.name),
-                Style::default().fg(self.theme.fg),
-            ),
-            Span::styled("│ ", Style::default().fg(self.theme.border)),
-            Span::styled(
-                format!("Refresh: {refresh_ms}ms "),
-                Style::default().fg(self.theme.fg),
-            ),
-            Span::styled("│ ", Style::default().fg(self.theme.border)),
-            Span::styled(
-                format!("View: {:?} ", self.view),
-                Style::default().fg(self.theme.fg_highlight),
-            ),
-        ];
+        spans.push(Span::styled(" │ ", Style::default().fg(self.theme.border)));
+        spans.push(Span::styled(
+            self.theme.name,
+            Style::default().fg(self.theme.logo_color),
+        ));
+        spans.push(Span::styled(
+            format!(" {refresh_ms}ms"),
+            Style::default().fg(self.theme.fg_dim),
+        ));
 
         if self.paused {
-            spans.push(Span::styled("│ ", Style::default().fg(self.theme.border)));
             spans.push(Span::styled(
-                "⏸ PAUSED ",
+                " ⏸",
                 Style::default()
                     .fg(self.theme.alert_warning)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
+                    .add_modifier(Modifier::BOLD),
             ));
         }
 
         if alert_count > 0 {
-            spans.push(Span::styled("│ ", Style::default().fg(self.theme.border)));
             spans.push(Span::styled(
-                format!("🚨 {alert_count} alert(s) "),
+                format!(" 🚨{alert_count}"),
                 Style::default()
                     .fg(self.theme.alert_critical)
-                    .add_modifier(ratatui::style::Modifier::BOLD),
+                    .add_modifier(Modifier::BOLD),
             ));
         }
-
-        spans.push(Span::styled("│ ", Style::default().fg(self.theme.border)));
-        spans.push(Span::styled(
-            "? Help ",
-            Style::default().fg(self.theme.fg_dim),
-        ));
 
         // Show transient export message if present and not expired
         if let Some((ref msg, is_success, expiry)) = self.export_message {
             if Instant::now() < expiry {
-                spans.push(Span::styled("│ ", Style::default().fg(self.theme.border)));
                 let color = if is_success {
                     self.theme.alert_ok
                 } else {
                     self.theme.alert_critical
                 };
-                let icon = if is_success { "📤 " } else { "❌ " };
+                let icon = if is_success { "📤" } else { "❌" };
                 spans.push(Span::styled(
-                    format!("{icon}{msg} "),
-                    Style::default()
-                        .fg(color)
-                        .add_modifier(ratatui::style::Modifier::BOLD),
+                    format!(" {icon}{msg}"),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
                 ));
             }
         }
 
-        let status = Paragraph::new(Line::from(spans)).style(self.theme.base_style());
-        frame.render_widget(status, area);
+        spans.push(Span::styled(" ?", Style::default().fg(self.theme.fg_dim)));
+
+        let bar = Paragraph::new(Line::from(spans)).style(self.theme.base_style());
+        frame.render_widget(bar, area);
     }
 
     /// Filter and sort the process list based on current state.

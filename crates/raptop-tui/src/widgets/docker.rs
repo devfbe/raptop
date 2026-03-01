@@ -1,7 +1,8 @@
-//! # 🐳 Docker Container Widget
+//! # 📦 Container Widget (Docker + Podman)
 //!
-//! Renders Docker containers in a table with resource usage,
+//! Renders containers in a table with resource usage,
 //! grouped by container with per-container CPU, memory, and PID counts.
+//! Auto-detects Docker and Podman runtimes via cgroup path analysis.
 
 use ratatui::{
     layout::{Constraint, Rect},
@@ -11,11 +12,11 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::DockerContainer;
+use raptop_core::models::Container;
 
 use crate::theme::{format_bytes, Theme};
 
-/// 🐳 State for the Docker containers view.
+/// 📦 State for the containers view.
 #[derive(Debug, Default)]
 pub struct DockerState {
     /// Table scroll state.
@@ -50,26 +51,43 @@ impl DockerState {
     }
 }
 
-/// 🐳 Render the Docker containers table.
+/// 📦 Render the containers table (Docker + Podman).
 pub fn render_docker(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
-    containers: &[DockerContainer],
+    containers: &[Container],
     state: &mut DockerState,
 ) {
     state.visible_count = containers.len();
 
+    // Count runtimes for the title
+    let docker_count = containers
+        .iter()
+        .filter(|c| c.runtime == raptop_core::models::ContainerRuntime::Docker)
+        .count();
+    let podman_count = containers
+        .iter()
+        .filter(|c| c.runtime == raptop_core::models::ContainerRuntime::Podman)
+        .count();
+
+    let title_detail = match (docker_count, podman_count) {
+        (0, 0) => format!("({})", containers.len()),
+        (d, 0) => format!("({d} Docker)"),
+        (0, p) => format!("({p} Podman)"),
+        (d, p) => format!("({d} Docker, {p} Podman)"),
+    };
+
     let block = Block::default()
         .title(Line::from(vec![
             Span::styled(
-                " 🐳 Docker Containers ",
+                " 📦 Containers ",
                 Style::default()
                     .fg(theme.title)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("({}) ", containers.len()),
+                format!("{title_detail} "),
                 Style::default().fg(theme.fg_dim),
             ),
         ]))
@@ -81,7 +99,7 @@ pub fn render_docker(
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let msg = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-            "No Docker containers detected",
+            "No containers detected (Docker / Podman)",
             Style::default().fg(theme.fg_dim),
         )));
         frame.render_widget(msg, inner);
@@ -89,7 +107,7 @@ pub fn render_docker(
     }
 
     let header_cells = [
-        "State", "ID", "Name", "Image", "CPU%", "Memory", "Mem%", "PIDs",
+        "State", "Runtime", "ID", "Name", "Image", "CPU%", "Memory", "Mem%", "PIDs",
     ]
     .iter()
     .map(|h| {
@@ -111,12 +129,20 @@ pub fn render_docker(
             _ => theme.fg_dim,
         };
 
+        let runtime_color = match c.runtime {
+            raptop_core::models::ContainerRuntime::Docker => theme.net_rx,
+            raptop_core::models::ContainerRuntime::Podman => theme.net_tx,
+            raptop_core::models::ContainerRuntime::Unknown => theme.fg_dim,
+        };
+
         let cpu_color = theme.cpu_color_for_percent(c.cpu_percent);
         let mem_pct = c.memory_percent();
 
         Row::new(vec![
             Cell::from(format!("{} {}", c.state.icon(), c.state))
                 .style(Style::default().fg(state_color)),
+            Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
+                .style(Style::default().fg(runtime_color)),
             Cell::from(c.short_id.as_str()).style(Style::default().fg(theme.fg_dim)),
             Cell::from(c.name.as_str()).style(
                 Style::default()
@@ -130,7 +156,7 @@ pub fn render_docker(
             Cell::from(if c.memory_limit_bytes > 0 {
                 format!("{:.1}%", mem_pct)
             } else {
-                "—".to_string()
+                "\u{2014}".to_string()
             })
             .style(Style::default().fg(theme.fg_dim)),
             Cell::from(c.pids.to_string()).style(Style::default().fg(theme.fg)),
@@ -139,6 +165,7 @@ pub fn render_docker(
 
     let widths = [
         Constraint::Length(14), // State (icon + text)
+        Constraint::Length(11), // Runtime (icon + text)
         Constraint::Length(13), // ID
         Constraint::Min(12),    // Name
         Constraint::Min(15),    // Image
