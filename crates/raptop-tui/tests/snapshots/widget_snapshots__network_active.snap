@@ -1,0 +1,16 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🌐  Network ────────────────────────────────────────────────────────╮
+│Interface  RX/s      TX/s      Total RX  Total TX  Pkts RX  Pkts TX │
+│eth0       1.4 MiB/s 244.1 KiB 9.3 GiB   1.9 GiB   0        0       │
+│wlan0      488.3 KiB 97.7 KiB/ 4.7 GiB   953.7 MiB 0        0       │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯

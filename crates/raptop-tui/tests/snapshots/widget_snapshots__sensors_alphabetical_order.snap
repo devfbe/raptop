@@ -1,0 +1,14 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🌡️  Sensors ────────────────────────────────────────────────────────╮
+│Sensor                           Temp     Max      Critical   Status│
+│Alpha CPU                        40.0°C   50.0°C   90°C       OK    │
+│Mid NVMe                         48.0°C   60.0°C   85°C       OK    │
+│Zenith GPU                       55.0°C   70.0°C   95°C       OK    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯

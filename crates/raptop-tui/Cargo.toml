@@ -18,3 +18,4 @@ chrono.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+insta.workspace = true

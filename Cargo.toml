@@ -38,6 +38,9 @@ clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Testing
+insta = "1"
+
 [package]
 name = "raptop"
 version.workspace = true
