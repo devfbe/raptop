@@ -923,10 +923,10 @@ impl App {
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(main_chunks[1]);
 
-        // Left column: CPU, Memory, Sensors
+        // Left column: CPU, Memory (fixed 8 rows), Sensors
         let left_rows = Layout::vertical([
-            Constraint::Percentage(40), // CPU
-            Constraint::Percentage(30), // Memory
+            Constraint::Min(6),         // CPU — takes remaining space
+            Constraint::Length(8),      // Memory — fixed: 6 content rows + 2 border
             Constraint::Percentage(30), // Sensors
         ])
         .split(body_cols[0]);
@@ -1027,7 +1027,12 @@ impl App {
 
     /// Draw full-screen memory detail view.
     fn draw_memory_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
+        let chunks = Layout::vertical([
+            Constraint::Length(3), // Header
+            Constraint::Length(8), // Memory — fixed: 6 content rows + 2 border
+            Constraint::Min(0),    // Remaining space (unused)
+        ])
+        .split(area);
 
         header::render_header(
             frame,
