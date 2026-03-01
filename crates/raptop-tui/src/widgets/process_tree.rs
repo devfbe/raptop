@@ -39,6 +39,8 @@ pub struct ProcessTreeState {
     pub expanded_pids: std::collections::HashSet<u32>,
     /// Whether to show kernel threads.
     pub show_kernel_threads: bool,
+    /// Whether roots have been auto-expanded on first render.
+    has_been_expanded: bool,
 }
 
 impl ProcessTreeState {
@@ -192,8 +194,25 @@ pub fn render_process_tree(
     processes: &[ProcessSnapshot],
     state: &mut ProcessTreeState,
 ) -> Vec<TreeNode> {
+    // Auto-expand root processes on first render so the tree isn't empty
+    if !state.has_been_expanded && !processes.is_empty() {
+        state.has_been_expanded = true;
+        // Expand all root processes (pid 1 and any other top-level)
+        let pid_set: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+        for p in processes {
+            if p.ppid.is_none() || !pid_set.contains(&p.ppid.unwrap_or(0)) {
+                state.expanded_pids.insert(p.pid);
+            }
+        }
+    }
+
     let nodes = build_tree(processes, &state.expanded_pids, state.show_kernel_threads);
     state.visible_count = nodes.len();
+
+    // Ensure we have a valid selection
+    if !nodes.is_empty() && state.table_state.selected().is_none() {
+        state.table_state.select(Some(0));
+    }
 
     let block = Block::default()
         .title(Line::from(vec![
@@ -207,6 +226,43 @@ pub fn render_process_tree(
                 format!("({} procs) ", processes.len()),
                 Style::default().fg(theme.fg_dim),
             ),
+        ]))
+        .title_bottom(Line::from(vec![
+            Span::styled(
+                " Space",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":expand/collapse ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                "e",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":expand-all ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                "c",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":collapse-all ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                "Enter",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":details ", Style::default().fg(theme.fg_dim)),
+            Span::styled(
+                "F9/x",
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(":signal ", Style::default().fg(theme.fg_dim)),
         ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
