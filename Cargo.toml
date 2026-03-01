@@ -13,6 +13,7 @@ description = "🦖 A blazing-fast, unified system monitor combining btop + htop
 [workspace.dependencies]
 # Core system info
 sysinfo = "0.34"
+libc = "0.2"
 
 # Serialization (for config, snapshots, export)
 serde = { version = "1", features = ["derive"] }

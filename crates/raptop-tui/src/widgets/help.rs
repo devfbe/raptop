@@ -15,8 +15,14 @@ use crate::theme::Theme;
 
 /// Keybinding entry: (key, description).
 const KEYBINDINGS: &[(&str, &str)] = &[
+    // ── General ──────────────────────────────────────────────
     ("?/F1", "Toggle this help overlay"),
     ("q/Esc", "Quit raptop"),
+    ("Space", "Pause/resume auto-refresh"),
+    ("t/T", "Cycle themes forward / backward"),
+    ("+/-", "Increase / decrease refresh rate"),
+    ("E", "Export snapshot to JSON file"),
+    // ── Views ────────────────────────────────────────────────
     ("1", "Dashboard view (all panels)"),
     ("2", "CPU detailed view"),
     ("3", "Memory detailed view"),
@@ -26,30 +32,49 @@ const KEYBINDINGS: &[(&str, &str)] = &[
     ("7", "Sensor / temperature view"),
     ("8", "System information (neofetch-style)"),
     ("9", "Cgroup v2 tree explorer"),
-    ("Tab", "Cycle focus between panels"),
+    ("0", "Network connections (ss/netstat)"),
+    ("P", "Process tree (parent-child hierarchy)"),
+    ("B", "Battery / power monitoring"),
+    ("D", "Docker container view"),
+    ("Tab", "Cycle to next view"),
+    // ── Navigation ───────────────────────────────────────────
     ("↑/k", "Move selection up / scroll up"),
     ("↓/j", "Move selection down / scroll down"),
     ("Home/g", "Jump to first item"),
     ("End/G", "Jump to last item"),
+    ("Enter", "Drill into process detail"),
+    ("Esc", "Go back from detail/sub-view"),
+    // ── Process sorting ──────────────────────────────────────
     ("</>", "Change process sort field"),
     ("r", "Reverse sort direction"),
+    ("p", "Sort by PID"),
+    ("n", "Sort by Name"),
+    ("u", "Sort by User"),
+    ("s", "Sort by State"),
+    ("c", "Sort by CPU%"),
+    ("m", "Sort by Memory"),
+    ("d", "Sort by Disk Read"),
+    ("w", "Sort by Disk Write"),
+    ("i", "Sort by CPU Time"),
+    ("F2-F6", "Sort: PID/Name/CPU/MEM/User (any view)"),
+    // ── Process filtering ────────────────────────────────────
     ("/", "Enter filter mode (processes)"),
-    ("Enter", "Confirm filter / drill into process detail"),
-    ("Esc", "Cancel filter / go back from detail view"),
-    ("t", "Cycle through themes"),
-    ("T", "Cycle themes in reverse"),
-    ("+/-", "Increase / decrease refresh rate"),
-    ("Space", "Pause/resume (or expand/collapse in cgroup)"),
-    ("e", "Expand all (cgroup explorer)"),
-    ("c", "Collapse all (cgroup explorer)"),
+    // ── Signals ──────────────────────────────────────────────
+    ("F9/x", "Send signal to selected process"),
+    // ── Connections view ─────────────────────────────────────
+    ("l/L", "Toggle listen-only filter (connections)"),
+    // ── Tree views ───────────────────────────────────────────
+    ("Space", "Expand/collapse node (tree views)"),
+    ("e", "Expand all (tree views)"),
+    ("c", "Collapse all (tree views)"),
 ];
 
 /// ❓ Render the help overlay as a centered popup.
 pub fn render_help(frame: &mut Frame, theme: &Theme) {
     let area = frame.area();
 
-    // Calculate centered popup area (60% width, 70% height)
-    let popup_area = centered_rect(60, 75, area);
+    // Calculate centered popup area (60% width, 85% height)
+    let popup_area = centered_rect(60, 85, area);
 
     // Clear the area behind the popup
     frame.render_widget(Clear, popup_area);

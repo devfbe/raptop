@@ -13,6 +13,10 @@
 //! - All byte values are in **bytes** (u64) — formatting is the frontend's job
 //! - All percentages are `f32` in the range `0.0..=100.0`
 
+mod battery;
+mod config;
+mod connection;
+mod container;
 mod cpu;
 mod disk;
 mod memory;
@@ -20,8 +24,13 @@ mod network;
 mod process;
 mod process_detail;
 mod sensor;
+mod signal;
 mod system;
 
+pub use battery::*;
+pub use config::*;
+pub use connection::*;
+pub use container::*;
 pub use cpu::*;
 pub use disk::*;
 pub use memory::*;
@@ -29,6 +38,7 @@ pub use network::*;
 pub use process::*;
 pub use process_detail::*;
 pub use sensor::*;
+pub use signal::*;
 pub use system::*;
 
 use serde::{Deserialize, Serialize};
@@ -73,6 +83,15 @@ pub struct SystemSnapshot {
     /// 🌡️ Temperature sensors and hardware components.
     pub sensors: Vec<SensorSnapshot>,
 
+    /// 🔌 Active network connections (TCP/UDP sockets).
+    pub connections: Vec<NetConnection>,
+
+    /// 🔋 Battery / power supply snapshots (empty on desktops).
+    pub batteries: Vec<BatterySnapshot>,
+
+    /// 🐳 Docker containers detected on the system.
+    pub containers: Vec<DockerContainer>,
+
     /// ⚖️ System load averages (1, 5, 15 minutes).
     pub load_average: LoadAverage,
 
@@ -91,6 +110,9 @@ impl Default for SystemSnapshot {
             networks: Vec::new(),
             processes: Vec::new(),
             sensors: Vec::new(),
+            connections: Vec::new(),
+            batteries: Vec::new(),
+            containers: Vec::new(),
             load_average: LoadAverage::default(),
             uptime_secs: 0,
         }
@@ -122,6 +144,9 @@ mod tests {
         assert!(snap.disks.is_empty());
         assert!(snap.networks.is_empty());
         assert!(snap.sensors.is_empty());
+        assert!(snap.connections.is_empty());
+        assert!(snap.batteries.is_empty());
+        assert!(snap.containers.is_empty());
         assert_eq!(snap.uptime_secs, 0);
         assert_eq!(snap.load_average.one, 0.0);
     }

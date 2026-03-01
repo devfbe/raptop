@@ -10,8 +10,10 @@ description = "🦖 Core data collection and models for raptop — frontend-agno
 sysinfo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 tracing.workspace = true
+libc.workspace = true
 
 [dev-dependencies]

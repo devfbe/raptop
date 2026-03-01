@@ -19,6 +19,13 @@ use crate::theme::{format_bytes, format_cpu_time, Theme};
 ///
 /// Tracks selection index, scroll position, sort configuration,
 /// and filter text. Lives in the main App state.
+///
+/// ## 🎯 PID-based selection stability
+///
+/// When a process is selected, its PID is stored in `tracked_pid`.
+/// After re-sorting, the table selection is restored to the row
+/// containing that PID — so the highlighted process never "jumps"
+/// just because the sort order reshuffled.
 #[derive(Debug, Clone)]
 pub struct ProcessTableState {
     /// Ratatui table state for scroll/selection tracking.
@@ -33,6 +40,9 @@ pub struct ProcessTableState {
     pub filter_active: bool,
     /// Total number of visible (filtered) processes.
     pub visible_count: usize,
+    /// PID of the currently tracked (selected) process.
+    /// Used to restore selection after re-sort.
+    pub tracked_pid: Option<u32>,
 }
 
 impl Default for ProcessTableState {
@@ -44,6 +54,7 @@ impl Default for ProcessTableState {
             filter: String::new(),
             filter_active: false,
             visible_count: 0,
+            tracked_pid: None,
         }
     }
 }
@@ -129,6 +140,66 @@ impl ProcessTableState {
             .and_then(|i| processes.get(i))
             .map(|p| p.pid)
     }
+
+    /// Restore the table selection index to the row containing [`tracked_pid`].
+    ///
+    /// Call this **after** sorting and filtering but **before** rendering.
+    /// If the tracked PID is no longer in the list (e.g. process exited),
+    /// the selection is clamped to the nearest valid row.
+    pub fn restore_selection_by_pid(&mut self, processes: &[ProcessSnapshot]) {
+        let Some(pid) = self.tracked_pid else {
+            return;
+        };
+        if let Some(idx) = processes.iter().position(|p| p.pid == pid) {
+            self.table_state.select(Some(idx));
+        } else {
+            // Process gone — clamp to last visible row
+            if processes.is_empty() {
+                self.table_state.select(None);
+                self.tracked_pid = None;
+            } else {
+                let clamped = self
+                    .table_state
+                    .selected()
+                    .unwrap_or(0)
+                    .min(processes.len() - 1);
+                self.table_state.select(Some(clamped));
+                // Update tracked PID to the process now at the clamped position
+                self.tracked_pid = processes.get(clamped).map(|p| p.pid);
+            }
+        }
+    }
+
+    /// Update `tracked_pid` from the current table selection index.
+    ///
+    /// Call this whenever the user moves the selection manually
+    /// (arrow keys, mouse click, Home/End, etc.).
+    pub fn sync_tracked_pid(&mut self, processes: &[ProcessSnapshot]) {
+        self.tracked_pid = self
+            .table_state
+            .selected()
+            .and_then(|i| processes.get(i))
+            .map(|p| p.pid);
+    }
+
+    /// Set sort field directly (used for keyboard shortcuts).
+    ///
+    /// If the field is already active, toggles the sort direction instead.
+    pub fn set_sort_field(&mut self, field: ProcessSortField) {
+        if self.sort_field == field {
+            self.sort_direction = self.sort_direction.toggle();
+        } else {
+            self.sort_field = field;
+            // Default direction per field type
+            self.sort_direction = match field {
+                ProcessSortField::Name
+                | ProcessSortField::User
+                | ProcessSortField::Command
+                | ProcessSortField::State => SortDirection::Ascending,
+                _ => SortDirection::Descending,
+            };
+        }
+    }
 }
 
 /// 📋 Render the process table.
@@ -191,8 +262,91 @@ pub fn render_processes(
         ));
     }
 
+    let sort_hint = Line::from(vec![
+        Span::styled(" Sort: ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "p",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("id ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "n",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("ame ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "u",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("ser ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "s",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("tate ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "c",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("pu ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "m",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("em ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "d",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("isk-r ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "w",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("rite ", Style::default().fg(theme.fg_dim)),
+        Span::styled("t", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "i",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("me ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "/ ",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("filter ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "r",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("everse ", Style::default().fg(theme.fg_dim)),
+    ]);
+
     let block = Block::default()
         .title(Line::from(title_spans))
+        .title_bottom(sort_hint)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());

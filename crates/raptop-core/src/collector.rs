@@ -17,9 +17,10 @@ use std::collections::VecDeque;
 use sysinfo::{Components, Disks, Networks, System, Users};
 
 use crate::models::{
-    CgroupEntry, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot, LoadAverage, MemoryMapEntry,
-    MemorySnapshot, NamespaceEntry, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState,
-    SensorSnapshot, SystemInfo, SystemSnapshot,
+    BatterySnapshot, BatteryState, CgroupEntry, ContainerState, CpuCoreSnapshot, CpuSnapshot,
+    CpuTimes, DiskKind, DiskSnapshot, DockerContainer, LoadAverage, MemoryMapEntry, MemorySnapshot,
+    NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail,
+    ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -61,6 +62,31 @@ pub struct SystemCollector {
     /// Per-interface network TX history.
     pub net_tx_history: Vec<(String, VecDeque<u64>)>,
 
+    /// Per-disk read bytes/sec history. Key = disk name.
+    pub disk_read_history: Vec<(String, VecDeque<u64>)>,
+    /// Per-disk write bytes/sec history. Key = disk name.
+    pub disk_write_history: Vec<(String, VecDeque<u64>)>,
+
+    /// Per-sensor temperature history. Key = sensor label.
+    pub sensor_temp_history: Vec<(String, VecDeque<f32>)>,
+
+    /// Global user-space CPU usage history (user+nice %).
+    pub global_usr_history: VecDeque<f32>,
+    /// Global system/kernel CPU usage history (system+irq+softirq+steal %).
+    pub global_sys_history: VecDeque<f32>,
+    /// Global idle CPU usage history (idle+iowait %).
+    pub global_idle_history: VecDeque<f32>,
+
+    /// Previous `/proc/stat` per-core raw counters for delta computation.
+    prev_cpu_times: Vec<CpuTimes>,
+    /// Previous `/proc/stat` global (aggregate "cpu" line) raw counters.
+    prev_global_cpu_times: CpuTimes,
+
+    /// Previous disk I/O counters for computing deltas (used when disk I/O
+    /// rates are computed from raw counters in a future enhancement).
+    #[allow(dead_code)]
+    prev_disk_io: std::collections::HashMap<String, (u64, u64)>,
+
     /// Maximum number of historical data points to retain.
     history_depth: usize,
 }
@@ -94,6 +120,15 @@ impl SystemCollector {
             memory_history: VecDeque::with_capacity(history_depth),
             net_rx_history: Vec::new(),
             net_tx_history: Vec::new(),
+            disk_read_history: Vec::new(),
+            disk_write_history: Vec::new(),
+            sensor_temp_history: Vec::new(),
+            global_usr_history: VecDeque::with_capacity(history_depth),
+            global_sys_history: VecDeque::with_capacity(history_depth),
+            global_idle_history: VecDeque::with_capacity(history_depth),
+            prev_cpu_times: Vec::new(),
+            prev_global_cpu_times: CpuTimes::default(),
+            prev_disk_io: std::collections::HashMap::new(),
             history_depth,
         }
     }
@@ -114,6 +149,9 @@ impl SystemCollector {
         let networks = self.collect_networks();
         let processes = self.collect_processes();
         let sensors = self.collect_sensors();
+        let connections = self.collect_connections();
+        let batteries = self.collect_batteries();
+        let containers = self.collect_containers(&processes);
         let load_average = self.collect_load_average();
         let uptime_secs = System::uptime();
 
@@ -121,6 +159,8 @@ impl SystemCollector {
         self.update_cpu_history(&cpu);
         self.update_memory_history(&memory);
         self.update_network_history(&networks);
+        self.update_disk_io_history(&disks);
+        self.update_sensor_temp_history(&sensors);
 
         SystemSnapshot {
             timestamp: chrono::Utc::now(),
@@ -131,6 +171,9 @@ impl SystemCollector {
             networks,
             processes,
             sensors,
+            connections,
+            batteries,
+            containers,
             load_average,
             uptime_secs,
         }
@@ -176,16 +219,41 @@ impl SystemCollector {
         info
     }
 
-    fn collect_cpu(&self) -> CpuSnapshot {
+    fn collect_cpu(&mut self) -> CpuSnapshot {
         let cpus = self.sys.cpus();
+
+        // Parse /proc/stat for usr/sys/idle breakdown
+        let (global_times, per_core_times) = Self::parse_proc_stat();
+
+        // Compute global delta percentages
+        let (global_usr, global_sys, global_idle) =
+            global_times.delta_percents(&self.prev_global_cpu_times);
+
+        // Build per-core snapshots with usr/sys/idle from /proc/stat deltas
         let cores: Vec<CpuCoreSnapshot> = cpus
             .iter()
-            .map(|cpu| CpuCoreSnapshot {
-                name: cpu.name().to_string(),
-                usage_percent: cpu.cpu_usage(),
-                frequency_mhz: cpu.frequency(),
+            .enumerate()
+            .map(|(i, cpu)| {
+                let (usr, sys, idle) = if i < per_core_times.len() && i < self.prev_cpu_times.len()
+                {
+                    per_core_times[i].delta_percents(&self.prev_cpu_times[i])
+                } else {
+                    (0.0, 0.0, 100.0)
+                };
+                CpuCoreSnapshot {
+                    name: cpu.name().to_string(),
+                    usage_percent: cpu.cpu_usage(),
+                    usr_percent: usr,
+                    sys_percent: sys,
+                    idle_percent: idle,
+                    frequency_mhz: cpu.frequency(),
+                }
             })
             .collect();
+
+        // Store current times for next delta computation
+        self.prev_global_cpu_times = global_times;
+        self.prev_cpu_times = per_core_times;
 
         let avg_freq = if cores.is_empty() {
             0
@@ -195,9 +263,76 @@ impl SystemCollector {
 
         CpuSnapshot {
             global_usage_percent: self.sys.global_cpu_usage(),
+            global_usr_percent: global_usr,
+            global_sys_percent: global_sys,
+            global_idle_percent: global_idle,
             cores,
             avg_frequency_mhz: avg_freq,
         }
+    }
+
+    /// Parse `/proc/stat` to extract raw CPU time counters.
+    ///
+    /// Returns `(global_times, per_core_times)` where the global line is
+    /// the aggregate "cpu" row and per-core is each "cpuN" row.
+    ///
+    /// `/proc/stat` format per line:
+    /// ```text
+    /// cpuN user nice system idle iowait irq softirq steal guest guest_nice
+    /// ```
+    ///
+    /// Groupings:
+    /// - **usr** = user + nice
+    /// - **sys** = system + irq + softirq + steal
+    /// - **idle** = idle + iowait
+    fn parse_proc_stat() -> (CpuTimes, Vec<CpuTimes>) {
+        let content = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+        let mut global = CpuTimes::default();
+        let mut per_core = Vec::new();
+
+        for line in content.lines() {
+            if !line.starts_with("cpu") {
+                continue;
+            }
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 8 {
+                continue;
+            }
+
+            let parse =
+                |idx: usize| -> u64 { fields.get(idx).and_then(|v| v.parse().ok()).unwrap_or(0) };
+
+            let user = parse(1);
+            let nice = parse(2);
+            let system = parse(3);
+            let idle_val = parse(4);
+            let iowait = parse(5);
+            let irq = parse(6);
+            let softirq = parse(7);
+            let steal = if fields.len() > 8 { parse(8) } else { 0 };
+
+            let usr = user + nice;
+            let sys = system + irq + softirq + steal;
+            let idle_total = idle_val + iowait;
+            let total = usr + sys + idle_total;
+
+            let times = CpuTimes {
+                user: usr,
+                system: sys,
+                idle: idle_total,
+                total,
+            };
+
+            if fields[0] == "cpu" {
+                // Aggregate line (no core number)
+                global = times;
+            } else {
+                // Per-core line (cpu0, cpu1, ...)
+                per_core.push(times);
+            }
+        }
+
+        (global, per_core)
     }
 
     fn collect_memory(&self) -> MemorySnapshot {
@@ -338,6 +473,349 @@ impl SystemCollector {
             five: load.five,
             fifteen: load.fifteen,
         }
+    }
+
+    // ─── Network connection collection (/proc/net/*) ──────────────────
+
+    /// Collect active network connections from `/proc/net/tcp`, `/proc/net/tcp6`,
+    /// `/proc/net/udp`, `/proc/net/udp6`. Maps socket inodes to PIDs via `/proc/PID/fd/`.
+    fn collect_connections(&self) -> Vec<NetConnection> {
+        let inode_to_pid = Self::build_inode_to_pid_map();
+
+        let mut connections = Vec::new();
+        for (path, proto) in &[
+            ("/proc/net/tcp", NetProtocol::Tcp),
+            ("/proc/net/tcp6", NetProtocol::Tcp6),
+            ("/proc/net/udp", NetProtocol::Udp),
+            ("/proc/net/udp6", NetProtocol::Udp6),
+        ] {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                for line in content.lines().skip(1) {
+                    if let Some(conn) = Self::parse_proc_net_line(line, *proto, &inode_to_pid) {
+                        connections.push(conn);
+                    }
+                }
+            }
+        }
+        connections
+    }
+
+    /// Parse a single line from `/proc/net/tcp` or similar.
+    fn parse_proc_net_line(
+        line: &str,
+        proto: NetProtocol,
+        inode_map: &std::collections::HashMap<u64, (u32, String)>,
+    ) -> Option<NetConnection> {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            return None;
+        }
+
+        let local = fields[1];
+        let remote = fields[2];
+        let state_hex = fields[3];
+        let queue = fields[4]; // tx_queue:rx_queue
+        let inode: u64 = fields[9].parse().unwrap_or(0);
+
+        let (local_addr, local_port) = Self::parse_hex_addr(local, proto);
+        let (remote_addr, remote_port) = Self::parse_hex_addr(remote, proto);
+
+        let state = match proto {
+            NetProtocol::Udp | NetProtocol::Udp6 => NetState::Stateless,
+            _ => NetState::from_hex(state_hex),
+        };
+
+        let (tx_queue, rx_queue) = if let Some((tx, rx)) = queue.split_once(':') {
+            (
+                u64::from_str_radix(tx, 16).unwrap_or(0),
+                u64::from_str_radix(rx, 16).unwrap_or(0),
+            )
+        } else {
+            (0, 0)
+        };
+
+        let (pid, process_name) = inode_map
+            .get(&inode)
+            .map(|(p, n)| (Some(*p), Some(n.clone())))
+            .unwrap_or((None, None));
+
+        Some(NetConnection {
+            protocol: proto,
+            local_addr,
+            local_port,
+            remote_addr,
+            remote_port,
+            state,
+            pid,
+            process_name,
+            inode,
+            rx_queue,
+            tx_queue,
+        })
+    }
+
+    /// Parse hex-encoded IP:port from `/proc/net/tcp` format.
+    fn parse_hex_addr(hex: &str, proto: NetProtocol) -> (String, u16) {
+        if let Some((addr_hex, port_hex)) = hex.split_once(':') {
+            let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
+            let addr = match proto {
+                NetProtocol::Tcp | NetProtocol::Udp => {
+                    // IPv4: 4 bytes in little-endian hex
+                    if let Ok(n) = u32::from_str_radix(addr_hex, 16) {
+                        let bytes = n.to_le_bytes();
+                        format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
+                    } else {
+                        addr_hex.to_string()
+                    }
+                }
+                NetProtocol::Tcp6 | NetProtocol::Udp6 => {
+                    // IPv6: 32 hex chars, 4 groups of 4 bytes each in little-endian
+                    if addr_hex.len() == 32 {
+                        let mut groups = Vec::with_capacity(8);
+                        for i in 0..4 {
+                            let group = &addr_hex[i * 8..(i + 1) * 8];
+                            if let Ok(n) = u32::from_str_radix(group, 16) {
+                                let bytes = n.to_le_bytes();
+                                groups.push(format!("{:02x}{:02x}", bytes[0], bytes[1]));
+                                groups.push(format!("{:02x}{:02x}", bytes[2], bytes[3]));
+                            }
+                        }
+                        groups.join(":")
+                    } else {
+                        addr_hex.to_string()
+                    }
+                }
+            };
+            (addr, port)
+        } else {
+            (hex.to_string(), 0)
+        }
+    }
+
+    /// Build a map from socket inode → (PID, process name) by scanning `/proc/PID/fd/`.
+    fn build_inode_to_pid_map() -> std::collections::HashMap<u64, (u32, String)> {
+        let mut map = std::collections::HashMap::new();
+        let Ok(proc_entries) = std::fs::read_dir("/proc") else {
+            return map;
+        };
+
+        for entry in proc_entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+
+            let fd_dir = format!("/proc/{pid}/fd");
+            let Ok(fds) = std::fs::read_dir(&fd_dir) else {
+                continue;
+            };
+
+            // Read comm for process name
+            let name = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+
+            for fd in fds.flatten() {
+                if let Ok(link) = std::fs::read_link(fd.path()) {
+                    let link_str = link.to_string_lossy();
+                    if let Some(rest) = link_str.strip_prefix("socket:[") {
+                        if let Some(inode_str) = rest.strip_suffix(']') {
+                            if let Ok(inode) = inode_str.parse::<u64>() {
+                                map.insert(inode, (pid, name.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    // ─── Battery collection (/sys/class/power_supply/) ───────────────
+
+    /// Collect battery information from `/sys/class/power_supply/BAT*`.
+    fn collect_batteries(&self) -> Vec<BatterySnapshot> {
+        let mut batteries = Vec::new();
+        let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+            return batteries;
+        };
+
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("BAT") {
+                continue;
+            }
+            let base = entry.path();
+
+            let read_val = |file: &str| -> String {
+                std::fs::read_to_string(base.join(file))
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            };
+
+            let read_u64 = |file: &str| -> u64 { read_val(file).parse().unwrap_or(0) };
+
+            let state = BatteryState::from_sysfs(&read_val("status"));
+
+            // Values are in microWh or microAh depending on the driver
+            let energy_now = read_u64("energy_now"); // µWh
+            let energy_full = read_u64("energy_full"); // µWh
+            let energy_design = read_u64("energy_full_design"); // µWh
+            let power_now = read_u64("power_now"); // µW
+            let voltage_now = read_u64("voltage_now"); // µV
+            let capacity = read_u64("capacity"); // percentage directly
+
+            let energy_wh = energy_now as f64 / 1_000_000.0;
+            let energy_full_wh = energy_full as f64 / 1_000_000.0;
+            let energy_design_wh = energy_design as f64 / 1_000_000.0;
+            let power_watts = power_now as f64 / 1_000_000.0;
+            let voltage_v = voltage_now as f64 / 1_000_000.0;
+
+            let charge_percent = if capacity > 0 {
+                capacity as f32
+            } else if energy_full > 0 {
+                (energy_now as f64 / energy_full as f64 * 100.0) as f32
+            } else {
+                0.0
+            };
+
+            let health_percent = if energy_design > 0 {
+                (energy_full as f64 / energy_design as f64 * 100.0) as f32
+            } else {
+                100.0
+            };
+
+            // Estimate time to empty
+            let time_to_empty_secs = if state == BatteryState::Discharging && power_now > 0 {
+                (energy_now as f64 / power_now as f64 * 3600.0) as u64
+            } else {
+                0
+            };
+
+            let technology = read_val("technology");
+            let cycle_count = read_val("cycle_count")
+                .parse::<u32>()
+                .ok()
+                .filter(|&c| c > 0);
+
+            batteries.push(BatterySnapshot {
+                name,
+                charge_percent,
+                state,
+                power_watts,
+                energy_wh,
+                energy_full_wh,
+                energy_design_wh,
+                voltage_v,
+                time_to_empty_secs,
+                health_percent,
+                technology,
+                cycle_count,
+            });
+        }
+        batteries
+    }
+
+    // ─── Docker container detection (cgroup-based) ────────────────────
+
+    /// Detect Docker containers by scanning cgroup paths of running processes.
+    ///
+    /// Looks for cgroup paths matching `/docker/<container_id>` or
+    /// `/system.slice/docker-<id>.scope`. Falls back gracefully if
+    /// Docker is not running.
+    fn collect_containers(&self, processes: &[ProcessSnapshot]) -> Vec<DockerContainer> {
+        let mut container_map: std::collections::HashMap<String, DockerContainer> =
+            std::collections::HashMap::new();
+
+        for proc in processes {
+            if proc.is_kernel_thread {
+                continue;
+            }
+            let cgroup_path = format!("/proc/{}/cgroup", proc.pid);
+            let Ok(content) = std::fs::read_to_string(&cgroup_path) else {
+                continue;
+            };
+
+            for line in content.lines() {
+                let parts: Vec<&str> = line.splitn(3, ':').collect();
+                if parts.len() != 3 {
+                    continue;
+                }
+                let path = parts[2];
+
+                // Match Docker cgroup patterns
+                let container_id = Self::extract_docker_id(path);
+                let Some(id) = container_id else {
+                    continue;
+                };
+
+                let entry = container_map.entry(id.clone()).or_insert_with(|| {
+                    let short_id = if id.len() >= 12 {
+                        id[..12].to_string()
+                    } else {
+                        id.clone()
+                    };
+
+                    DockerContainer {
+                        id: id.clone(),
+                        short_id,
+                        name: Self::read_container_name(&id),
+                        image: String::new(),
+                        state: ContainerState::Running,
+                        status: "Running".to_string(),
+                        ..Default::default()
+                    }
+                });
+
+                entry.cpu_percent += proc.cpu_percent;
+                entry.memory_bytes += proc.memory_bytes;
+                entry.pids += 1;
+                entry.process_pids.push(proc.pid);
+                break; // Only need the first cgroup match per process
+            }
+        }
+
+        container_map.into_values().collect()
+    }
+
+    /// Extract a Docker container ID from a cgroup path.
+    fn extract_docker_id(path: &str) -> Option<String> {
+        // Pattern: /docker/<64-hex-chars>
+        if let Some(rest) = path.strip_prefix("/docker/") {
+            let id = rest.split('/').next().unwrap_or("");
+            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(id.to_string());
+            }
+        }
+        // Pattern: /system.slice/docker-<64-hex-chars>.scope
+        if path.contains("docker-") {
+            if let Some(start) = path.find("docker-") {
+                let after = &path[start + 7..];
+                let id: String = after
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if id.len() == 64 {
+                    return Some(id);
+                }
+            }
+        }
+        // Pattern: /lxc/<name> or /kubepods/...
+        None
+    }
+
+    /// Try to read a container's hostname as a proxy for the container name.
+    fn read_container_name(container_id: &str) -> String {
+        // Try reading from cgroup memory stats or docker config
+        let short = if container_id.len() >= 12 {
+            &container_id[..12]
+        } else {
+            container_id
+        };
+        short.to_string()
     }
 
     // ─── Neofetch-style system detection helpers ──────────────────────
@@ -773,6 +1251,22 @@ impl SystemCollector {
         }
         self.global_cpu_history.push_back(cpu.global_usage_percent);
 
+        // Global usr/sys/idle breakdown
+        if self.global_usr_history.len() >= self.history_depth {
+            self.global_usr_history.pop_front();
+        }
+        self.global_usr_history.push_back(cpu.global_usr_percent);
+
+        if self.global_sys_history.len() >= self.history_depth {
+            self.global_sys_history.pop_front();
+        }
+        self.global_sys_history.push_back(cpu.global_sys_percent);
+
+        if self.global_idle_history.len() >= self.history_depth {
+            self.global_idle_history.pop_front();
+        }
+        self.global_idle_history.push_back(cpu.global_idle_percent);
+
         // Per-core
         if self.cpu_history.len() != cpu.cores.len() {
             self.cpu_history = vec![VecDeque::with_capacity(self.history_depth); cpu.cores.len()];
@@ -827,6 +1321,64 @@ impl SystemCollector {
                 history.push_back(net.tx_bytes_per_sec);
                 self.net_tx_history
                     .push((net.interface_name.clone(), history));
+            }
+        }
+    }
+
+    /// Update disk I/O sparkline history with read/write bytes per second.
+    fn update_disk_io_history(&mut self, disks: &[DiskSnapshot]) {
+        for disk in disks {
+            // Read history
+            if let Some((_, history)) = self
+                .disk_read_history
+                .iter_mut()
+                .find(|(name, _)| name == &disk.name)
+            {
+                if history.len() >= self.history_depth {
+                    history.pop_front();
+                }
+                history.push_back(disk.read_bytes_per_sec);
+            } else {
+                let mut history = VecDeque::with_capacity(self.history_depth);
+                history.push_back(disk.read_bytes_per_sec);
+                self.disk_read_history.push((disk.name.clone(), history));
+            }
+
+            // Write history
+            if let Some((_, history)) = self
+                .disk_write_history
+                .iter_mut()
+                .find(|(name, _)| name == &disk.name)
+            {
+                if history.len() >= self.history_depth {
+                    history.pop_front();
+                }
+                history.push_back(disk.write_bytes_per_sec);
+            } else {
+                let mut history = VecDeque::with_capacity(self.history_depth);
+                history.push_back(disk.write_bytes_per_sec);
+                self.disk_write_history.push((disk.name.clone(), history));
+            }
+        }
+    }
+
+    /// Update per-sensor temperature history for sparklines.
+    fn update_sensor_temp_history(&mut self, sensors: &[SensorSnapshot]) {
+        for sensor in sensors {
+            if let Some((_, history)) = self
+                .sensor_temp_history
+                .iter_mut()
+                .find(|(label, _)| label == &sensor.label)
+            {
+                if history.len() >= self.history_depth {
+                    history.pop_front();
+                }
+                history.push_back(sensor.temperature_celsius);
+            } else {
+                let mut history = VecDeque::with_capacity(self.history_depth);
+                history.push_back(sensor.temperature_celsius);
+                self.sensor_temp_history
+                    .push((sensor.label.clone(), history));
             }
         }
     }

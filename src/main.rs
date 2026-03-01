@@ -4,6 +4,7 @@
 //!
 //! This binary entry point wires together `raptop-core` (data collection)
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
+//! Persistent preferences are loaded from `~/.config/raptop/config.toml`.
 
 use std::io;
 
@@ -13,6 +14,7 @@ use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use tracing_subscriber::EnvFilter;
 
+use raptop_core::models::AppConfig;
 use raptop_tui::app::App;
 use raptop_tui::theme::ThemeName;
 
@@ -20,18 +22,21 @@ use raptop_tui::theme::ThemeName;
 ///
 /// Combines the best features of btop, htop, and glances into a single,
 /// visually stunning TUI dashboard with multiple themes.
+///
+/// Persistent preferences are stored in `~/.config/raptop/config.toml`.
+/// CLI arguments override config file values.
 #[derive(Parser, Debug)]
 #[command(name = "raptop", version, about, long_about = None)]
 struct Cli {
     /// Color theme to use.
     ///
     /// Available: cyberpunk, dracula, nord, gruvbox, tokyo-night, catppuccin-mocha, matrix
-    #[arg(short, long, default_value = "cyberpunk")]
-    theme: String,
+    #[arg(short, long)]
+    theme: Option<String>,
 
     /// Refresh interval in milliseconds.
-    #[arg(short, long, default_value_t = 1000)]
-    refresh: u64,
+    #[arg(short, long)]
+    refresh: Option<u64>,
 
     /// Enable debug logging (writes to /tmp/raptop.log).
     #[arg(short, long)]
@@ -52,12 +57,19 @@ fn main() -> Result<()> {
         tracing::info!("🦖 raptop starting with debug logging");
     }
 
+    // Load persistent config from ~/.config/raptop/config.toml
+    let config = AppConfig::load();
+
+    // CLI args override config file values
+    let theme_str = cli.theme.unwrap_or(config.theme);
+    let refresh_ms = cli.refresh.unwrap_or(config.refresh_ms);
+
     // Parse theme name
-    let theme_name: ThemeName = cli.theme.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+    let theme_name: ThemeName = theme_str.parse().map_err(|e: String| anyhow::anyhow!(e))?;
 
     tracing::info!(
         theme = %theme_name,
-        refresh_ms = cli.refresh,
+        refresh_ms = refresh_ms,
         "Starting raptop"
     );
 
@@ -66,7 +78,7 @@ fn main() -> Result<()> {
     execute!(io::stdout(), EnableMouseCapture)?;
 
     // Create and run the app
-    let app = App::new(theme_name, cli.refresh);
+    let app = App::new(theme_name, refresh_ms, config.export_dir);
     let result = app.run(terminal);
 
     // Restore terminal on exit (always, even on error)

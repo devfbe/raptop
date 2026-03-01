@@ -1,8 +1,12 @@
 //! # 🧠 CPU Widget
 //!
-//! Renders a multi-core line chart for CPU history alongside a bar chart
-//! showing current per-core usage. Handles terminal resize gracefully by
-//! limiting data points to the available chart width.
+//! Renders a **usr / sys / idle breakdown** view of CPU usage:
+//!
+//! - **Top**: Three side-by-side line charts showing global user-space,
+//!   system/kernel, and idle time series histories.
+//! - **Bottom**: **Horizontal** bar chart showing per-core usage with
+//!   color-segmented bars — the usr portion in one color and the sys
+//!   portion in another, with both percentages **always visible**.
 
 use std::collections::VecDeque;
 
@@ -11,9 +15,7 @@ use ratatui::{
     style::{Modifier, Style},
     symbols,
     text::{Line, Span},
-    widgets::{
-        Axis, Bar, BarChart, BarGroup, Block, BorderType, Borders, Chart, Dataset, GraphType,
-    },
+    widgets::{Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph},
     Frame,
 };
 
@@ -21,43 +23,32 @@ use raptop_core::models::CpuSnapshot;
 
 use crate::theme::Theme;
 
-/// 🎨 Rotating palette of distinct colors for per-core line chart datasets.
-/// Chosen to be visually distinguishable on dark backgrounds across themes.
-const CORE_COLORS: &[ratatui::style::Color] = &[
-    ratatui::style::Color::Rgb(0, 255, 200),   // Cyan-green
-    ratatui::style::Color::Rgb(255, 80, 200),  // Pink
-    ratatui::style::Color::Rgb(80, 180, 255),  // Sky blue
-    ratatui::style::Color::Rgb(255, 200, 50),  // Gold
-    ratatui::style::Color::Rgb(190, 50, 255),  // Purple
-    ratatui::style::Color::Rgb(255, 130, 50),  // Orange
-    ratatui::style::Color::Rgb(100, 255, 100), // Lime
-    ratatui::style::Color::Rgb(255, 100, 100), // Coral
-    ratatui::style::Color::Rgb(100, 220, 255), // Light cyan
-    ratatui::style::Color::Rgb(255, 180, 220), // Light pink
-    ratatui::style::Color::Rgb(180, 255, 180), // Mint
-    ratatui::style::Color::Rgb(255, 255, 130), // Yellow
-    ratatui::style::Color::Rgb(180, 130, 255), // Lavender
-    ratatui::style::Color::Rgb(255, 160, 130), // Salmon
-    ratatui::style::Color::Rgb(130, 255, 220), // Aquamarine
-    ratatui::style::Color::Rgb(220, 220, 255), // Periwinkle
-];
-
-/// 🧠 Render the CPU panel.
+/// 🎨 Semantic colors for usr/sys/idle breakdown.
 ///
-/// Layout (horizontal split):
-/// - **Left ~70%**: Multi-line chart showing history for every core.
-///   Each core gets its own colored dataset. The x-axis is dynamically
-///   limited to the available chart width (in columns) to prevent render
-///   artifacts when the terminal is resized.
-/// - **Right ~30%**: Vertical bar chart showing current per-core usage
-///   as a quick at-a-glance summary.
+/// These are fixed RGB values chosen for clarity across all themes:
+/// - **Usr** (user-space): bright cyan-green — normal workload
+/// - **Sys** (kernel): warm amber/orange — kernel overhead
+/// - **Idle**: dim grey — nothing happening
+const USR_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(0, 220, 180);
+const SYS_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(255, 160, 50);
+const IDLE_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(100, 100, 120);
+
+/// 🧠 Render the CPU panel with usr/sys/idle breakdown.
+///
+/// Layout (vertical split):
+/// - **Top**: Three side-by-side line charts — usr, sys, idle — each showing
+///   the global time series from `/proc/stat` delta computation.
+/// - **Bottom**: **Horizontal** bar chart showing current per-core usage.
+///   Each bar is color-segmented: usr portion (cyan-green) + sys portion
+///   (amber), with both percentages **always visible** as text labels.
 pub fn render_cpu(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     cpu: &CpuSnapshot,
-    global_history: &VecDeque<f32>,
-    core_histories: &[VecDeque<f32>],
+    usr_history: &VecDeque<f32>,
+    sys_history: &VecDeque<f32>,
+    idle_history: &VecDeque<f32>,
 ) {
     let block = Block::default()
         .title(Line::from(vec![
@@ -72,6 +63,13 @@ pub fn render_cpu(
                 Style::default()
                     .fg(theme.cpu_color_for_percent(cpu.global_usage_percent))
                     .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    "(usr:{:.0}% sys:{:.0}% idle:{:.0}%) ",
+                    cpu.global_usr_percent, cpu.global_sys_percent, cpu.global_idle_percent
+                ),
+                Style::default().fg(theme.fg_dim),
             ),
             Span::styled(
                 format!("{}MHz ", cpu.avg_frequency_mhz),
@@ -93,122 +91,145 @@ pub fn render_cpu(
         return; // Too small to render anything meaningful
     }
 
-    // Split: left = line chart (history), right = bar chart (current)
-    let bar_width = compute_bar_area_width(&cpu.cores);
-    let chunks = Layout::horizontal([
-        Constraint::Min(20),           // Line chart gets remaining space
-        Constraint::Length(bar_width), // Bar chart width adapts to core count
+    // Compute how tall the horizontal bar chart needs to be.
+    let bar_area_height = compute_bar_area_height(&cpu.cores, inner.height);
+
+    // Split: top = line charts (history), bottom = horizontal bar chart (current)
+    let chunks = Layout::vertical([
+        Constraint::Min(5),                  // Line charts get remaining space
+        Constraint::Length(bar_area_height), // Bar chart height adapts to core count
     ])
     .split(inner);
 
-    // ─── Per-core history line chart ──────────────────────────────
-    render_core_line_chart(frame, chunks[0], theme, cpu, global_history, core_histories);
+    // ─── Three side-by-side usr/sys/idle charts ──────────────
+    render_breakdown_charts(
+        frame,
+        chunks[0],
+        theme,
+        usr_history,
+        sys_history,
+        idle_history,
+    );
 
-    // ─── Per-core bar chart (current usage) ──────────────────────
-    if chunks[1].width >= 3 {
-        render_core_bar_chart(frame, chunks[1], theme, cpu);
+    // ─── Per-core horizontal segmented bar chart ─────────────
+    if chunks[1].height >= 2 && chunks[1].width >= 8 {
+        render_segmented_bar_chart(frame, chunks[1], theme, cpu);
     }
 }
 
-/// Compute how wide the bar chart panel should be based on core count.
+/// Compute how tall the horizontal bar chart panel should be.
 ///
-/// Each bar is 2 chars wide with 1 char gap, plus 2 for borders.
-/// Clamp to a reasonable range.
-fn compute_bar_area_width(cores: &[raptop_core::models::CpuCoreSnapshot]) -> u16 {
+/// Each core takes 1 row (`bar_width=1`) with 0 gap between them,
+/// plus 1 row for the top border divider. We cap the height to avoid
+/// the bar chart consuming the entire panel when core counts are very high.
+fn compute_bar_area_height(
+    cores: &[raptop_core::models::CpuCoreSnapshot],
+    available_height: u16,
+) -> u16 {
     let n = cores.len() as u16;
     if n == 0 {
         return 0;
     }
-    // bar_width=2, bar_gap=1  ->  n*2 + (n-1)*1 + 2(border padding) + 1(extra)
-    let needed = n * 3 + 2;
-    needed.clamp(10, 60)
+    // 1 row per core + 1 for the border/title line
+    let needed = n + 1;
+    // Never take more than 60% of the total available height
+    let max_height = (available_height * 3) / 5;
+    needed.clamp(3, max_height.max(3))
 }
 
-/// Render the multi-core history line chart.
+/// Render three side-by-side line charts: **usr**, **sys**, **idle**.
 ///
-/// **Resize fix**: We limit the number of data points to the available
-/// chart width (in braille columns, roughly `width * 2`). This prevents
-/// ratatui's `Chart` from trying to squeeze hundreds of data points into
-/// a tiny area after the terminal shrinks, which caused rendering artifacts.
-fn render_core_line_chart(
+/// Each chart is a self-contained `Chart` widget with its own y-axis
+/// (0–100%) and colored dataset. The layout splits the area into 3
+/// equal horizontal columns.
+fn render_breakdown_charts(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
-    cpu: &CpuSnapshot,
-    global_history: &VecDeque<f32>,
-    core_histories: &[VecDeque<f32>],
+    usr_history: &VecDeque<f32>,
+    sys_history: &VecDeque<f32>,
+    idle_history: &VecDeque<f32>,
+) {
+    if area.width < 12 || area.height < 3 {
+        return;
+    }
+
+    let cols = Layout::horizontal([
+        Constraint::Ratio(1, 3),
+        Constraint::Ratio(1, 3),
+        Constraint::Ratio(1, 3),
+    ])
+    .split(area);
+
+    render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
+    render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
+    render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+}
+
+/// Render a single line chart for one metric (usr, sys, or idle).
+///
+/// Handles resize resilience by limiting data points to the available
+/// chart width (braille resolution: `width * 2`).
+fn render_single_chart(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    label: &str,
+    color: ratatui::style::Color,
+    history: &VecDeque<f32>,
 ) {
     if area.width < 4 || area.height < 3 {
         return;
     }
 
-    // The usable chart width (inside axis labels). Reserve ~5 cols for y-axis labels.
+    // Usable chart width (reserve ~5 cols for y-axis labels).
     let usable_width = (area.width.saturating_sub(5)) as usize;
-    // Braille markers encode 2 x-points per character column.
     let max_points = (usable_width * 2).max(2);
 
-    // Build per-core datasets — each core gets its own colored line.
-    // We store the owned data in a Vec first, then build Dataset refs from it.
-    let mut core_data_owned: Vec<Vec<(f64, f64)>> = Vec::with_capacity(core_histories.len());
+    let data = tail_as_points(history, max_points);
 
-    for history in core_histories {
-        let points = tail_as_points(history, max_points);
-        core_data_owned.push(points);
-    }
-
-    // Also include the global average as a slightly thicker/different marker.
-    let global_data = tail_as_points(global_history, max_points);
-
-    // Determine the x-axis bound (all series use the same x range).
-    let x_max = core_data_owned
-        .iter()
-        .map(|d| d.last().map(|p| p.0).unwrap_or(0.0))
-        .chain(std::iter::once(
-            global_data.last().map(|p| p.0).unwrap_or(0.0),
-        ))
-        .fold(0.0_f64, f64::max)
-        .max(1.0);
-
-    let mut datasets: Vec<Dataset<'_>> = Vec::with_capacity(core_data_owned.len() + 1);
-
-    for (i, data) in core_data_owned.iter().enumerate() {
-        if data.is_empty() {
-            continue;
-        }
-        let color = CORE_COLORS[i % CORE_COLORS.len()];
-        let name = cpu.cores.get(i).map(|c| c.name.as_str()).unwrap_or("?");
-
-        datasets.push(
-            Dataset::default()
-                .name(name)
-                .marker(symbols::Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(Style::default().fg(color))
-                .data(data),
-        );
-    }
-
-    // Global average as a distinct dotted line.
-    if !global_data.is_empty() {
-        datasets.push(
-            Dataset::default()
-                .name("avg")
-                .marker(symbols::Marker::Dot)
-                .graph_type(GraphType::Line)
-                .style(
-                    Style::default()
-                        .fg(theme.fg_highlight)
-                        .add_modifier(Modifier::BOLD),
-                )
-                .data(&global_data),
-        );
-    }
-
-    if datasets.is_empty() {
+    if data.is_empty() {
+        // Show placeholder when no data yet
+        let block = Block::default()
+            .title(Span::styled(
+                format!(" {label} "),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .border_style(Style::default().fg(theme.border));
+        frame.render_widget(block, area);
         return;
     }
 
+    let x_max = data.last().map(|p| p.0).unwrap_or(1.0).max(1.0);
+
+    // Current value for the title
+    let current = history.back().copied().unwrap_or(0.0);
+
+    let title_line = Line::from(vec![
+        Span::styled(
+            format!(" {label} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("{current:.0}% "), Style::default().fg(color)),
+    ]);
+
+    let datasets = vec![Dataset::default()
+        .name(label)
+        .marker(symbols::Marker::Braille)
+        .graph_type(GraphType::Line)
+        .style(Style::default().fg(color))
+        .data(&data)];
+
     let chart = Chart::new(datasets)
+        .block(
+            Block::default()
+                .title(title_line)
+                .borders(Borders::ALL)
+                .border_type(BorderType::Plain)
+                .border_style(Style::default().fg(theme.border)),
+        )
         .x_axis(
             Axis::default()
                 .bounds([0.0, x_max])
@@ -217,73 +238,124 @@ fn render_core_line_chart(
         .y_axis(
             Axis::default()
                 .bounds([0.0, 100.0])
-                .labels(["0%", "50%", "100%"])
+                .labels(["0", "50", "100"])
                 .style(Style::default().fg(theme.fg_dim)),
-        )
-        .legend_position(Some(ratatui::widgets::LegendPosition::TopLeft))
-        .hidden_legend_constraints((Constraint::Min(10), Constraint::Min(5)));
+        );
 
     frame.render_widget(chart, area);
 }
 
-/// Render a vertical bar chart showing the current usage of each core.
-fn render_core_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot) {
+/// Render a **color-segmented horizontal bar chart** for per-core CPU usage.
+///
+/// Each core gets one row. The bar is split into two segments:
+/// - **Usr** (cyan-green): user-space CPU time
+/// - **Sys** (amber): kernel/system CPU time
+///
+/// Both percentages are always printed as text, ensuring visibility
+/// regardless of bar length. Uses manual `Paragraph` rendering for
+/// full control over segment coloring — ratatui's `BarChart` doesn't
+/// support multi-color segments within a single bar.
+fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot) {
     if cpu.cores.is_empty() {
         return;
     }
 
-    let bars: Vec<Bar<'_>> = cpu
-        .cores
-        .iter()
-        .enumerate()
-        .map(|(i, core)| {
-            let color = theme.cpu_color_for_percent(core.usage_percent);
-            let core_label = if cpu.cores.len() > 16 {
-                // For many cores, abbreviate
-                format!("{i}")
-            } else {
-                core.name.replace("cpu", "")
-            };
-            Bar::default()
-                .value(core.usage_percent as u64)
-                .label(core_label.into())
-                .style(Style::default().fg(color))
-                .text_value(format!("{}%", core.usage_percent as u64))
-                .value_style(
-                    Style::default()
-                        .fg(theme.fg_highlight)
-                        .add_modifier(Modifier::BOLD),
-                )
-        })
-        .collect();
-
-    let group = BarGroup::default().bars(&bars);
-
-    let barchart = BarChart::default()
-        .block(
-            Block::default()
-                .title(Span::styled(
-                    " Cores ",
-                    Style::default()
-                        .fg(theme.title)
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::LEFT)
-                .border_style(theme.border_style()),
-        )
-        .data(group)
-        .bar_width(2)
-        .bar_gap(1)
-        .max(100)
-        .bar_style(Style::default().fg(theme.sparkline_primary))
-        .value_style(
+    let block = Block::default()
+        .title(Span::styled(
+            " Cores (usr/sys) ",
             Style::default()
-                .fg(theme.fg_highlight)
+                .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
-        )
-        .label_style(Style::default().fg(theme.fg_dim));
+        ))
+        .borders(Borders::TOP)
+        .border_style(theme.border_style());
 
-    frame.render_widget(barchart, area);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width < 10 || inner.height < 1 {
+        return;
+    }
+
+    // How many cores can we show in the available rows?
+    let visible_cores = (inner.height as usize).min(cpu.cores.len());
+
+    for (i, core) in cpu.cores.iter().take(visible_cores).enumerate() {
+        let row_area = Rect {
+            x: inner.x,
+            y: inner.y + i as u16,
+            width: inner.width,
+            height: 1,
+        };
+
+        let line = build_segmented_bar_line(core, row_area.width, cpu.cores.len(), theme);
+        let paragraph = Paragraph::new(line);
+        frame.render_widget(paragraph, row_area);
+    }
+}
+
+/// Build a single-line `Line` for one core's segmented bar.
+///
+/// Layout of the line:
+/// ```text
+/// C00 ████████████░░░░░░░░░░░░░░ usr:30% sys:12%
+/// ```
+/// - Label (core name, 3-4 chars)
+/// - Usr segment (filled blocks, USR_COLOR)
+/// - Sys segment (filled blocks, SYS_COLOR)
+/// - Remaining space (empty/dim)
+/// - Percentage text (always appended at the end)
+fn build_segmented_bar_line(
+    core: &raptop_core::models::CpuCoreSnapshot,
+    total_width: u16,
+    core_count: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let w = total_width as usize;
+
+    // Core label: "C00" for >16 cores, "cpu0" trimmed otherwise
+    let label = if core_count > 16 {
+        let num: String = core.name.chars().filter(|c| c.is_ascii_digit()).collect();
+        format!("{num:>2} ")
+    } else {
+        let short = core.name.replace("cpu", "");
+        format!("{short:>3} ")
+    };
+    let label_len = label.len();
+
+    // Percentage suffix: " usr:XX% sys:XX%"
+    let pct_text = format!(" {:.0}/{:.0}%", core.usr_percent, core.sys_percent);
+    let pct_len = pct_text.len();
+
+    // Bar width = total - label - pct suffix
+    let bar_width = w.saturating_sub(label_len + pct_len);
+    if bar_width == 0 {
+        // Not enough room for a bar; just show label + percentages
+        return Line::from(vec![
+            Span::styled(label, Style::default().fg(theme.fg_dim)),
+            Span::styled(pct_text, Style::default().fg(theme.fg)),
+        ]);
+    }
+
+    // Compute segment widths (proportional to percentage, out of 100%)
+    let usr_blocks = ((core.usr_percent as f64 / 100.0) * bar_width as f64).round() as usize;
+    let sys_blocks = ((core.sys_percent as f64 / 100.0) * bar_width as f64).round() as usize;
+    let empty_blocks = bar_width.saturating_sub(usr_blocks + sys_blocks);
+
+    let usr_str: String = "█".repeat(usr_blocks);
+    let sys_str: String = "█".repeat(sys_blocks);
+    let empty_str: String = "░".repeat(empty_blocks);
+
+    Line::from(vec![
+        Span::styled(label, Style::default().fg(theme.fg_dim)),
+        Span::styled(usr_str, Style::default().fg(USR_COLOR)),
+        Span::styled(sys_str, Style::default().fg(SYS_COLOR)),
+        Span::styled(empty_str, Style::default().fg(IDLE_COLOR)),
+        Span::styled(
+            pct_text,
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        ),
+    ])
 }
 
 /// Extract the most recent `max_points` from a VecDeque as `(f64, f64)` pairs
@@ -344,31 +416,34 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_bar_area_width_various_cores() {
+    fn test_compute_bar_area_height_various_cores() {
         let make_cores = |n: usize| -> Vec<CpuCoreSnapshot> {
             (0..n)
                 .map(|i| CpuCoreSnapshot {
                     name: format!("cpu{i}"),
                     usage_percent: 0.0,
+                    usr_percent: 0.0,
+                    sys_percent: 0.0,
+                    idle_percent: 100.0,
                     frequency_mhz: 0,
                 })
                 .collect()
         };
 
-        // 0 cores -> 0 width
-        assert_eq!(compute_bar_area_width(&make_cores(0)), 0);
+        // 0 cores -> 0 height
+        assert_eq!(compute_bar_area_height(&make_cores(0), 40), 0);
 
-        // 4 cores: 4*3+2 = 14
-        assert_eq!(compute_bar_area_width(&make_cores(4)), 14);
+        // 4 cores: 4+1 = 5, clamped to min 3
+        assert_eq!(compute_bar_area_height(&make_cores(4), 40), 5);
 
-        // 8 cores: 8*3+2 = 26
-        assert_eq!(compute_bar_area_width(&make_cores(8)), 26);
+        // 8 cores: 8+1 = 9
+        assert_eq!(compute_bar_area_height(&make_cores(8), 40), 9);
 
-        // 24 cores would be 74, but clamped to 60
-        assert_eq!(compute_bar_area_width(&make_cores(24)), 60);
+        // 1 core: 1+1 = 2, clamped up to 3
+        assert_eq!(compute_bar_area_height(&make_cores(1), 40), 3);
 
-        // 1 core: 1*3+2 = 5, clamped up to 10
-        assert_eq!(compute_bar_area_width(&make_cores(1)), 10);
+        // 30 cores with only 40 rows available: 31 needed, but capped at 60% of 40 = 24
+        assert_eq!(compute_bar_area_height(&make_cores(30), 40), 24);
     }
 
     #[test]
@@ -380,8 +455,52 @@ mod tests {
     }
 
     #[test]
-    fn test_core_colors_palette_has_enough_entries() {
-        // Should have at least 16 colors for common core counts
-        assert!(CORE_COLORS.len() >= 16);
+    fn test_build_segmented_bar_line_basic() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 42.0,
+            usr_percent: 30.0,
+            sys_percent: 12.0,
+            idle_percent: 58.0,
+            frequency_mhz: 3600,
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_segmented_bar_line(&core, 50, 4, &theme);
+        // Line should have 5 spans: label, usr, sys, empty, pct
+        assert_eq!(line.spans.len(), 5);
+    }
+
+    #[test]
+    fn test_build_segmented_bar_line_narrow() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usage_percent: 80.0,
+            usr_percent: 60.0,
+            sys_percent: 20.0,
+            idle_percent: 20.0,
+            frequency_mhz: 3600,
+        };
+        let theme = Theme::cyberpunk();
+        // Very narrow — should still produce a valid line (label + pct only)
+        let line = build_segmented_bar_line(&core, 10, 4, &theme);
+        assert!(!line.spans.is_empty());
+    }
+
+    #[test]
+    fn test_build_segmented_bar_line_many_cores() {
+        let core = CpuCoreSnapshot {
+            name: "cpu15".to_string(),
+            usage_percent: 50.0,
+            usr_percent: 35.0,
+            sys_percent: 15.0,
+            idle_percent: 50.0,
+            frequency_mhz: 2800,
+        };
+        let theme = Theme::cyberpunk();
+        // When core_count > 16, label uses numeric-only format
+        let line = build_segmented_bar_line(&core, 60, 32, &theme);
+        assert_eq!(line.spans.len(), 5);
+        // Label should be "15 " (numeric only)
+        assert!(line.spans[0].content.contains("15"));
     }
 }

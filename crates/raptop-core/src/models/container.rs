@@ -1,0 +1,222 @@
+//! # 🐳 Docker / Container Models
+//!
+//! Data structures for container monitoring. Supports Docker containers
+//! detected via cgroup v2 paths and the Docker Engine API socket.
+
+use serde::{Deserialize, Serialize};
+
+/// 🐳 Snapshot of a single container.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::{DockerContainer, ContainerState};
+///
+/// let container = DockerContainer::default();
+/// assert!(container.id.is_empty());
+/// assert_eq!(container.state, ContainerState::Unknown);
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerContainer {
+    /// Full container ID (64 hex chars).
+    pub id: String,
+    /// Short container ID (first 12 chars).
+    pub short_id: String,
+    /// Container name (without leading /).
+    pub name: String,
+    /// Image name and tag (e.g., "nginx:latest").
+    pub image: String,
+    /// Container runtime state.
+    pub state: ContainerState,
+    /// Container status string (e.g., "Up 3 hours", "Exited (0) 5 minutes ago").
+    pub status: String,
+    /// Container creation timestamp.
+    pub created: String,
+
+    // — Resource usage —
+    /// CPU usage percentage.
+    pub cpu_percent: f32,
+    /// Memory usage in bytes.
+    pub memory_bytes: u64,
+    /// Memory limit in bytes (0 = unlimited).
+    pub memory_limit_bytes: u64,
+    /// Network RX bytes.
+    pub net_rx_bytes: u64,
+    /// Network TX bytes.
+    pub net_tx_bytes: u64,
+    /// Block I/O read bytes.
+    pub block_read_bytes: u64,
+    /// Block I/O write bytes.
+    pub block_write_bytes: u64,
+    /// Number of PIDs inside the container.
+    pub pids: u32,
+
+    /// List of process PIDs that belong to this container.
+    pub process_pids: Vec<u32>,
+}
+
+impl DockerContainer {
+    /// Memory usage percentage relative to the limit.
+    pub fn memory_percent(&self) -> f32 {
+        if self.memory_limit_bytes == 0 {
+            return 0.0;
+        }
+        (self.memory_bytes as f64 / self.memory_limit_bytes as f64 * 100.0) as f32
+    }
+}
+
+/// 🏃 Container runtime state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ContainerState {
+    /// Container is running.
+    Running,
+    /// Container is created but not started.
+    Created,
+    /// Container is restarting.
+    Restarting,
+    /// Container has exited.
+    Exited,
+    /// Container is paused.
+    Paused,
+    /// Container is being removed.
+    Removing,
+    /// Container is dead (unrecoverable error).
+    Dead,
+    /// Unknown state.
+    #[default]
+    Unknown,
+}
+
+impl ContainerState {
+    /// Parse from Docker API status string.
+    pub fn from_docker_status(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "running" => Self::Running,
+            "created" => Self::Created,
+            "restarting" => Self::Restarting,
+            "exited" => Self::Exited,
+            "paused" => Self::Paused,
+            "removing" => Self::Removing,
+            "dead" => Self::Dead,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Emoji indicator for the container state.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Running => "🟢",
+            Self::Created => "🔵",
+            Self::Restarting => "🔄",
+            Self::Exited => "🔴",
+            Self::Paused => "⏸️",
+            Self::Removing => "🗑️",
+            Self::Dead => "💀",
+            Self::Unknown => "❓",
+        }
+    }
+}
+
+impl std::fmt::Display for ContainerState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Running => write!(f, "Running"),
+            Self::Created => write!(f, "Created"),
+            Self::Restarting => write!(f, "Restarting"),
+            Self::Exited => write!(f, "Exited"),
+            Self::Paused => write!(f, "Paused"),
+            Self::Removing => write!(f, "Removing"),
+            Self::Dead => write!(f, "Dead"),
+            Self::Unknown => write!(f, "Unknown"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_container_default() {
+        let c = DockerContainer::default();
+        assert!(c.id.is_empty());
+        assert!(c.name.is_empty());
+        assert_eq!(c.state, ContainerState::Unknown);
+        assert_eq!(c.cpu_percent, 0.0);
+    }
+
+    #[test]
+    fn test_container_memory_percent() {
+        let c = DockerContainer {
+            memory_bytes: 500_000_000,
+            memory_limit_bytes: 1_000_000_000,
+            ..Default::default()
+        };
+        assert!((c.memory_percent() - 50.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_container_memory_percent_no_limit() {
+        let c = DockerContainer {
+            memory_bytes: 500_000_000,
+            memory_limit_bytes: 0,
+            ..Default::default()
+        };
+        assert_eq!(c.memory_percent(), 0.0);
+    }
+
+    #[test]
+    fn test_container_state_from_docker() {
+        assert_eq!(
+            ContainerState::from_docker_status("running"),
+            ContainerState::Running
+        );
+        assert_eq!(
+            ContainerState::from_docker_status("Running"),
+            ContainerState::Running
+        );
+        assert_eq!(
+            ContainerState::from_docker_status("exited"),
+            ContainerState::Exited
+        );
+        assert_eq!(
+            ContainerState::from_docker_status("whatever"),
+            ContainerState::Unknown
+        );
+    }
+
+    #[test]
+    fn test_container_state_display() {
+        assert_eq!(ContainerState::Running.to_string(), "Running");
+        assert_eq!(ContainerState::Exited.to_string(), "Exited");
+        assert_eq!(ContainerState::Dead.to_string(), "Dead");
+    }
+
+    #[test]
+    fn test_container_state_icon() {
+        assert_eq!(ContainerState::Running.icon(), "🟢");
+        assert_eq!(ContainerState::Exited.icon(), "🔴");
+        assert_eq!(ContainerState::Dead.icon(), "💀");
+    }
+
+    #[test]
+    fn test_container_serialization() {
+        let c = DockerContainer {
+            id: "abc123def456".to_string(),
+            short_id: "abc123def456".to_string(),
+            name: "my-nginx".to_string(),
+            image: "nginx:latest".to_string(),
+            state: ContainerState::Running,
+            status: "Up 3 hours".to_string(),
+            cpu_percent: 2.5,
+            memory_bytes: 128_000_000,
+            memory_limit_bytes: 512_000_000,
+            pids: 4,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&c).expect("should serialize");
+        assert!(json.contains("my-nginx"));
+        assert!(json.contains("nginx:latest"));
+        assert!(json.contains("Running"));
+    }
+}
