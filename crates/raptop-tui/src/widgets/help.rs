@@ -85,7 +85,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("r", "Reverse sort direction"),
         HelpEntry::Binding("p/n/u", "Sort by PID / Name / User"),
         HelpEntry::Binding("s/c/m", "Sort by State / CPU% / MEM%"),
-        HelpEntry::Binding("d/w/i", "Sort by DiskR / DiskW / CPUtime"),
+        HelpEntry::Binding("d/w/S/i", "Sort by DiskR / DiskW / Swap / CPUtime"),
         HelpEntry::Binding("F2-F6", "PID/Name/CPU/MEM/User (any view)"),
         HelpEntry::Blank,
         HelpEntry::Section("Table Sorting (views with s/r)"),

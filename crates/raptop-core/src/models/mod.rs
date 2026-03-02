@@ -22,6 +22,7 @@ mod cpu;
 mod disk;
 mod memory;
 mod network;
+mod pressure;
 mod process;
 mod process_detail;
 mod sensor;
@@ -37,6 +38,7 @@ pub use cpu::*;
 pub use disk::*;
 pub use memory::*;
 pub use network::*;
+pub use pressure::*;
 pub use process::*;
 pub use process_detail::*;
 pub use sensor::*;
@@ -102,6 +104,14 @@ pub struct SystemSnapshot {
 
     /// ⏱️ System uptime in seconds.
     pub uptime_secs: u64,
+
+    /// ⏱️ Pressure Stall Information (PSI) for CPU, memory, and I/O.
+    pub pressure: PsiSnapshot,
+
+    /// 🎲 Kernel entropy pool — available bits and pool size.
+    pub entropy_avail: u32,
+    /// 🎲 Kernel entropy pool capacity in bits.
+    pub entropy_pool_size: u32,
 }
 
 impl Default for SystemSnapshot {
@@ -121,6 +131,9 @@ impl Default for SystemSnapshot {
             containers: Vec::new(),
             load_average: LoadAverage::default(),
             uptime_secs: 0,
+            pressure: PsiSnapshot::default(),
+            entropy_avail: 0,
+            entropy_pool_size: 0,
         }
     }
 }

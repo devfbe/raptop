@@ -71,6 +71,8 @@ pub fn render_system_detail(
     theme: &Theme,
     info: &SystemInfo,
     uptime_secs: u64,
+    entropy_avail: u32,
+    entropy_pool_size: u32,
 ) {
     let block = Block::default()
         .title(Line::from(vec![Span::styled(
@@ -139,6 +141,15 @@ pub fn render_system_detail(
         ("Terminal", info.terminal.clone()),
         ("Desktop", info.desktop_env.clone()),
         ("Locale", info.locale.clone()),
+        (
+            "Entropy",
+            if entropy_pool_size > 0 {
+                let pct = entropy_avail as f64 / entropy_pool_size as f64 * 100.0;
+                format!("{}/{} bits ({:.0}%)", entropy_avail, entropy_pool_size, pct)
+            } else {
+                format!("{} bits", entropy_avail)
+            },
+        ),
     ];
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(info_entries.len() + 4);

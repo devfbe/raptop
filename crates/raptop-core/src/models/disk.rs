@@ -42,6 +42,12 @@ pub struct DiskSnapshot {
     pub read_bytes_per_sec: u64,
     /// Write throughput in bytes/sec since last refresh.
     pub write_bytes_per_sec: u64,
+
+    // — Inode usage —
+    /// Total inodes on this filesystem (0 if unsupported).
+    pub inodes_total: u64,
+    /// Free (available) inodes on this filesystem.
+    pub inodes_free: u64,
 }
 
 impl DiskSnapshot {
@@ -56,6 +62,19 @@ impl DiskSnapshot {
             return 0.0;
         }
         (self.used_bytes() as f64 / self.total_bytes as f64 * 100.0) as f32
+    }
+
+    /// Used inodes.
+    pub fn inodes_used(&self) -> u64 {
+        self.inodes_total.saturating_sub(self.inodes_free)
+    }
+
+    /// Inode usage percentage (0.0 — 100.0). Returns 0.0 if total is zero.
+    pub fn inodes_used_percent(&self) -> f32 {
+        if self.inodes_total == 0 {
+            return 0.0;
+        }
+        (self.inodes_used() as f64 / self.inodes_total as f64 * 100.0) as f32
     }
 }
 

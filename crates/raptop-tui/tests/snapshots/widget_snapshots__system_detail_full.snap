@@ -1,5 +1,6 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 1060
 expression: output
 ---
 ╔ 🖥️  System Information ═════════════════════════════════════════════════════════════════╗
@@ -19,8 +20,8 @@ expression: output
 ║                Terminal │ alacritty                                                    ║
 ║                 Desktop │ sway                                                         ║
 ║                  Locale │ en_US.UTF-8                                                  ║
+║                 Entropy │ 3942/4096 bits (96%)                                         ║
 ║                                                                                        ║
 ║              ████████████████████████                                                  ║
-║                                                                                        ║
 ║                                                                                        ║
 ╚════════════════════════════════════════════════════════════════════════════════════════╝

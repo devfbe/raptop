@@ -42,6 +42,8 @@ pub struct ProcessSnapshot {
     pub mem_percent: f32,
     /// Virtual memory in bytes.
     pub virtual_memory_bytes: u64,
+    /// Swap usage in bytes (from `/proc/<PID>/status` VmSwap).
+    pub swap_bytes: u64,
 
     // — Process state —
     /// Current process state.
@@ -115,6 +117,7 @@ pub enum ProcessSortField {
     CpuTime,
     DiskRead,
     DiskWrite,
+    Swap,
     Command,
 }
 
@@ -132,6 +135,7 @@ impl ProcessSortField {
         Self::CpuTime,
         Self::DiskRead,
         Self::DiskWrite,
+        Self::Swap,
         Self::Command,
     ];
 }
@@ -150,6 +154,7 @@ impl std::fmt::Display for ProcessSortField {
             Self::CpuTime => write!(f, "Time"),
             Self::DiskRead => write!(f, "Read"),
             Self::DiskWrite => write!(f, "Write"),
+            Self::Swap => write!(f, "Swap"),
             Self::Command => write!(f, "Command"),
         }
     }
@@ -198,6 +203,7 @@ pub fn sort_processes(
             ProcessSortField::CpuTime => a.cpu_time_secs.cmp(&b.cpu_time_secs),
             ProcessSortField::DiskRead => a.disk_read_bytes.cmp(&b.disk_read_bytes),
             ProcessSortField::DiskWrite => a.disk_written_bytes.cmp(&b.disk_written_bytes),
+            ProcessSortField::Swap => a.swap_bytes.cmp(&b.swap_bytes),
             ProcessSortField::Command => a.command.cmp(&b.command),
         };
         match direction {
@@ -305,7 +311,7 @@ mod tests {
 
     #[test]
     fn test_process_sort_field_all() {
-        assert_eq!(ProcessSortField::ALL.len(), 12);
+        assert_eq!(ProcessSortField::ALL.len(), 13);
     }
 
     #[test]

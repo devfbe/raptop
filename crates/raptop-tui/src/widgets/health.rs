@@ -48,7 +48,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{BatterySnapshot, BatteryState, FanSnapshot, SensorSnapshot};
+use raptop_core::models::{BatterySnapshot, BatteryState, FanSnapshot, PsiSnapshot, SensorSnapshot};
 
 use crate::theme::Theme;
 
@@ -67,6 +67,7 @@ pub fn render_health(
     batteries: &[BatterySnapshot],
     battery_history: &[(String, VecDeque<f32>)],
     fans: &[FanSnapshot],
+    pressure: &PsiSnapshot,
     tick: u64,
 ) {
     let block = Block::default()
@@ -87,9 +88,13 @@ pub fn render_health(
         return;
     }
 
-    // Split into left (sensors) and right (batteries + fans)
+    // Split into top (sensors + batteries/fans) and bottom (PSI)
+    let vchunks =
+        Layout::vertical([Constraint::Min(6), Constraint::Length(6)]).split(inner);
+
+    // Top: Split into left (sensors) and right (batteries + fans)
     let cols =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(inner);
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(vchunks[0]);
 
     // ─── Left: Temperature sensors ───────────────────────────
     render_sensor_section(frame, cols[0], theme, sensors, sensor_temp_history);
@@ -104,6 +109,9 @@ pub fn render_health(
         fans,
         tick,
     );
+
+    // ─── Bottom: PSI (Pressure Stall Information) ────────────
+    render_psi_section(frame, vchunks[1], theme, pressure);
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -744,6 +752,127 @@ fn truncate_label(label: &str, max_len: usize) -> String {
     }
 }
 
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// Bottom row: PSI (Pressure Stall Information)
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+/// Color a PSI avg10 value: green < 5%, yellow < 25%, red >= 25%.
+fn psi_color(avg10: f32, theme: &Theme) -> ratatui::style::Color {
+    if avg10 >= 25.0 {
+        theme.alert_critical
+    } else if avg10 >= 5.0 {
+        theme.alert_warning
+    } else {
+        theme.alert_ok
+    }
+}
+
+/// Render a single PSI resource as a compact line: "CPU  some: 0.3%  avg60: 0.1%  avg300: 0.0%"
+fn render_psi_resource_line<'a>(
+    label: &'a str,
+    resource: &raptop_core::models::PsiResource,
+    theme: &Theme,
+) -> Line<'a> {
+    let some_color = psi_color(resource.some.avg10, theme);
+
+    let mut spans = vec![
+        Span::styled(
+            format!(" {label:<6}"),
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("some ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!("{:>5.1}%", resource.some.avg10),
+            Style::default()
+                .fg(some_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  60s:{:>5.1}%", resource.some.avg60),
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled(
+            format!("  5m:{:>5.1}%", resource.some.avg300),
+            Style::default().fg(theme.fg_dim),
+        ),
+    ];
+
+    if let Some(full) = &resource.full {
+        let full_color = psi_color(full.avg10, theme);
+        spans.push(Span::styled("  │ ", Style::default().fg(theme.border)));
+        spans.push(Span::styled("full ", Style::default().fg(theme.fg_dim)));
+        spans.push(Span::styled(
+            format!("{:>5.1}%", full.avg10),
+            Style::default()
+                .fg(full_color)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    Line::from(spans)
+}
+
+/// Render the PSI section showing CPU/Memory/I/O pressure stall info.
+fn render_psi_section(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    pressure: &PsiSnapshot,
+) {
+    if area.height < 2 || area.width < 20 {
+        return;
+    }
+
+    // Sub-header
+    let header_area = Rect { height: 1, ..area };
+    let body_area = Rect {
+        y: area.y + 1,
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+
+    let sub_header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            " ⏱️ Pressure Stall Information ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("(PSI)", Style::default().fg(theme.fg_dim)),
+    ]));
+    frame.render_widget(sub_header, header_area);
+
+    // Header row
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!(" {:<6}", ""),
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled("some ", Style::default().fg(theme.fg_dim)),
+        Span::styled("avg10", Style::default().fg(theme.proc_header).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "  60s: avg ",
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled(
+            "  5m: avg ",
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled("  │ ", Style::default().fg(theme.border)),
+        Span::styled("full ", Style::default().fg(theme.fg_dim)),
+        Span::styled("avg10", Style::default().fg(theme.proc_header).add_modifier(Modifier::BOLD)),
+    ])];
+
+    lines.push(render_psi_resource_line("CPU", &pressure.cpu, theme));
+    lines.push(render_psi_resource_line("Memory", &pressure.memory, theme));
+    lines.push(render_psi_resource_line("I/O", &pressure.io, theme));
+
+    let paragraph = Paragraph::new(lines);
+    frame.render_widget(paragraph, body_area);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +996,51 @@ mod tests {
         // Just verify the data structures are valid — actual rendering
         // requires a Frame which we test via snapshot tests.
         let _ = (&sensors, &batteries, &fans, &history);
+    }
+
+    #[test]
+    fn test_psi_color_thresholds() {
+        let theme = Theme::cyberpunk();
+        // < 5% → green (alert_ok)
+        assert_eq!(psi_color(0.0, &theme), theme.alert_ok);
+        assert_eq!(psi_color(4.9, &theme), theme.alert_ok);
+        // >= 5% and < 25% → yellow (alert_warning)
+        assert_eq!(psi_color(5.0, &theme), theme.alert_warning);
+        assert_eq!(psi_color(24.9, &theme), theme.alert_warning);
+        // >= 25% → red (alert_critical)
+        assert_eq!(psi_color(25.0, &theme), theme.alert_critical);
+        assert_eq!(psi_color(100.0, &theme), theme.alert_critical);
+    }
+
+    #[test]
+    fn test_psi_resource_line_cpu_no_full() {
+        use raptop_core::models::{PsiLine, PsiResource};
+        let theme = Theme::cyberpunk();
+        let cpu = PsiResource {
+            some: PsiLine { avg10: 1.2, avg60: 0.5, avg300: 0.1, total_us: 500 },
+            full: None,
+        };
+        let line = render_psi_resource_line("CPU", &cpu, &theme);
+        // CPU line should not contain "full" text since full is None
+        let text: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(text.contains("CPU"));
+        assert!(text.contains("1.2%"));
+        assert!(!text.contains("full"));
+    }
+
+    #[test]
+    fn test_psi_resource_line_memory_with_full() {
+        use raptop_core::models::{PsiLine, PsiResource};
+        let theme = Theme::cyberpunk();
+        let memory = PsiResource {
+            some: PsiLine { avg10: 3.0, avg60: 2.0, avg300: 1.0, total_us: 1000 },
+            full: Some(PsiLine { avg10: 0.5, avg60: 0.2, avg300: 0.1, total_us: 200 }),
+        };
+        let line = render_psi_resource_line("Memory", &memory, &theme);
+        let text: String = line.spans.iter().map(|s| s.content.to_string()).collect();
+        assert!(text.contains("Memory"));
+        assert!(text.contains("3.0%"));
+        assert!(text.contains("full"));
+        assert!(text.contains("0.5%"));
     }
 }

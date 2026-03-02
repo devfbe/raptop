@@ -360,6 +360,13 @@ pub fn render_processes(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("rite ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "S",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("wap ", Style::default().fg(theme.fg_dim)),
         Span::styled("t", Style::default().fg(theme.fg_dim)),
         Span::styled(
             "i",
@@ -408,6 +415,7 @@ pub fn render_processes(
         ("Time", ProcessSortField::CpuTime),
         ("Read", ProcessSortField::DiskRead),
         ("Write", ProcessSortField::DiskWrite),
+        ("Swap", ProcessSortField::Swap),
         ("Name", ProcessSortField::Name),
         ("Command", ProcessSortField::Command),
     ];
@@ -524,6 +532,17 @@ pub fn render_processes(
                     })
                     .add_modifier(dim),
             ),
+            Cell::from(format_bytes(proc.swap_bytes)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else if proc.swap_bytes > 0 {
+                        theme.alert_warning
+                    } else {
+                        theme.fg_dim
+                    })
+                    .add_modifier(dim),
+            ),
             Cell::from(name_display).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
@@ -550,6 +569,7 @@ pub fn render_processes(
         Constraint::Length(9),  // Time
         Constraint::Length(9),  // Read
         Constraint::Length(9),  // Write
+        Constraint::Length(9),  // Swap
         Constraint::Length(15), // Name
         Constraint::Min(20),    // Command
     ];

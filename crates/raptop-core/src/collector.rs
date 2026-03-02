@@ -21,7 +21,8 @@ use crate::models::{
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
     CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry,
     MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
-    ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
+    ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
+    SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -252,6 +253,8 @@ impl SystemCollector {
         let containers = self.collect_containers(&processes);
         let load_average = self.collect_load_average();
         let uptime_secs = System::uptime();
+        let pressure = Self::collect_pressure();
+        let (entropy_avail, entropy_pool_size) = Self::collect_entropy();
 
         // Update histories
         self.update_cpu_history(&cpu);
@@ -276,6 +279,9 @@ impl SystemCollector {
             containers,
             load_average,
             uptime_secs,
+            pressure,
+            entropy_avail,
+            entropy_pool_size,
         }
     }
 
@@ -773,6 +779,10 @@ impl SystemCollector {
                 let disk_name = disk.name().to_string_lossy().to_string();
                 let mount_point = disk.mount_point().to_string_lossy().to_string();
 
+                // Collect inode stats via statvfs.
+                let (inodes_total, inodes_free) =
+                    Self::collect_inodes(&mount_point);
+
                 // Resolve the block device via mount point → major:minor → diskstats.
                 let dev_id = mountinfo.get(mount_point.as_str()).copied();
 
@@ -802,6 +812,8 @@ impl SystemCollector {
                     available_bytes: disk.available_space(),
                     read_bytes_per_sec,
                     write_bytes_per_sec,
+                    inodes_total,
+                    inodes_free,
                 }
             })
             .collect();
@@ -859,6 +871,24 @@ impl SystemCollector {
             }
         }
         map
+    }
+
+    /// Collect inode statistics for a mount point via `libc::statvfs`.
+    ///
+    /// Returns `(inodes_total, inodes_free)`. Falls back to `(0, 0)` on error.
+    fn collect_inodes(mount_point: &str) -> (u64, u64) {
+        use std::ffi::CString;
+        let Ok(c_path) = CString::new(mount_point.as_bytes()) else {
+            return (0, 0);
+        };
+        unsafe {
+            let mut buf: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c_path.as_ptr(), &mut buf) == 0 {
+                (buf.f_files as u64, buf.f_ffree as u64)
+            } else {
+                (0, 0)
+            }
+        }
     }
 
     /// Parse `/proc/net/dev` to extract per-interface drop counters.
@@ -952,6 +982,9 @@ impl SystemCollector {
                     })
                     .unwrap_or_default();
 
+                // Read swap usage from /proc/<PID>/status (VmSwap line).
+                let swap_bytes = Self::read_proc_vm_swap(pid_u32);
+
                 ProcessSnapshot {
                     pid: pid_u32,
                     ppid,
@@ -972,6 +1005,7 @@ impl SystemCollector {
                         0.0
                     },
                     virtual_memory_bytes: proc_info.virtual_memory(),
+                    swap_bytes,
                     state,
                     thread_count: 0, // sysinfo doesn't expose thread count directly
                     start_time_secs: proc_info.start_time(),
@@ -982,6 +1016,27 @@ impl SystemCollector {
                 }
             })
             .collect()
+    }
+
+    /// Read `VmSwap` from `/proc/<PID>/status`.
+    ///
+    /// Returns the swap usage in bytes, or 0 if unreadable.
+    fn read_proc_vm_swap(pid: u32) -> u64 {
+        let path = format!("/proc/{pid}/status");
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => return 0,
+        };
+        for line in content.lines() {
+            if let Some(rest) = line.strip_prefix("VmSwap:") {
+                // Value is in kB: "VmSwap:       128 kB"
+                let trimmed = rest.trim();
+                if let Some(kb_str) = trimmed.strip_suffix(" kB") {
+                    return kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
+                }
+            }
+        }
+        0
     }
 
     fn collect_sensors(&self) -> Vec<SensorSnapshot> {
@@ -2227,6 +2282,78 @@ impl SystemCollector {
                 self.battery_history.push((battery.name.clone(), history));
             }
         }
+    }
+
+    // ─── Pressure Stall Information (/proc/pressure/*) ──────────────────
+
+    /// Parse `/proc/pressure/{cpu,memory,io}` into a [`PsiSnapshot`].
+    ///
+    /// Falls back to defaults if the files are unreadable (e.g., older kernels
+    /// without PSI support).
+    fn collect_pressure() -> PsiSnapshot {
+        let cpu = Self::parse_psi_file("/proc/pressure/cpu");
+        let memory = Self::parse_psi_file("/proc/pressure/memory");
+        let io = Self::parse_psi_file("/proc/pressure/io");
+        PsiSnapshot { cpu, memory, io }
+    }
+
+    /// Parse a single `/proc/pressure/*` file into a [`PsiResource`].
+    ///
+    /// Each file has one or two lines:
+    /// ```text
+    /// some avg10=1.00 avg60=0.99 avg300=0.94 total=81311029
+    /// full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+    /// ```
+    fn parse_psi_file(path: &str) -> PsiResource {
+        let content = std::fs::read_to_string(path).unwrap_or_default();
+        let mut resource = PsiResource::default();
+
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("some ") {
+                resource.some = Self::parse_psi_line(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("full ") {
+                resource.full = Some(Self::parse_psi_line(rest));
+            }
+        }
+
+        resource
+    }
+
+    /// Parse the key=value pairs from a PSI line.
+    ///
+    /// Input: `avg10=1.00 avg60=0.99 avg300=0.94 total=81311029`
+    fn parse_psi_line(s: &str) -> PsiLine {
+        let mut line = PsiLine::default();
+        for token in s.split_whitespace() {
+            if let Some((key, val)) = token.split_once('=') {
+                match key {
+                    "avg10" => line.avg10 = val.parse().unwrap_or(0.0),
+                    "avg60" => line.avg60 = val.parse().unwrap_or(0.0),
+                    "avg300" => line.avg300 = val.parse().unwrap_or(0.0),
+                    "total" => line.total_us = val.parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+        }
+        line
+    }
+
+    // ─── Entropy pool (/proc/sys/kernel/random/) ────────────────────────
+
+    /// Read the kernel entropy pool status.
+    ///
+    /// Returns `(entropy_avail, pool_size)` in bits.
+    fn collect_entropy() -> (u32, u32) {
+        let avail = std::fs::read_to_string("/proc/sys/kernel/random/entropy_avail")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        let pool_size = std::fs::read_to_string("/proc/sys/kernel/random/poolsize")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0);
+        (avail, pool_size)
     }
 }
 

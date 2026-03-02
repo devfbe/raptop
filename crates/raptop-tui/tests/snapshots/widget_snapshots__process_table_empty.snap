@@ -1,12 +1,13 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 653
 expression: output
 ---
 ╭ 📋  Processes (0) Sort: CPU% ▼ ───────────────────────────────────────────────────────────────────╮
-│PID  User Stat CPU% MEM% MEM  VIRT THR  Time      Read     Write     Name     Command             │
+│PID  User Stat CPU% MEM% MEM  VIRT THR  Time    Read   Write   Swap   Name    Command             │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-╰ Sort: pid name user state cpu mem% disk-r write time / filter reverse ───────────────────────────╯
+╰ Sort: pid name user state cpu mem% disk-r write Swap time / filter reverse ──────────────────────╯

@@ -588,7 +588,7 @@ fn snapshot_process_table_multiple() {
     ];
     let mut state = process::ProcessTableState::default();
 
-    let output = render_to_string(120, 12, |frame| {
+    let output = render_to_string(130, 12, |frame| {
         process::render_processes(frame, frame.area(), &theme, &procs, &mut state, false);
     });
 
@@ -604,7 +604,7 @@ fn snapshot_process_table_multiple() {
 
     // Verify all header columns are present
     for col in [
-        "PID", "User", "State", "CPU%", "MEM%", "MEM", "THR", "Time", "Name", "Command",
+        "PID", "User", "State", "CPU%", "MEM%", "MEM", "THR", "Time", "Swap", "Name", "Command",
     ] {
         assert!(output.contains(col), "header should contain column '{col}'");
     }
@@ -1054,7 +1054,7 @@ fn snapshot_system_detail_full() {
     };
 
     let output = render_to_string(90, 22, |frame| {
-        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 86400);
+        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 86400, 3942, 4096);
     });
 
     insta::assert_snapshot!("system_detail_full", output);
@@ -1071,7 +1071,7 @@ fn snapshot_system_detail_minimal() {
     };
 
     let output = render_to_string(90, 22, |frame| {
-        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 0);
+        system_detail::render_system_detail(frame, frame.area(), &theme, &info, 0, 256, 256);
     });
 
     insta::assert_snapshot!("system_detail_minimal", output);

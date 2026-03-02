@@ -241,6 +241,7 @@ fn render_disk_table(
 
     let header_labels = [
         "Device", "Mount", "FS", "Kind", "Size", "Used", "Avail", "Use%", "Bar", "Read", "Write",
+        "Inode%",
     ];
 
     let header_cells = header_labels.iter().map(|h| {
@@ -312,6 +313,24 @@ fn render_disk_table(
                     .style(Style::default().fg(theme.disk_read)),
                 Cell::from(format_bytes_rate(disk.write_bytes_per_sec))
                     .style(Style::default().fg(theme.disk_write)),
+                {
+                    let ip = disk.inodes_used_percent();
+                    let (inode_text, inode_color) = if disk.inodes_total == 0 {
+                        ("—".to_string(), theme.fg_dim)
+                    } else {
+                        let ic = if ip >= 90.0 {
+                            theme.alert_critical
+                        } else if ip >= 75.0 {
+                            theme.alert_warning
+                        } else if ip >= 50.0 {
+                            theme.alert_careful
+                        } else {
+                            theme.alert_ok
+                        };
+                        (format!("{:.1}%", ip), ic)
+                    };
+                    Cell::from(inode_text).style(Style::default().fg(inode_color))
+                },
             ])
         })
         .collect();
@@ -328,6 +347,7 @@ fn render_disk_table(
         Constraint::Length(10), // Bar
         Constraint::Min(12),    // Read
         Constraint::Min(12),    // Write
+        Constraint::Length(7),  // Inode%
     ];
 
     let table = Table::new(rows, widths)

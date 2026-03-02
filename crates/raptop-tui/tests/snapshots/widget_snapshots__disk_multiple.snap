@@ -4,9 +4,9 @@ assertion_line: 240
 expression: output
 ---
 ╭ 💾  Disks [▼Use% ] ─────────────────────────────────────────────────╮
-│Device   Mount      FS Kin Si Us Av Use Ba Read         Write       │
-│sda1     /data      bt HDD 1. 1. 46 75. ██ 47.7 MiB/s   19.1 MiB/s  │
-│nvme0n1p /          ex SSD 46 23 23 50. ██ 143.1 MiB/s  76.3 MiB/s  │
+│Device   Mount      F K S Us A U B Read         Write        Inode% │
+│sda1     /data      b H 1 1. 4 7 █ 47.7 MiB/s   19.1 MiB/s   —      │
+│nvme0n1p /          e S 4 23 2 5 █ 143.1 MiB/s  76.3 MiB/s   —      │
 │                                                                    │
 │                                                                    │
 │                                                                    │

@@ -748,6 +748,9 @@ impl App {
                 self.process_state
                     .set_sort_field(ProcessSortField::DiskWrite);
             }
+            KeyCode::Char('S') if self.is_process_view() => {
+                self.process_state.set_sort_field(ProcessSortField::Swap);
+            }
             KeyCode::Char('i') if self.is_process_view() => {
                 self.process_state.set_sort_field(ProcessSortField::CpuTime);
             }
@@ -1344,6 +1347,7 @@ impl App {
             &self.snapshot.batteries,
             &self.collector.battery_history,
             &self.snapshot.fans,
+            &self.snapshot.pressure,
             self.tick,
         );
     }
@@ -1370,6 +1374,8 @@ impl App {
             &self.theme,
             &self.snapshot.system_info,
             self.snapshot.uptime_secs,
+            self.snapshot.entropy_avail,
+            self.snapshot.entropy_pool_size,
         );
     }
 
