@@ -234,7 +234,7 @@ fn snapshot_disk_multiple() {
 
     let output = render_to_string(70, 12, |frame| {
         let mut state = disk::DiskTableState::default();
-        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state);
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state, false);
     });
 
     insta::assert_snapshot!("disk_multiple", output);
@@ -247,7 +247,7 @@ fn snapshot_disk_empty() {
 
     let output = render_to_string(60, 6, |frame| {
         let mut state = disk::DiskTableState::default();
-        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state);
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state, false);
     });
 
     insta::assert_snapshot!("disk_empty", output);
@@ -291,6 +291,7 @@ fn snapshot_network_active() {
             &rx_hist,
             &tx_hist,
             &mut state,
+            false,
         );
     });
 
@@ -314,6 +315,7 @@ fn snapshot_network_empty() {
             &rx_hist,
             &tx_hist,
             &mut state,
+            false,
         );
     });
 
@@ -416,6 +418,7 @@ fn snapshot_cpu_dual_core() {
             &idle_hist,
             &iowait_hist,
             &steal_hist,
+            None,
         );
     });
 
@@ -464,6 +467,7 @@ fn snapshot_cpu_eight_cores() {
             &idle_hist,
             &iowait_hist,
             &steal_hist,
+            None,
         );
     });
 
@@ -509,6 +513,7 @@ fn snapshot_cpu_idle() {
             &idle_hist,
             &iowait_hist,
             &steal_hist,
+            None,
         );
     });
 
@@ -584,7 +589,7 @@ fn snapshot_process_table_multiple() {
     let mut state = process::ProcessTableState::default();
 
     let output = render_to_string(120, 12, |frame| {
-        process::render_processes(frame, frame.area(), &theme, &procs, &mut state);
+        process::render_processes(frame, frame.area(), &theme, &procs, &mut state, false);
     });
 
     // Verify structural elements
@@ -642,7 +647,7 @@ fn snapshot_process_table_empty() {
     let mut state = process::ProcessTableState::default();
 
     let output = render_to_string(100, 8, |frame| {
-        process::render_processes(frame, frame.area(), &theme, &procs, &mut state);
+        process::render_processes(frame, frame.area(), &theme, &procs, &mut state, false);
     });
 
     insta::assert_snapshot!("process_table_empty", output);

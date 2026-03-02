@@ -169,6 +169,7 @@ fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascendin
 /// Shows a selectable, sortable table of interfaces with RX/TX rates,
 /// totals, and error/drop counters, plus sparkline history for the top
 /// interfaces.
+#[allow(clippy::too_many_arguments)]
 pub fn render_network(
     frame: &mut Frame,
     area: Rect,
@@ -177,6 +178,7 @@ pub fn render_network(
     rx_histories: &[(String, VecDeque<u64>)],
     tx_histories: &[(String, VecDeque<u64>)],
     state: &mut NetworkTableState,
+    is_focused: bool,
 ) {
     // Sort a local copy
     let mut sorted_nets = networks.to_vec();
@@ -228,7 +230,11 @@ pub fn render_network(
         ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(if is_focused {
+            theme.border_focused_style()
+        } else {
+            theme.border_style()
+        });
 
     let inner = block.inner(area);
     frame.render_widget(block, area);

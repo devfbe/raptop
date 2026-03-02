@@ -250,6 +250,7 @@ pub fn render_processes(
     theme: &Theme,
     processes: &[ProcessSnapshot],
     state: &mut ProcessTableState,
+    is_focused: bool,
 ) {
     state.visible_count = processes.len();
 
@@ -388,7 +389,11 @@ pub fn render_processes(
         .title_bottom(sort_hint)
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(if is_focused {
+            theme.border_focused_style()
+        } else {
+            theme.border_style()
+        });
 
     // Column headers
     let columns = [

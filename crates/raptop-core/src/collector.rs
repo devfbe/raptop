@@ -18,10 +18,10 @@ use sysinfo::{Components, Disks, Networks, System, Users};
 
 use crate::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
-    ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, CpuTimes, DiskKind,
-    DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry,
-    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot,
-    ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
+    ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
+    CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry,
+    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
+    ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -50,6 +50,10 @@ pub struct SystemCollector {
 
     /// Cached static system info (populated once on first refresh).
     system_info: Option<SystemInfo>,
+
+    /// CPU topology (P/E cores, SMT, cache) — populated once on first refresh.
+    /// `None` if topology cannot be determined (e.g. missing sysfs, containers).
+    cpu_topology: Option<CpuTopology>,
 
     // — History ring buffers —
     /// Per-core CPU usage history. Outer vec = cores, inner = time series.
@@ -91,8 +95,8 @@ pub struct SystemCollector {
     prev_global_cpu_times: CpuTimes,
 
     /// Previous disk I/O counters (sectors_read, sectors_written) for delta computation.
-    /// Keys are normalized basenames (e.g. `sda1`, not `/dev/sda1`).
-    prev_disk_io: std::collections::HashMap<String, (u64, u64)>,
+    /// Keys are `(major, minor)` device numbers from `/proc/diskstats`.
+    prev_disk_io: std::collections::HashMap<(u32, u32), (u64, u64)>,
 
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
@@ -192,6 +196,7 @@ impl SystemCollector {
             components,
             users,
             system_info: None,
+            cpu_topology: None,
             cpu_history: Vec::new(),
             global_cpu_history: VecDeque::with_capacity(history_depth),
             memory_history: VecDeque::with_capacity(history_depth),
@@ -229,6 +234,12 @@ impl SystemCollector {
         self.components.refresh(true);
 
         let system_info = self.collect_system_info();
+
+        // Collect topology once (static data, doesn't change at runtime).
+        if self.cpu_topology.is_none() {
+            self.cpu_topology = Self::collect_cpu_topology(system_info.logical_cpu_count);
+        }
+
         let cpu = self.collect_cpu();
         let memory = self.collect_memory();
         let disks = self.collect_disks(elapsed_secs);
@@ -271,6 +282,276 @@ impl SystemCollector {
     /// Get the current history depth setting.
     pub fn history_depth(&self) -> usize {
         self.history_depth
+    }
+
+    /// Get the CPU topology, if available.
+    ///
+    /// Returns `None` when topology cannot be determined (missing sysfs,
+    /// running inside a container, or non-Linux platform).
+    pub fn cpu_topology(&self) -> Option<&CpuTopology> {
+        self.cpu_topology.as_ref()
+    }
+
+    // ─── CPU Topology collection ─────────────────────────────────────
+
+    /// Collect CPU topology from `/sys/devices/system/cpu/cpuN/`.
+    ///
+    /// Parses core IDs, package IDs, SMT siblings, cache sizes, and
+    /// detects P/E core types via frequency clustering. Returns `None`
+    /// if sysfs is inaccessible or parsing fails for any CPU.
+    fn collect_cpu_topology(logical_cpu_count: usize) -> Option<CpuTopology> {
+        if logical_cpu_count == 0 {
+            return None;
+        }
+
+        let mut cores = Vec::with_capacity(logical_cpu_count);
+
+        for cpu_id in 0..logical_cpu_count {
+            let base = format!("/sys/devices/system/cpu/cpu{cpu_id}");
+
+            // ─── topology/core_id ─────────────────────────────
+            let core_id = Self::read_sysfs_u32(&format!("{base}/topology/core_id"))?;
+
+            // ─── topology/physical_package_id ──────────────────
+            let package_id =
+                Self::read_sysfs_u32(&format!("{base}/topology/physical_package_id"))?;
+
+            // ─── topology/thread_siblings_list ─────────────────
+            let siblings_str = std::fs::read_to_string(format!(
+                "{base}/topology/thread_siblings_list"
+            ))
+            .ok()?;
+            let smt_siblings = Self::parse_cpu_list(siblings_str.trim());
+
+            let is_smt_primary = smt_siblings.first().copied() == Some(cpu_id);
+
+            // ─── Cache sizes (L2, L3) ─────────────────────────
+            let (l2_size_kb, l3_size_kb) = Self::parse_cache_sizes(&base);
+
+            cores.push(CoreTopology {
+                logical_id: cpu_id,
+                physical_core_id: core_id,
+                package_id,
+                core_type: CoreType::Unknown, // determined below
+                smt_siblings,
+                is_smt_primary,
+                l2_size_kb,
+                l3_size_kb,
+            });
+        }
+
+        // ─── Detect P/E core types via frequency clustering ───
+        Self::detect_core_types(&mut cores);
+
+        // ─── Compute summary fields ───────────────────────────
+        let is_hybrid = cores.iter().any(|c| c.core_type == CoreType::Performance)
+            && cores.iter().any(|c| c.core_type == CoreType::Efficiency);
+
+        // Count distinct physical cores per type
+        let mut p_physical = std::collections::HashSet::new();
+        let mut e_physical = std::collections::HashSet::new();
+        for c in &cores {
+            let key = (c.package_id, c.physical_core_id);
+            match c.core_type {
+                CoreType::Performance => {
+                    p_physical.insert(key);
+                }
+                CoreType::Efficiency => {
+                    e_physical.insert(key);
+                }
+                CoreType::Unknown => {}
+            }
+        }
+
+        // Total L3: take the max seen across all cores (usually one shared value)
+        let total_l3_kb = cores.iter().map(|c| c.l3_size_kb).max().unwrap_or(0);
+
+        // ─── Build sorted_indices ─────────────────────────────
+        // P-cores first (SMT pairs together, sorted by physical core ID),
+        // then E-cores, then Unknown.
+        let mut sorted_indices: Vec<usize> = (0..cores.len()).collect();
+        sorted_indices.sort_by(|&a, &b| {
+            let ca = &cores[a];
+            let cb = &cores[b];
+            // Primary sort: core type (P < E < Unknown)
+            let type_ord = |ct: &CoreType| -> u8 {
+                match ct {
+                    CoreType::Performance => 0,
+                    CoreType::Efficiency => 1,
+                    CoreType::Unknown => 2,
+                }
+            };
+            type_ord(&ca.core_type)
+                .cmp(&type_ord(&cb.core_type))
+                // Secondary: package_id
+                .then(ca.package_id.cmp(&cb.package_id))
+                // Tertiary: physical core ID (keeps SMT siblings adjacent)
+                .then(ca.physical_core_id.cmp(&cb.physical_core_id))
+                // Quaternary: logical ID (primary thread first)
+                .then(ca.logical_id.cmp(&cb.logical_id))
+        });
+
+        Some(CpuTopology {
+            cores,
+            is_hybrid,
+            p_core_count: p_physical.len(),
+            e_core_count: e_physical.len(),
+            total_l3_kb,
+            sorted_indices,
+        })
+    }
+
+    /// Read a single u32 from a sysfs file. Returns `None` on any failure.
+    fn read_sysfs_u32(path: &str) -> Option<u32> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+    }
+
+    /// Parse a CPU list like "0-3,8-11" or "0,2,4" into a Vec of CPU indices.
+    fn parse_cpu_list(s: &str) -> Vec<usize> {
+        let mut result = Vec::new();
+        for part in s.split(',') {
+            let part = part.trim();
+            if let Some((start_s, end_s)) = part.split_once('-') {
+                if let (Ok(start), Ok(end)) = (start_s.parse::<usize>(), end_s.parse::<usize>()) {
+                    result.extend(start..=end);
+                }
+            } else if let Ok(id) = part.parse::<usize>() {
+                result.push(id);
+            }
+        }
+        result
+    }
+
+    /// Parse L2 and L3 cache sizes from `/sys/devices/system/cpu/cpuN/cache/indexM/`.
+    ///
+    /// Returns `(l2_size_kb, l3_size_kb)`. Defaults to 0 if not found.
+    fn parse_cache_sizes(cpu_base: &str) -> (u32, u32) {
+        let mut l2_kb: u32 = 0;
+        let mut l3_kb: u32 = 0;
+
+        let cache_dir = format!("{cpu_base}/cache");
+        let Ok(entries) = std::fs::read_dir(&cache_dir) else {
+            return (0, 0);
+        };
+
+        for entry in entries.flatten() {
+            let idx_path = entry.path();
+            let level_str =
+                std::fs::read_to_string(idx_path.join("level")).unwrap_or_default();
+            let level: u32 = level_str.trim().parse().unwrap_or(0);
+
+            if level != 2 && level != 3 {
+                continue;
+            }
+
+            let size_str =
+                std::fs::read_to_string(idx_path.join("size")).unwrap_or_default();
+            let size_str = size_str.trim();
+            // Format: "512K", "12288K", "32M", etc.
+            let size_kb = Self::parse_cache_size_str(size_str);
+
+            match level {
+                2 => l2_kb = l2_kb.max(size_kb),
+                3 => l3_kb = l3_kb.max(size_kb),
+                _ => {}
+            }
+        }
+
+        (l2_kb, l3_kb)
+    }
+
+    /// Parse a cache size string like "512K" or "12M" into KiB.
+    fn parse_cache_size_str(s: &str) -> u32 {
+        let s = s.trim();
+        if s.is_empty() {
+            return 0;
+        }
+        if let Some(num_str) = s.strip_suffix('K') {
+            num_str.trim().parse::<u32>().unwrap_or(0)
+        } else if let Some(num_str) = s.strip_suffix('M') {
+            num_str.trim().parse::<u32>().unwrap_or(0) * 1024
+        } else if let Some(num_str) = s.strip_suffix('G') {
+            num_str.trim().parse::<u32>().unwrap_or(0) * 1024 * 1024
+        } else {
+            // No suffix: assume bytes, convert to KiB
+            s.parse::<u32>().unwrap_or(0) / 1024
+        }
+    }
+
+    /// Detect P/E core types by clustering cores based on max frequency.
+    ///
+    /// Strategy:
+    /// 1. Read `cpufreq/scaling_max_freq` for each physical core.
+    /// 2. Fallback: `acpi_cppc/highest_perf` if cpufreq is unavailable.
+    /// 3. Cluster by max frequency. If the difference between the highest
+    ///    and lowest cluster is < 15%, treat all cores as homogeneous.
+    /// 4. Highest cluster = Performance, lower = Efficiency.
+    fn detect_core_types(cores: &mut [CoreTopology]) {
+        // Collect max frequency per physical core (deduplicated by core_id+package_id).
+        // We only need one logical thread per physical core for frequency comparison.
+        let mut freq_map: std::collections::HashMap<(u32, u32), u64> =
+            std::collections::HashMap::new();
+
+        for core in cores.iter() {
+            let key = (core.package_id, core.physical_core_id);
+            if freq_map.contains_key(&key) {
+                continue;
+            }
+            let base = format!("/sys/devices/system/cpu/cpu{}", core.logical_id);
+
+            // Try cpufreq/scaling_max_freq first (in kHz)
+            let freq = std::fs::read_to_string(format!("{base}/cpufreq/scaling_max_freq"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                // Fallback: acpi_cppc/highest_perf (abstract performance units)
+                .or_else(|| {
+                    std::fs::read_to_string(format!("{base}/acpi_cppc/highest_perf"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                });
+
+            if let Some(f) = freq {
+                freq_map.insert(key, f);
+            }
+        }
+
+        if freq_map.is_empty() {
+            return; // Can't determine types, leave as Unknown
+        }
+
+        let max_freq = *freq_map.values().max().unwrap();
+        let min_freq = *freq_map.values().min().unwrap();
+
+        // If the difference between max and min frequency is < 15%,
+        // treat all cores as homogeneous (Unknown).
+        if max_freq == 0 || ((max_freq - min_freq) as f64 / max_freq as f64) < 0.15 {
+            return; // homogeneous
+        }
+
+        // Use midpoint as threshold between P and E clusters.
+        let threshold = (max_freq + min_freq) / 2;
+
+        // Build a map of physical core -> core type.
+        let mut type_map: std::collections::HashMap<(u32, u32), CoreType> =
+            std::collections::HashMap::new();
+        for (&key, &freq) in &freq_map {
+            let core_type = if freq >= threshold {
+                CoreType::Performance
+            } else {
+                CoreType::Efficiency
+            };
+            type_map.insert(key, core_type);
+        }
+
+        // Apply to all logical cores (including SMT siblings).
+        for core in cores.iter_mut() {
+            let key = (core.package_id, core.physical_core_id);
+            if let Some(&ct) = type_map.get(&key) {
+                core.core_type = ct;
+            }
+        }
     }
 
     // ─── Private collection methods ───────────────────────────────────
@@ -478,6 +759,7 @@ impl SystemCollector {
 
     fn collect_disks(&mut self, elapsed_secs: f64) -> Vec<DiskSnapshot> {
         let current_stats = Self::parse_proc_diskstats();
+        let mountinfo = Self::parse_mountinfo();
 
         let snapshots: Vec<DiskSnapshot> = self
             .disks
@@ -489,26 +771,30 @@ impl SystemCollector {
                     _ => DiskKind::Unknown,
                 };
                 let disk_name = disk.name().to_string_lossy().to_string();
-                let base_name = normalize_disk_name(&disk_name);
+                let mount_point = disk.mount_point().to_string_lossy().to_string();
 
-                // Look up current sector counts from /proc/diskstats by basename.
-                let stats = current_stats.get(&base_name);
+                // Resolve the block device via mount point → major:minor → diskstats.
+                let dev_id = mountinfo.get(mount_point.as_str()).copied();
 
                 let (read_bytes_per_sec, write_bytes_per_sec) =
-                    if let Some(&(sectors_read, sectors_written)) = stats {
-                        compute_disk_io_rate(
-                            sectors_read,
-                            sectors_written,
-                            self.prev_disk_io.get(&base_name).copied(),
-                            elapsed_secs,
-                        )
+                    if let Some(id) = dev_id {
+                        if let Some(&(sectors_read, sectors_written)) = current_stats.get(&id) {
+                            compute_disk_io_rate(
+                                sectors_read,
+                                sectors_written,
+                                self.prev_disk_io.get(&id).copied(),
+                                elapsed_secs,
+                            )
+                        } else {
+                            (0, 0)
+                        }
                     } else {
                         (0, 0)
                     };
 
                 DiskSnapshot {
                     name: disk_name,
-                    mount_point: disk.mount_point().to_string_lossy().to_string(),
+                    mount_point,
                     fs_type: disk.file_system().to_string_lossy().to_string(),
                     kind,
                     is_removable: disk.is_removable(),
@@ -520,9 +806,9 @@ impl SystemCollector {
             })
             .collect();
 
-        // Update prev_disk_io with current sector counts (same read, no double parse).
-        for (base_name, sectors) in &current_stats {
-            self.prev_disk_io.insert(base_name.clone(), *sectors);
+        // Update prev_disk_io with current sector counts keyed by (major, minor).
+        for (dev_id, sectors) in &current_stats {
+            self.prev_disk_io.insert(*dev_id, *sectors);
         }
 
         snapshots
@@ -530,9 +816,10 @@ impl SystemCollector {
 
     /// Parse `/proc/diskstats` to get cumulative sector read/write counts.
     ///
-    /// Returns a map of `device_name → (sectors_read, sectors_written)`.
-    /// Each sector is 512 bytes.
-    fn parse_proc_diskstats() -> std::collections::HashMap<String, (u64, u64)> {
+    /// Returns a map of `(major, minor) → (sectors_read, sectors_written)`.
+    /// Each sector is 512 bytes. Keyed by device numbers so we can match
+    /// against `/proc/self/mountinfo` regardless of device-mapper names.
+    fn parse_proc_diskstats() -> std::collections::HashMap<(u32, u32), (u64, u64)> {
         let mut map = std::collections::HashMap::new();
         let content = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
         for line in content.lines() {
@@ -540,10 +827,36 @@ impl SystemCollector {
             if fields.len() < 10 {
                 continue;
             }
-            let name = fields[2].to_string();
+            let major: u32 = fields[0].parse().unwrap_or(0);
+            let minor: u32 = fields[1].parse().unwrap_or(0);
             let sectors_read: u64 = fields[5].parse().unwrap_or(0);
             let sectors_written: u64 = fields[9].parse().unwrap_or(0);
-            map.insert(name, (sectors_read, sectors_written));
+            map.insert((major, minor), (sectors_read, sectors_written));
+        }
+        map
+    }
+
+    /// Parse `/proc/self/mountinfo` to build a map of `mount_point → (major, minor)`.
+    ///
+    /// Format per line (space-separated, variable fields):
+    /// ```text
+    /// mount_id parent_id major:minor root mount_point options ... - fs_type source options
+    /// ```
+    /// Field index 2 is `major:minor`, field index 4 is the mount point.
+    fn parse_mountinfo() -> std::collections::HashMap<String, (u32, u32)> {
+        let mut map = std::collections::HashMap::new();
+        let content = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        for line in content.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            if fields.len() < 5 {
+                continue;
+            }
+            let mount_point = fields[4].to_string();
+            if let Some((maj_str, min_str)) = fields[2].split_once(':') {
+                let major: u32 = maj_str.parse().unwrap_or(0);
+                let minor: u32 = min_str.parse().unwrap_or(0);
+                map.insert(mount_point, (major, minor));
+            }
         }
         map
     }
@@ -2128,27 +2441,140 @@ mod tests {
         assert_eq!(w, 0);
     }
 
+    // ─── CPU topology helper tests ───────────────────────────────────
+
     #[test]
-    fn test_prev_disk_io_uses_normalized_basename() {
+    fn test_parse_cpu_list_range() {
+        assert_eq!(SystemCollector::parse_cpu_list("0-3"), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn test_parse_cpu_list_comma_separated() {
+        assert_eq!(SystemCollector::parse_cpu_list("0,2,4"), vec![0, 2, 4]);
+    }
+
+    #[test]
+    fn test_parse_cpu_list_mixed() {
+        assert_eq!(
+            SystemCollector::parse_cpu_list("0-3,8-11"),
+            vec![0, 1, 2, 3, 8, 9, 10, 11]
+        );
+    }
+
+    #[test]
+    fn test_parse_cpu_list_single() {
+        assert_eq!(SystemCollector::parse_cpu_list("7"), vec![7]);
+    }
+
+    #[test]
+    fn test_parse_cpu_list_empty() {
+        assert!(SystemCollector::parse_cpu_list("").is_empty());
+    }
+
+    #[test]
+    fn test_parse_cpu_list_whitespace() {
+        assert_eq!(
+            SystemCollector::parse_cpu_list(" 0 , 2 , 4 "),
+            vec![0, 2, 4]
+        );
+    }
+
+    #[test]
+    fn test_parse_cpu_list_single_range_element() {
+        assert_eq!(SystemCollector::parse_cpu_list("5-5"), vec![5]);
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_kib() {
+        assert_eq!(SystemCollector::parse_cache_size_str("512K"), 512);
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_mib() {
+        assert_eq!(SystemCollector::parse_cache_size_str("12M"), 12 * 1024);
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_gib() {
+        assert_eq!(
+            SystemCollector::parse_cache_size_str("1G"),
+            1024 * 1024
+        );
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_empty() {
+        assert_eq!(SystemCollector::parse_cache_size_str(""), 0);
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_no_suffix_bytes() {
+        // No suffix: assume bytes, convert to KiB
+        assert_eq!(SystemCollector::parse_cache_size_str("2048"), 2);
+    }
+
+    #[test]
+    fn test_parse_cache_size_str_whitespace() {
+        assert_eq!(SystemCollector::parse_cache_size_str("  256K  "), 256);
+    }
+
+    #[test]
+    fn test_detect_core_types_homogeneous() {
+        // All cores at the same frequency → should stay Unknown
+        let mut cores = vec![
+            CoreTopology {
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 1,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: false,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
+            },
+        ];
+        // detect_core_types reads from sysfs, which won't exist in test.
+        // It should return without modifying cores (no frequency data → stays Unknown).
+        SystemCollector::detect_core_types(&mut cores);
+        assert_eq!(cores[0].core_type, CoreType::Unknown);
+        assert_eq!(cores[1].core_type, CoreType::Unknown);
+    }
+
+    #[test]
+    fn test_detect_core_types_empty_cores() {
+        let mut cores: Vec<CoreTopology> = Vec::new();
+        // Should not panic on empty input.
+        SystemCollector::detect_core_types(&mut cores);
+        assert!(cores.is_empty());
+    }
+
+    #[test]
+    fn test_prev_disk_io_uses_major_minor_key() {
         // Simulates the scenario that caused the original bug:
-        // sysinfo reports "/dev/sda1", /proc/diskstats has "sda1".
-        // After normalization, the prev_disk_io lookup must succeed.
+        // sysinfo reports "/dev/mapper/data-home" but /proc/diskstats has "dm-1".
+        // By using (major, minor) device numbers instead of names, the lookup
+        // succeeds regardless of name differences.
         use std::collections::HashMap;
 
-        let sysinfo_name = "/dev/sda1";
-        let procfs_name = "sda1";
+        // dm-1 has major 254, minor 1 in /proc/diskstats
+        let dev_id: (u32, u32) = (254, 1);
 
-        // Normalize the sysinfo name → should match procfs key.
-        let normalized = normalize_disk_name(sysinfo_name);
-        assert_eq!(normalized, procfs_name);
+        // Simulate prev_disk_io keyed by (major, minor).
+        let mut prev_disk_io: HashMap<(u32, u32), (u64, u64)> = HashMap::new();
+        prev_disk_io.insert(dev_id, (1000, 500));
 
-        // Simulate prev_disk_io keyed by normalized name.
-        let mut prev_disk_io: HashMap<String, (u64, u64)> = HashMap::new();
-        prev_disk_io.insert(normalized.clone(), (1000, 500));
-
-        // The lookup that used to fail with full "/dev/sda1" key now works.
-        assert!(prev_disk_io.get(&normalized).is_some());
-        // The old broken lookup would have used the raw sysinfo name:
-        assert!(prev_disk_io.get(sysinfo_name).is_none()); // confirms it would have failed
+        // The lookup by device number works regardless of device name.
+        assert!(prev_disk_io.get(&dev_id).is_some());
+        assert_eq!(prev_disk_io[&dev_id], (1000, 500));
     }
 }

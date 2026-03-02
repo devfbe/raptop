@@ -5,6 +5,69 @@
 
 use serde::{Deserialize, Serialize};
 
+// ─── CPU Topology ─────────────────────────────────────────────────────
+
+/// Type of CPU core in hybrid architectures (Intel Alder Lake+, AMD Zen 5/5c).
+///
+/// On homogeneous CPUs (most AMD Ryzen, older Intel) all cores are [`CoreType::Unknown`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CoreType {
+    /// High-performance core (Intel P-Core, AMD Zen 5 full core).
+    Performance,
+    /// Power-efficient core (Intel E-Core, AMD Zen 5c compact core).
+    Efficiency,
+    /// Homogeneous architecture or type not determinable — no P/E labels.
+    Unknown,
+}
+
+/// Topology metadata for a single logical CPU (thread).
+///
+/// Parsed once at startup from `/sys/devices/system/cpu/cpuN/topology/`
+/// and `/sys/devices/system/cpu/cpuN/cache/`. Does not change at runtime.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoreTopology {
+    /// Logical CPU index (0, 1, 2, …) — matches the index in [`CpuSnapshot::cores`].
+    pub logical_id: usize,
+    /// Physical core ID from `topology/core_id`.
+    pub physical_core_id: u32,
+    /// Socket / package ID from `topology/physical_package_id`.
+    pub package_id: u32,
+    /// Core type: Performance, Efficiency, or Unknown.
+    pub core_type: CoreType,
+    /// Logical CPU IDs sharing the same physical core (SMT/HT siblings).
+    pub smt_siblings: Vec<usize>,
+    /// Whether this is the first (primary) thread of its physical core.
+    pub is_smt_primary: bool,
+    /// L2 cache size in KiB for this core.
+    pub l2_size_kb: u32,
+    /// L3 cache size in KiB for this core.
+    pub l3_size_kb: u32,
+}
+
+/// Complete CPU topology of the system.
+///
+/// Collected once at startup. When topology cannot be determined reliably
+/// (e.g. on non-Linux or in containers without sysfs access), `None` is
+/// used at the call-site instead of providing a partially-filled struct.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuTopology {
+    /// Per-logical-CPU topology info, indexed by logical CPU ID.
+    pub cores: Vec<CoreTopology>,
+    /// `true` when the CPU has a mix of Performance and Efficiency cores.
+    pub is_hybrid: bool,
+    /// Number of distinct physical Performance cores.
+    pub p_core_count: usize,
+    /// Number of distinct physical Efficiency cores.
+    pub e_core_count: usize,
+    /// Largest shared L3 cache size in KiB (typically one value for the whole CPU).
+    pub total_l3_kb: u32,
+    /// Logical CPU indices sorted by topology: P-cores first (SMT pairs together),
+    /// then E-cores. Within each group, sorted by physical core ID.
+    pub sorted_indices: Vec<usize>,
+}
+
+// ─── CPU Snapshots ────────────────────────────────────────────────────
+
 /// 🧠 Complete CPU snapshot with global metrics and per-core breakdown.
 ///
 /// # Examples

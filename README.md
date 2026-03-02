@@ -47,7 +47,7 @@
 ### From source
 
 ```bash
-git clone https://github.com/raptop/raptop.git
+git clone https://codeberg.org/devfbe/raptop.git
 cd raptop
 cargo build --release
 ```

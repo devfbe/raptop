@@ -52,7 +52,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::CpuSnapshot;
+use raptop_core::models::{CoreTopology, CoreType, CpuSnapshot, CpuTopology};
 
 use crate::theme::Theme;
 
@@ -69,6 +69,9 @@ const SYS_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(255, 160, 50
 const IDLE_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(100, 100, 120);
 const IOWAIT_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(255, 107, 157);
 const STEAL_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(180, 142, 255);
+
+/// Soft teal tint for E-core labels to visually distinguish them from P-cores.
+const ECORE_LABEL_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(100, 200, 210);
 
 /// 🧠 Render the CPU panel with usr/sys/idle/iowait/steal breakdown.
 ///
@@ -89,7 +92,29 @@ pub fn render_cpu(
     idle_history: &VecDeque<f32>,
     iowait_history: &VecDeque<f32>,
     steal_history: &VecDeque<f32>,
+    topology: Option<&CpuTopology>,
 ) {
+    // Build topology-aware core/cache info for the title.
+    let topo_info = match topology {
+        Some(t) if t.is_hybrid => {
+            let l3 = format_cache_size(t.total_l3_kb);
+            format!("({}P+{}E, L3:{l3}) ", t.p_core_count, t.e_core_count)
+        }
+        Some(t) if t.total_l3_kb > 0 => {
+            let threads = cpu.cores.len();
+            let phys = t.p_core_count + t.e_core_count;
+            let l3 = format_cache_size(t.total_l3_kb);
+            if threads != phys {
+                format!("({phys}C/{threads}T, L3:{l3}) ")
+            } else {
+                format!("({phys}C, L3:{l3}) ")
+            }
+        }
+        _ => {
+            format!("({} cores) ", cpu.cores.len())
+        }
+    };
+
     let block = Block::default()
         .title(Line::from(vec![
             Span::styled(
@@ -115,10 +140,7 @@ pub fn render_cpu(
                 format!("{}MHz ", cpu.avg_frequency_mhz),
                 Style::default().fg(theme.fg_dim),
             ),
-            Span::styled(
-                format!("({} cores) ", cpu.cores.len()),
-                Style::default().fg(theme.fg_dim),
-            ),
+            Span::styled(topo_info, Style::default().fg(theme.fg_dim)),
         ]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -155,7 +177,7 @@ pub fn render_cpu(
 
     // ─── Per-core horizontal segmented bar chart ─────────────
     if chunks[1].height >= 2 && chunks[1].width >= 8 {
-        render_segmented_bar_chart(frame, chunks[1], theme, cpu);
+        render_segmented_bar_chart(frame, chunks[1], theme, cpu, topology);
     }
 }
 
@@ -179,12 +201,10 @@ fn compute_bar_area_height(
     needed.clamp(3, max_height.max(3))
 }
 
-/// Render breakdown line charts: always **usr**, **sys**, **idle**;
-/// plus **iowait** and **steal** if the panel is wide enough (≥100 cols).
-///
-/// The 5-chart layout uses a 3+2 split: first row of 3, second row of 2
-/// would waste vertical space, so instead we use a single row of 5 equal
-/// columns (or 3 if narrow).
+/// Render breakdown line charts: **usr**, **sys**, **idle**, **iowait**, and **steal**
+/// as 5 separate side-by-side charts when the panel is wide enough (≥100 cols).
+/// Otherwise, renders a single combined chart with all 5 datasets overlaid as
+/// colored lines.
 #[allow(clippy::too_many_arguments)]
 fn render_breakdown_charts(
     frame: &mut Frame,
@@ -200,10 +220,8 @@ fn render_breakdown_charts(
         return;
     }
 
-    // Show 5 charts if we have room (≥100 cols), otherwise 3
-    let show_extended = area.width >= 100;
-
-    if show_extended {
+    if area.width >= 100 {
+        // Wide: 5 separate charts
         let cols = Layout::horizontal([
             Constraint::Ratio(1, 5),
             Constraint::Ratio(1, 5),
@@ -226,17 +244,148 @@ fn render_breakdown_charts(
         );
         render_single_chart(frame, cols[4], theme, "steal", STEAL_COLOR, steal_history);
     } else {
-        let cols = Layout::horizontal([
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-            Constraint::Ratio(1, 3),
-        ])
-        .split(area);
-
-        render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
-        render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
-        render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+        // Not wide enough for 5 panels: single combined chart with all datasets overlaid
+        render_combined_chart(
+            frame,
+            area,
+            theme,
+            usr_history,
+            sys_history,
+            idle_history,
+            iowait_history,
+            steal_history,
+        );
     }
+}
+
+/// Render a single combined chart with all 5 CPU metrics overlaid as colored lines.
+///
+/// Used when the terminal is too narrow (< 60 cols) for side-by-side charts.
+/// The title contains colored labels for each dataset.
+#[allow(clippy::too_many_arguments)]
+fn render_combined_chart(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    usr_history: &VecDeque<f32>,
+    sys_history: &VecDeque<f32>,
+    idle_history: &VecDeque<f32>,
+    iowait_history: &VecDeque<f32>,
+    steal_history: &VecDeque<f32>,
+) {
+    if area.width < 8 || area.height < 3 {
+        return;
+    }
+
+    let usable_width = (area.width.saturating_sub(5)) as usize;
+    let max_points = (usable_width * 2).max(2);
+
+    let usr_data = tail_as_points(usr_history, max_points);
+    let sys_data = tail_as_points(sys_history, max_points);
+    let idle_data = tail_as_points(idle_history, max_points);
+    let iow_data = tail_as_points(iowait_history, max_points);
+    let stl_data = tail_as_points(steal_history, max_points);
+
+    let x_max = usr_data
+        .last()
+        .map(|p| p.0)
+        .unwrap_or(1.0)
+        .max(1.0);
+
+    // Build colored title labels
+    let title_line = Line::from(vec![
+        Span::styled(" usr", Style::default().fg(USR_COLOR).add_modifier(Modifier::BOLD)),
+        Span::styled(" sys", Style::default().fg(SYS_COLOR).add_modifier(Modifier::BOLD)),
+        Span::styled(" idle", Style::default().fg(IDLE_COLOR).add_modifier(Modifier::BOLD)),
+        Span::styled(" iow", Style::default().fg(IOWAIT_COLOR).add_modifier(Modifier::BOLD)),
+        Span::styled(" stl ", Style::default().fg(STEAL_COLOR).add_modifier(Modifier::BOLD)),
+    ]);
+
+    let mut datasets = Vec::with_capacity(5);
+
+    // Add datasets in back-to-front order so more important ones draw on top
+    if !stl_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("stl")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(STEAL_COLOR))
+                .data(&stl_data),
+        );
+    }
+    if !iow_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("iow")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(IOWAIT_COLOR))
+                .data(&iow_data),
+        );
+    }
+    if !idle_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("idle")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(IDLE_COLOR))
+                .data(&idle_data),
+        );
+    }
+    if !sys_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("sys")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(SYS_COLOR))
+                .data(&sys_data),
+        );
+    }
+    if !usr_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("usr")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(USR_COLOR))
+                .data(&usr_data),
+        );
+    }
+
+    if datasets.is_empty() {
+        let block = Block::default()
+            .title(title_line)
+            .borders(Borders::ALL)
+            .border_type(BorderType::Plain)
+            .border_style(Style::default().fg(theme.border));
+        frame.render_widget(block, area);
+        return;
+    }
+
+    let chart = Chart::new(datasets)
+        .block(
+            Block::default()
+                .title(title_line)
+                .borders(Borders::ALL)
+                .border_type(BorderType::Plain)
+                .border_style(Style::default().fg(theme.border)),
+        )
+        .x_axis(
+            Axis::default()
+                .bounds([0.0, x_max])
+                .style(Style::default().fg(theme.fg_dim)),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([0.0, 100.0])
+                .labels(["0", "50", "100"])
+                .style(Style::default().fg(theme.fg_dim)),
+        );
+
+    frame.render_widget(chart, area);
 }
 
 /// Render a single line chart for one metric (usr, sys, idle, iowait, or steal).
@@ -340,7 +489,7 @@ fn render_single_chart(
 ///
 /// Uses manual `Paragraph` rendering for full control over per-segment
 /// Braille coloring — ratatui's `BarChart` doesn't support this.
-fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot) {
+fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot, topology: Option<&CpuTopology>) {
     if cpu.cores.is_empty() {
         return;
     }
@@ -370,7 +519,31 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
     let col_width = inner.width / num_cols as u16;
     let rows_per_col = core_count.div_ceil(num_cols);
 
-    for (i, core) in cpu.cores.iter().enumerate() {
+    // Build ordered list of core indices: topology-sorted if available, else natural.
+    let ordered: Vec<usize> = topology
+        .filter(|t| t.sorted_indices.len() == core_count)
+        .map(|t| t.sorted_indices.clone())
+        .unwrap_or_else(|| (0..core_count).collect());
+
+    // Pre-compute the maximum label width so all bars start at the same column.
+    let max_label_width = ordered
+        .iter()
+        .filter_map(|&lid| {
+            let c = cpu.cores.get(lid)?;
+            let tc = topology.and_then(|t| t.cores.get(lid));
+            let (lbl, _) = build_core_label(c, core_count, theme, topology, tc);
+            Some(lbl.len())
+        })
+        .max()
+        .unwrap_or(0);
+
+    for (i, &logical_id) in ordered.iter().enumerate() {
+        let core = match cpu.cores.get(logical_id) {
+            Some(c) => c,
+            None => continue,
+        };
+        let topo_core = topology.and_then(|t| t.cores.get(logical_id));
+
         let col = i / rows_per_col;
         let row = i % rows_per_col;
 
@@ -390,7 +563,7 @@ fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu:
             height: 1,
         };
 
-        let line = build_braille_bar_line(core, row_area.width, core_count, theme);
+        let line = build_braille_bar_line(core, row_area.width, core_count, theme, topology, topo_core, max_label_width);
         let paragraph = Paragraph::new(line);
         frame.render_widget(paragraph, row_area);
     }
@@ -452,16 +625,6 @@ fn compute_column_count(core_count: usize, available_rows: usize, available_widt
 const BRAILLE_FULL: char = '⣿';
 const BRAILLE_EMPTY: char = '⠀';
 
-/// Fractional braille characters for sub-cell bar edges.
-/// Index 0 = empty, 1..4 = progressively more filled.
-const BRAILLE_FRAC: [char; 5] = [
-    '⠀', // 0/4
-    '⢀', // 1/4
-    '⣀', // 2/4
-    '⣠', // 3/4
-    '⣰', // 4/4 (almost full, use BRAILLE_FULL for truly full)
-];
-
 /// Build a single-line `Line` for one core's Braille-dot bar.
 ///
 /// Layout of the line:
@@ -483,16 +646,21 @@ fn build_braille_bar_line(
     total_width: u16,
     core_count: usize,
     theme: &Theme,
+    topology: Option<&CpuTopology>,
+    topo_core: Option<&CoreTopology>,
+    max_label_width: usize,
 ) -> Line<'static> {
     let w = total_width as usize;
 
-    // Core label: "C00" for >16 cores, "cpu0" trimmed otherwise
-    let label = if core_count > 16 {
-        let num: String = core.name.chars().filter(|c| c.is_ascii_digit()).collect();
-        format!("{num:>2} ")
+    // ─── Core label ──────────────────────────────────────────
+    let (raw_label, label_color) =
+        build_core_label(core, core_count, theme, topology, topo_core);
+
+    // Pad with leading spaces so all labels in the column have the same width.
+    let label = if max_label_width > raw_label.len() {
+        format!("{:>width$}", raw_label, width = max_label_width)
     } else {
-        let short = core.name.replace("cpu", "");
-        format!("{short:>3} ")
+        raw_label
     };
     let label_len = label.len();
 
@@ -506,7 +674,7 @@ fn build_braille_bar_line(
     let bar_width = w.saturating_sub(label_len + pct_len);
     if bar_width == 0 {
         return Line::from(vec![
-            Span::styled(label, Style::default().fg(theme.fg_dim)),
+            Span::styled(label, Style::default().fg(label_color)),
             Span::styled(pct_parts, Style::default().fg(theme.fg)),
         ]);
     }
@@ -528,7 +696,7 @@ fn build_braille_bar_line(
     ];
 
     let mut spans = Vec::with_capacity(8);
-    spans.push(Span::styled(label, Style::default().fg(theme.fg_dim)));
+    spans.push(Span::styled(label, Style::default().fg(label_color)));
 
     let mut chars_used = 0usize;
 
@@ -546,9 +714,9 @@ fn build_braille_bar_line(
             s.push(BRAILLE_FULL);
             chars_used += 1;
         }
-        // Fractional edge character
+        // Round up any fractional remainder to a full braille character.
         if remainder > 0 && chars_used < bar_width {
-            s.push(BRAILLE_FRAC[remainder]);
+            s.push(BRAILLE_FULL);
             chars_used += 1;
         }
 
@@ -568,6 +736,110 @@ fn build_braille_bar_line(
     ));
 
     Line::from(spans)
+}
+
+/// Format a cache size in KiB as a compact human-readable string.
+///
+/// - `12288` KiB -> `"12M"`
+/// - `1536` KiB -> `"1.5M"`
+/// - `512` KiB -> `"512K"`
+fn format_cache_size(kb: u32) -> String {
+    if kb >= 1024 {
+        let mb = kb as f64 / 1024.0;
+        if (mb - mb.round()).abs() < 0.05 {
+            format!("{}M", mb.round() as u32)
+        } else {
+            format!("{mb:.1}M")
+        }
+    } else {
+        format!("{kb}K")
+    }
+}
+
+/// Build the core label text and color for a single core.
+///
+/// Adaptive labels based on topology:
+/// - **Hybrid**: `P0a P0b P1a P1b ... E0 E1 E2`
+/// - **Homogeneous + SMT**: `C0a C0b C1a C1b ...`
+/// - **No SMT**: `C0 C1 C2 ...`
+/// - **Fallback** (no topology): `"C00"` or short cpu number
+///
+/// Returns `(label_string, label_color)`. The label includes a trailing space.
+fn build_core_label(
+    core: &raptop_core::models::CpuCoreSnapshot,
+    core_count: usize,
+    theme: &Theme,
+    topology: Option<&CpuTopology>,
+    topo_core: Option<&CoreTopology>,
+) -> (String, ratatui::style::Color) {
+    match (topology, topo_core) {
+        (Some(topo), Some(tc)) if topo.is_hybrid => {
+            let prefix = match tc.core_type {
+                CoreType::Performance => "P",
+                CoreType::Efficiency => "E",
+                CoreType::Unknown => "C",
+            };
+            let group_index = compute_group_index(topo, tc);
+            let lbl = if tc.smt_siblings.len() > 1 {
+                let suffix = if tc.is_smt_primary { 'a' } else { 'b' };
+                format!("{prefix}{group_index}{suffix} ")
+            } else {
+                format!("{prefix}{group_index} ")
+            };
+            let color = match tc.core_type {
+                CoreType::Efficiency => ECORE_LABEL_COLOR,
+                _ => theme.fg_dim,
+            };
+            (lbl, color)
+        }
+        (Some(_topo), Some(tc)) if tc.smt_siblings.len() > 1 => {
+            let group_index = compute_group_index_homogeneous(tc);
+            let suffix = if tc.is_smt_primary { 'a' } else { 'b' };
+            (format!("C{group_index}{suffix} "), theme.fg_dim)
+        }
+        (Some(_topo), Some(tc)) => {
+            let group_index = compute_group_index_homogeneous(tc);
+            (format!("C{group_index} "), theme.fg_dim)
+        }
+        _ => {
+            let lbl = if core_count > 16 {
+                let num: String = core.name.chars().filter(|c| c.is_ascii_digit()).collect();
+                format!("{num:>2} ")
+            } else {
+                let short = core.name.replace("cpu", "");
+                format!("{short:>3} ")
+            };
+            (lbl, theme.fg_dim)
+        }
+    }
+}
+
+/// Compute the 0-based index of a core within its type group (P or E) on a hybrid CPU.
+///
+/// For example, if P-cores have physical IDs [0,1,4,5] and E-cores have [8,9,10,11],
+/// then P-core with physical_core_id=4 gets group_index=2 and E-core with
+/// physical_core_id=10 gets group_index=2.
+fn compute_group_index(topo: &CpuTopology, tc: &CoreTopology) -> usize {
+    // Collect unique physical core IDs for the same core type, sorted.
+    let mut phys_ids: Vec<u32> = topo
+        .cores
+        .iter()
+        .filter(|c| c.core_type == tc.core_type && c.is_smt_primary)
+        .map(|c| c.physical_core_id)
+        .collect();
+    phys_ids.sort_unstable();
+    phys_ids.dedup();
+    phys_ids
+        .iter()
+        .position(|&id| id == tc.physical_core_id)
+        .unwrap_or(0)
+}
+
+/// Compute the 0-based index of a core on a homogeneous (non-hybrid) CPU.
+///
+/// Simply ranks by physical_core_id among all primary threads.
+fn compute_group_index_homogeneous(tc: &CoreTopology) -> u32 {
+    tc.physical_core_id
 }
 
 /// Extract the most recent `max_points` from a VecDeque as `(f64, f64)` pairs
@@ -735,7 +1007,7 @@ mod tests {
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        let line = build_braille_bar_line(&core, 60, 4, &theme);
+        let line = build_braille_bar_line(&core, 60, 4, &theme, None, None, 0);
         // Should have spans: label, usr, sys, iowait, steal, empty, pct
         assert!(line.spans.len() >= 6);
         // First span is the label
@@ -755,7 +1027,7 @@ mod tests {
             frequency_mhz: 3600,
         };
         let theme = Theme::cyberpunk();
-        let line = build_braille_bar_line(&core, 60, 4, &theme);
+        let line = build_braille_bar_line(&core, 60, 4, &theme, None, None, 0);
         // iowait and steal segments should be empty strings
         assert_eq!(line.spans[3].content.as_ref(), "");
         assert_eq!(line.spans[4].content.as_ref(), "");
@@ -775,7 +1047,7 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         // Very narrow — should still produce a valid line
-        let line = build_braille_bar_line(&core, 10, 4, &theme);
+        let line = build_braille_bar_line(&core, 10, 4, &theme, None, None, 0);
         assert!(!line.spans.is_empty());
     }
 
@@ -792,8 +1064,8 @@ mod tests {
             frequency_mhz: 2800,
         };
         let theme = Theme::cyberpunk();
-        // When core_count > 16, label uses numeric-only format
-        let line = build_braille_bar_line(&core, 60, 32, &theme);
+        // When core_count > 16, label uses numeric-only format (fallback, no topology)
+        let line = build_braille_bar_line(&core, 60, 32, &theme, None, None, 0);
         // Label should be "15 " (numeric only)
         assert!(line.spans[0].content.contains("15"));
     }
@@ -811,7 +1083,7 @@ mod tests {
             frequency_mhz: 3000,
         };
         let theme = Theme::cyberpunk();
-        let line = build_braille_bar_line(&core, 80, 4, &theme);
+        let line = build_braille_bar_line(&core, 80, 4, &theme, None, None, 0);
         // Pct text should show only total usage, not iow:/stl: breakdown
         let pct_text = &line.spans.last().unwrap().content;
         assert!(pct_text.contains("40%")); // 20+10+5+5 = 40
@@ -832,7 +1104,7 @@ mod tests {
             frequency_mhz: 3000,
         };
         let theme = Theme::cyberpunk();
-        let line = build_braille_bar_line(&core, 40, 4, &theme);
+        let line = build_braille_bar_line(&core, 40, 4, &theme, None, None, 0);
         // usr segment (span[1]) should be all BRAILLE_FULL chars
         let usr_content = &line.spans[1].content;
         assert!(usr_content.chars().all(|c| c == BRAILLE_FULL));
@@ -851,9 +1123,352 @@ mod tests {
             frequency_mhz: 800,
         };
         let theme = Theme::cyberpunk();
-        let line = build_braille_bar_line(&core, 40, 4, &theme);
+        let line = build_braille_bar_line(&core, 40, 4, &theme, None, None, 0);
         // usr and sys spans should be empty
         assert_eq!(line.spans[1].content.as_ref(), "");
         assert_eq!(line.spans[2].content.as_ref(), "");
+    }
+
+    // ─── format_cache_size tests ──────────────────────────────────────
+
+    #[test]
+    fn test_format_cache_size_exact_megabytes() {
+        // 12288 KiB = exactly 12 MiB → "12M"
+        assert_eq!(format_cache_size(12288), "12M");
+    }
+
+    #[test]
+    fn test_format_cache_size_fractional_megabytes() {
+        // 1536 KiB = 1.5 MiB → "1.5M"
+        assert_eq!(format_cache_size(1536), "1.5M");
+    }
+
+    #[test]
+    fn test_format_cache_size_kilobytes() {
+        // 512 KiB → "512K"
+        assert_eq!(format_cache_size(512), "512K");
+    }
+
+    #[test]
+    fn test_format_cache_size_one_megabyte() {
+        assert_eq!(format_cache_size(1024), "1M");
+    }
+
+    #[test]
+    fn test_format_cache_size_zero() {
+        assert_eq!(format_cache_size(0), "0K");
+    }
+
+    #[test]
+    fn test_format_cache_size_large() {
+        // 32768 KiB = 32 MiB → "32M"
+        assert_eq!(format_cache_size(32768), "32M");
+    }
+
+    // ─── compute_group_index tests ────────────────────────────────────
+
+    #[test]
+    fn test_compute_group_index_p_cores() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        // Simulate a hybrid CPU: 2 P-cores (phys 0,1) with HT + 4 E-cores (phys 8,9,10,11)
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 2, physical_core_id: 1, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![2, 3],
+                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 3, physical_core_id: 1, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![2, 3],
+                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 4, physical_core_id: 8, package_id: 0,
+                core_type: CoreType::Efficiency, smt_siblings: vec![4],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 5, physical_core_id: 9, package_id: 0,
+                core_type: CoreType::Efficiency, smt_siblings: vec![5],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+            },
+        ];
+
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: true,
+            p_core_count: 2,
+            e_core_count: 2,
+            total_l3_kb: 12288,
+            sorted_indices: vec![0, 1, 2, 3, 4, 5],
+        };
+
+        // P-core 0 (phys_id 0) → group 0
+        assert_eq!(compute_group_index(&topo, &topo.cores[0]), 0);
+        // P-core 0 sibling → also group 0
+        assert_eq!(compute_group_index(&topo, &topo.cores[1]), 0);
+        // P-core 1 (phys_id 1) → group 1
+        assert_eq!(compute_group_index(&topo, &topo.cores[2]), 1);
+        // E-core (phys_id 8) → group 0 within E-cores
+        assert_eq!(compute_group_index(&topo, &topo.cores[4]), 0);
+        // E-core (phys_id 9) → group 1 within E-cores
+        assert_eq!(compute_group_index(&topo, &topo.cores[5]), 1);
+    }
+
+    // ─── compute_group_index_homogeneous tests ────────────────────────
+
+    #[test]
+    fn test_compute_group_index_homogeneous_uses_physical_id() {
+        use raptop_core::models::{CoreTopology, CoreType};
+
+        let tc = CoreTopology {
+            logical_id: 3,
+            physical_core_id: 5,
+            package_id: 0,
+            core_type: CoreType::Unknown,
+            smt_siblings: vec![3, 7],
+            is_smt_primary: false,
+            l2_size_kb: 512,
+            l3_size_kb: 12288,
+        };
+        assert_eq!(compute_group_index_homogeneous(&tc), 5);
+    }
+
+    // ─── build_core_label tests ───────────────────────────────────────
+
+    #[test]
+    fn test_build_core_label_hybrid_p_core_primary() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 2, physical_core_id: 8, package_id: 0,
+                core_type: CoreType::Efficiency, smt_siblings: vec![2],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+            },
+        ];
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: true,
+            p_core_count: 1,
+            e_core_count: 1,
+            total_l3_kb: 12288,
+            sorted_indices: vec![0, 1, 2],
+        };
+        let theme = Theme::cyberpunk();
+
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu0".into(), usage_percent: 50.0, usr_percent: 30.0,
+            sys_percent: 20.0, idle_percent: 50.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 4000,
+        };
+
+        // P-core primary thread → "P0a "
+        let (label, _color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[0]));
+        assert_eq!(label, "P0a ");
+    }
+
+    #[test]
+    fn test_build_core_label_hybrid_p_core_secondary() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 2, physical_core_id: 8, package_id: 0,
+                core_type: CoreType::Efficiency, smt_siblings: vec![2],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+            },
+        ];
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: true,
+            p_core_count: 1,
+            e_core_count: 1,
+            total_l3_kb: 12288,
+            sorted_indices: vec![0, 1, 2],
+        };
+        let theme = Theme::cyberpunk();
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu1".into(), usage_percent: 0.0, usr_percent: 0.0,
+            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 4000,
+        };
+
+        // P-core secondary thread → "P0b "
+        let (label, _color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[1]));
+        assert_eq!(label, "P0b ");
+    }
+
+    #[test]
+    fn test_build_core_label_hybrid_e_core() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
+                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+            },
+            CoreTopology {
+                logical_id: 2, physical_core_id: 8, package_id: 0,
+                core_type: CoreType::Efficiency, smt_siblings: vec![2],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+            },
+        ];
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: true,
+            p_core_count: 1,
+            e_core_count: 1,
+            total_l3_kb: 12288,
+            sorted_indices: vec![0, 1, 2],
+        };
+        let theme = Theme::cyberpunk();
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu2".into(), usage_percent: 0.0, usr_percent: 0.0,
+            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 2000,
+        };
+
+        // E-core (no SMT) → "E0 "
+        let (label, color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[2]));
+        assert_eq!(label, "E0 ");
+        assert_eq!(color, ECORE_LABEL_COLOR);
+    }
+
+    #[test]
+    fn test_build_core_label_homogeneous_smt() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![0, 2],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 16384,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 1, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![1, 3],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 16384,
+            },
+            CoreTopology {
+                logical_id: 2, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![0, 2],
+                is_smt_primary: false, l2_size_kb: 512, l3_size_kb: 16384,
+            },
+            CoreTopology {
+                logical_id: 3, physical_core_id: 1, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![1, 3],
+                is_smt_primary: false, l2_size_kb: 512, l3_size_kb: 16384,
+            },
+        ];
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: false,
+            p_core_count: 0,
+            e_core_count: 0,
+            total_l3_kb: 16384,
+            sorted_indices: vec![0, 2, 1, 3],
+        };
+        let theme = Theme::cyberpunk();
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu0".into(), usage_percent: 0.0, usr_percent: 0.0,
+            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 3600,
+        };
+
+        // Homogeneous + SMT, primary thread → "C0a "
+        let (label, _) = build_core_label(&core_snap, 4, &theme, Some(&topo), Some(&topo.cores[0]));
+        assert_eq!(label, "C0a ");
+
+        // Homogeneous + SMT, secondary thread → "C0b "
+        let (label, _) = build_core_label(&core_snap, 4, &theme, Some(&topo), Some(&topo.cores[2]));
+        assert_eq!(label, "C0b ");
+    }
+
+    #[test]
+    fn test_build_core_label_homogeneous_no_smt() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        let cores = vec![
+            CoreTopology {
+                logical_id: 0, physical_core_id: 0, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![0],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 8192,
+            },
+            CoreTopology {
+                logical_id: 1, physical_core_id: 1, package_id: 0,
+                core_type: CoreType::Unknown, smt_siblings: vec![1],
+                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 8192,
+            },
+        ];
+        let topo = CpuTopology {
+            cores,
+            is_hybrid: false,
+            p_core_count: 0,
+            e_core_count: 0,
+            total_l3_kb: 8192,
+            sorted_indices: vec![0, 1],
+        };
+        let theme = Theme::cyberpunk();
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu0".into(), usage_percent: 0.0, usr_percent: 0.0,
+            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 3000,
+        };
+
+        // No SMT → "C0 "
+        let (label, _) = build_core_label(&core_snap, 2, &theme, Some(&topo), Some(&topo.cores[0]));
+        assert_eq!(label, "C0 ");
+    }
+
+    #[test]
+    fn test_build_core_label_fallback_no_topology() {
+        let theme = Theme::cyberpunk();
+        let core_snap = CpuCoreSnapshot {
+            name: "cpu3".into(), usage_percent: 0.0, usr_percent: 0.0,
+            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
+            steal_percent: 0.0, frequency_mhz: 2400,
+        };
+
+        // No topology → fallback label
+        let (label, _) = build_core_label(&core_snap, 4, &theme, None, None);
+        assert!(label.contains("3"));
     }
 }

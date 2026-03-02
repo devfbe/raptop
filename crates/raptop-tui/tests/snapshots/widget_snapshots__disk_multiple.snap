@@ -1,11 +1,12 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 240
 expression: output
 ---
 ╭ 💾  Disks [▼Use% ] ─────────────────────────────────────────────────╮
-│Device   Mount      FS    Kind Size Used  Avai Use%  Bar  Read  Writ│
-│sda1     /data      btrfs HDD  1.8  1.4 T 465. 75.0% ████ 47.7  19.1│
-│nvme0n1p /          ext4  SSD  465. 232.8 232. 50.0% ████ 143.1 76.3│
+│Device   Mount      FS Kin Si Us Av Use Ba Read         Write       │
+│sda1     /data      bt HDD 1. 1. 46 75. ██ 47.7 MiB/s   19.1 MiB/s  │
+│nvme0n1p /          ex SSD 46 23 23 50. ██ 143.1 MiB/s  76.3 MiB/s  │
 │                                                                    │
 │                                                                    │
 │                                                                    │

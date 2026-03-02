@@ -177,6 +177,7 @@ pub fn render_disks(
     theme: &Theme,
     disks: &[DiskSnapshot],
     state: &mut DiskTableState,
+    is_focused: bool,
 ) {
     // Sort a local copy
     let mut sorted_disks = disks.to_vec();
@@ -198,12 +199,16 @@ pub fn render_disks(
             )]))
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
-            .border_style(theme.border_style());
+            .border_style(if is_focused {
+                theme.border_focused_style()
+            } else {
+                theme.border_style()
+            });
         frame.render_widget(block, area);
         return;
     }
 
-    render_disk_table(frame, area, theme, &sorted_disks, state);
+    render_disk_table(frame, area, theme, &sorted_disks, state, is_focused);
 }
 
 /// Render just the disk table (no sparklines).
@@ -213,6 +218,7 @@ fn render_disk_table(
     theme: &Theme,
     disks: &[DiskSnapshot],
     state: &mut DiskTableState,
+    is_focused: bool,
 ) {
     // Sort indicator in title
     let arrow = if state.sort_ascending { "▲" } else { "▼" };
@@ -227,7 +233,11 @@ fn render_disk_table(
         )]))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(if is_focused {
+            theme.border_focused_style()
+        } else {
+            theme.border_style()
+        });
 
     let header_labels = [
         "Device", "Mount", "FS", "Kind", "Size", "Used", "Avail", "Use%", "Bar", "Read", "Write",
@@ -316,8 +326,8 @@ fn render_disk_table(
         Constraint::Length(9),  // Avail
         Constraint::Length(6),  // Use%
         Constraint::Length(10), // Bar
-        Constraint::Length(10), // Read
-        Constraint::Length(10), // Write
+        Constraint::Min(12),    // Read
+        Constraint::Min(12),    // Write
     ];
 
     let table = Table::new(rows, widths)
@@ -355,7 +365,7 @@ pub fn render_disk_io_chart(
         None => {
             let block = Block::default()
                 .title(Line::from(vec![Span::styled(
-                    " 📈 I/O — select a disk ",
+                    " 📊 Disk I/O ",
                     Style::default()
                         .fg(theme.title)
                         .add_modifier(Modifier::BOLD),

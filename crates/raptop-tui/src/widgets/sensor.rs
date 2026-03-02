@@ -1,16 +1,15 @@
 //! # 🌡️ Sensor / Temperature Widget
 //!
-//! Renders hardware temperature sensors as a color-coded list
-//! with current, max, and critical threshold values, plus per-sensor
-//! sparklines showing temperature history over time.
+//! Renders hardware temperature sensors as a color-coded table
+//! with current, max, and critical threshold values.
 
 use std::collections::VecDeque;
 
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Cell, Row, Sparkline, Table},
+    widgets::{Block, BorderType, Borders, Cell, Row, Table},
     Frame,
 };
 
@@ -18,16 +17,15 @@ use raptop_core::models::SensorSnapshot;
 
 use crate::theme::Theme;
 
-/// 🌡️ Render the temperature sensors panel with optional sparklines.
+/// 🌡️ Render the temperature sensors panel.
 ///
 /// Each sensor is displayed as a row with: Label | Current | Max | Critical | [status]
-/// Below the table, per-sensor sparklines show temperature history.
 pub fn render_sensors(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     sensors: &[SensorSnapshot],
-    sensor_temp_history: &[(String, VecDeque<f32>)],
+    _sensor_temp_history: &[(String, VecDeque<f32>)],
 ) {
     if sensors.is_empty() {
         let block = Block::default()
@@ -51,45 +49,12 @@ pub fn render_sensors(
         return;
     }
 
-    // Count sensors with history
-    let sparkline_count = sensors
-        .iter()
-        .filter(|s| {
-            sensor_temp_history
-                .iter()
-                .any(|(name, h)| name == &s.label && !h.is_empty())
-        })
-        .count();
-
-    let sparkline_height = if sparkline_count > 0 {
-        (sparkline_count as u16).min(area.height / 3)
-    } else {
-        0
-    };
-
-    let chunks = Layout::vertical([
-        Constraint::Min(4),                   // Table
-        Constraint::Length(sparkline_height), // Sparklines
-    ])
-    .split(area);
-
     // Sort sensors alphabetically by label
     let mut sorted_sensors: Vec<&SensorSnapshot> = sensors.iter().collect();
     sorted_sensors.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
 
     // ─── Sensor table ────────────────────────────────────
-    render_sensor_table(frame, chunks[0], theme, &sorted_sensors);
-
-    // ─── Temperature sparklines ──────────────────────────
-    if sparkline_height > 0 {
-        render_temp_sparklines(
-            frame,
-            chunks[1],
-            theme,
-            &sorted_sensors,
-            sensor_temp_history,
-        );
-    }
+    render_sensor_table(frame, area, theme, &sorted_sensors);
 }
 
 /// Render the sensor table without sparklines.
@@ -162,68 +127,6 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
         .row_highlight_style(theme.selection_style());
 
     frame.render_widget(table, area);
-}
-
-/// Render per-sensor temperature sparklines.
-fn render_temp_sparklines(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    sensors: &[&SensorSnapshot],
-    sensor_temp_history: &[(String, VecDeque<f32>)],
-) {
-    let constraints: Vec<Constraint> = sensors
-        .iter()
-        .filter(|s| {
-            sensor_temp_history
-                .iter()
-                .any(|(name, h)| name == &s.label && !h.is_empty())
-        })
-        .map(|_| Constraint::Length(1))
-        .collect();
-
-    if constraints.is_empty() {
-        return;
-    }
-
-    let chunks = Layout::vertical(constraints).split(area);
-    let mut chunk_idx = 0;
-
-    for sensor in sensors {
-        let hist = sensor_temp_history
-            .iter()
-            .find(|(name, _)| name == &sensor.label)
-            .map(|(_, h)| h);
-
-        let hist = match hist {
-            Some(h) if !h.is_empty() => h,
-            _ => continue,
-        };
-
-        if chunk_idx >= chunks.len() {
-            break;
-        }
-
-        // Convert f32 temps to u64 (multiply by 10 for precision)
-        let data: Vec<u64> = hist.iter().map(|t| (*t * 10.0) as u64).collect();
-        let temp_color = theme.temp_color(sensor.temperature_celsius, sensor.critical_celsius);
-        let label_str = format!(" {}: ", sensor.label);
-
-        let sparkline = Sparkline::default()
-            .data(&data)
-            .style(Style::default().fg(temp_color));
-        let label = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-            label_str,
-            Style::default().fg(temp_color).add_modifier(Modifier::BOLD),
-        )));
-
-        let row_chunks = Layout::horizontal([Constraint::Length(16), Constraint::Min(4)])
-            .split(chunks[chunk_idx]);
-        frame.render_widget(label, row_chunks[0]);
-        frame.render_widget(sparkline, row_chunks[1]);
-
-        chunk_idx += 1;
-    }
 }
 
 #[cfg(test)]
