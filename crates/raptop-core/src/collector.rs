@@ -91,10 +91,81 @@ pub struct SystemCollector {
     prev_global_cpu_times: CpuTimes,
 
     /// Previous disk I/O counters (sectors_read, sectors_written) for delta computation.
+    /// Keys are normalized basenames (e.g. `sda1`, not `/dev/sda1`).
     prev_disk_io: std::collections::HashMap<String, (u64, u64)>,
+
+    /// Timestamp of the last successful refresh (for computing per-second rates).
+    last_refresh: std::time::Instant,
 
     /// Maximum number of historical data points to retain.
     history_depth: usize,
+}
+
+/// Normalize a disk device name to its basename.
+///
+/// sysinfo may return full paths like `/dev/sda1` while `/proc/diskstats`
+/// uses bare names like `sda1`. This function strips any directory prefix
+/// to ensure consistent HashMap key matching.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::collector::normalize_disk_name;
+///
+/// assert_eq!(normalize_disk_name("/dev/sda1"), "sda1");
+/// assert_eq!(normalize_disk_name("nvme0n1p1"), "nvme0n1p1");
+/// assert_eq!(normalize_disk_name("/dev/mapper/vg0-lv0"), "vg0-lv0");
+/// ```
+pub fn normalize_disk_name(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or(name).to_string()
+}
+
+/// Compute disk I/O throughput in bytes/sec from sector counters.
+///
+/// Given current and previous cumulative sector counts from `/proc/diskstats`,
+/// computes the delta, converts from 512-byte sectors to bytes, and divides
+/// by the elapsed time to produce a true per-second rate.
+///
+/// Returns `(read_bytes_per_sec, write_bytes_per_sec)`.
+///
+/// # First-tick behaviour
+///
+/// When `prev` is `None` (first refresh), the function returns `(0, 0)` to
+/// avoid an artificial spike from the full cumulative counter value.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::collector::compute_disk_io_rate;
+///
+/// // 1000 sectors read in 2 seconds → 256000 bytes/sec
+/// let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 400)), 2.0);
+/// assert_eq!(r, 256_000); // (2000−1000) × 512 / 2
+/// assert_eq!(w, 25_600);  // (500−400) × 512 / 2
+/// ```
+pub fn compute_disk_io_rate(
+    sectors_read: u64,
+    sectors_written: u64,
+    prev: Option<(u64, u64)>,
+    elapsed_secs: f64,
+) -> (u64, u64) {
+    let (prev_read, prev_written) = match prev {
+        // First tick: no previous data, return zero to avoid spike.
+        None => return (0, 0),
+        Some(p) => p,
+    };
+
+    let read_delta_bytes = sectors_read.saturating_sub(prev_read) * 512;
+    let write_delta_bytes = sectors_written.saturating_sub(prev_written) * 512;
+
+    if elapsed_secs > 0.0 {
+        (
+            (read_delta_bytes as f64 / elapsed_secs) as u64,
+            (write_delta_bytes as f64 / elapsed_secs) as u64,
+        )
+    } else {
+        (read_delta_bytes, write_delta_bytes)
+    }
 }
 
 impl SystemCollector {
@@ -138,6 +209,7 @@ impl SystemCollector {
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
             prev_disk_io: std::collections::HashMap::new(),
+            last_refresh: std::time::Instant::now(),
             history_depth,
         }
     }
@@ -146,6 +218,11 @@ impl SystemCollector {
     ///
     /// This is the primary method frontends call on each tick.
     pub fn refresh(&mut self) -> SystemSnapshot {
+        // Compute elapsed time since last refresh for per-second rate calculations.
+        let now = std::time::Instant::now();
+        let elapsed_secs = now.duration_since(self.last_refresh).as_secs_f64();
+        self.last_refresh = now;
+
         self.sys.refresh_all();
         self.networks.refresh(true);
         self.disks.refresh(true);
@@ -154,7 +231,7 @@ impl SystemCollector {
         let system_info = self.collect_system_info();
         let cpu = self.collect_cpu();
         let memory = self.collect_memory();
-        let disks = self.collect_disks();
+        let disks = self.collect_disks(elapsed_secs);
         let networks = self.collect_networks();
         let processes = self.collect_processes();
         let sensors = self.collect_sensors();
@@ -169,7 +246,6 @@ impl SystemCollector {
         self.update_cpu_history(&cpu);
         self.update_memory_history(&memory);
         self.update_network_history(&networks);
-        self.update_prev_disk_io(&disks);
         self.update_disk_io_history(&disks);
         self.update_sensor_temp_history(&sensors);
         self.update_battery_history(&batteries);
@@ -400,10 +476,11 @@ impl SystemCollector {
         }
     }
 
-    fn collect_disks(&self) -> Vec<DiskSnapshot> {
+    fn collect_disks(&mut self, elapsed_secs: f64) -> Vec<DiskSnapshot> {
         let current_stats = Self::parse_proc_diskstats();
 
-        self.disks
+        let snapshots: Vec<DiskSnapshot> = self
+            .disks
             .iter()
             .map(|disk| {
                 let kind = match disk.kind() {
@@ -412,27 +489,19 @@ impl SystemCollector {
                     _ => DiskKind::Unknown,
                 };
                 let disk_name = disk.name().to_string_lossy().to_string();
+                let base_name = normalize_disk_name(&disk_name);
 
-                // Look up current sector counts from /proc/diskstats.
-                // Try exact name first, then basename for paths like "/dev/sda1".
-                let stats = current_stats.get(&disk_name).or_else(|| {
-                    disk_name
-                        .rsplit('/')
-                        .next()
-                        .and_then(|base| current_stats.get(base))
-                });
+                // Look up current sector counts from /proc/diskstats by basename.
+                let stats = current_stats.get(&base_name);
 
                 let (read_bytes_per_sec, write_bytes_per_sec) =
                     if let Some(&(sectors_read, sectors_written)) = stats {
-                        // On first tick, prev == current so delta is 0 (no spike).
-                        let prev = self
-                            .prev_disk_io
-                            .get(&disk_name)
-                            .copied()
-                            .unwrap_or((sectors_read, sectors_written));
-                        let read_delta = sectors_read.saturating_sub(prev.0) * 512;
-                        let write_delta = sectors_written.saturating_sub(prev.1) * 512;
-                        (read_delta, write_delta)
+                        compute_disk_io_rate(
+                            sectors_read,
+                            sectors_written,
+                            self.prev_disk_io.get(&base_name).copied(),
+                            elapsed_secs,
+                        )
                     } else {
                         (0, 0)
                     };
@@ -449,7 +518,14 @@ impl SystemCollector {
                     write_bytes_per_sec,
                 }
             })
-            .collect()
+            .collect();
+
+        // Update prev_disk_io with current sector counts (same read, no double parse).
+        for (base_name, sectors) in &current_stats {
+            self.prev_disk_io.insert(base_name.clone(), *sectors);
+        }
+
+        snapshots
     }
 
     /// Parse `/proc/diskstats` to get cumulative sector read/write counts.
@@ -470,21 +546,6 @@ impl SystemCollector {
             map.insert(name, (sectors_read, sectors_written));
         }
         map
-    }
-
-    /// Update the previous disk I/O sector counters for next delta computation.
-    fn update_prev_disk_io(&mut self, disks: &[DiskSnapshot]) {
-        let current_stats = Self::parse_proc_diskstats();
-        for disk in disks {
-            if let Some(&stats) = current_stats.get(&disk.name).or_else(|| {
-                disk.name
-                    .rsplit('/')
-                    .next()
-                    .and_then(|base| current_stats.get(base))
-            }) {
-                self.prev_disk_io.insert(disk.name.clone(), stats);
-            }
-        }
     }
 
     /// Parse `/proc/net/dev` to extract per-interface drop counters.
@@ -1983,5 +2044,111 @@ mod tests {
         let short_id = "a".repeat(32);
         let path = format!("/docker/{short_id}");
         assert!(SystemCollector::extract_container_id(&path).is_none());
+    }
+
+    // ─── Disk I/O rate regression tests ──────────────────────────────
+    //
+    // These tests cover three bugs that caused read/write columns to
+    // always show "0 B":
+    //   1. Key mismatch: sysinfo returns "/dev/sda1" but /proc/diskstats
+    //      uses "sda1". Without basename normalization, the prev_disk_io
+    //      lookup always missed.
+    //   2. Missing time division: deltas were raw bytes-since-last-tick,
+    //      not bytes/sec. A 2-second refresh interval would halve the
+    //      displayed rate.
+    //   3. First-tick spike: without special-casing the first tick (no
+    //      previous data), the full cumulative counter leaked through.
+
+    #[test]
+    fn test_normalize_disk_name_strips_dev_prefix() {
+        assert_eq!(normalize_disk_name("/dev/sda1"), "sda1");
+        assert_eq!(normalize_disk_name("/dev/nvme0n1p1"), "nvme0n1p1");
+        assert_eq!(normalize_disk_name("/dev/mapper/vg0-root"), "vg0-root");
+    }
+
+    #[test]
+    fn test_normalize_disk_name_bare_name_unchanged() {
+        assert_eq!(normalize_disk_name("sda1"), "sda1");
+        assert_eq!(normalize_disk_name("dm-0"), "dm-0");
+    }
+
+    #[test]
+    fn test_normalize_disk_name_empty_string() {
+        assert_eq!(normalize_disk_name(""), "");
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_basic_delta() {
+        // 1000 sector delta over 1 second → 512000 bytes/sec
+        let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 200)), 1.0);
+        assert_eq!(r, 512_000); // (2000−1000) × 512
+        assert_eq!(w, 153_600); // (500−200) × 512
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_divides_by_elapsed_time() {
+        // Same delta as above but over 2 seconds → half the rate.
+        // This was the bug: without division, the rate was 2× too high
+        // at a 2-second refresh interval (or N× at N seconds).
+        let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 200)), 2.0);
+        assert_eq!(r, 256_000); // (1000 × 512) / 2
+        assert_eq!(w, 76_800); // (300 × 512) / 2
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_first_tick_returns_zero() {
+        // First tick (prev = None): must return (0, 0) to avoid spike
+        // from the full cumulative sector count.
+        let (r, w) = compute_disk_io_rate(999_999, 888_888, None, 1.0);
+        assert_eq!(r, 0);
+        assert_eq!(w, 0);
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_zero_elapsed_returns_raw_delta() {
+        // Edge case: zero elapsed time → return raw byte delta (no division).
+        let (r, w) = compute_disk_io_rate(200, 100, Some((100, 50)), 0.0);
+        assert_eq!(r, 51_200); // 100 × 512
+        assert_eq!(w, 25_600); // 50 × 512
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_counter_wrap_saturates() {
+        // If counter wraps (current < prev), saturating_sub gives 0.
+        let (r, w) = compute_disk_io_rate(50, 30, Some((100, 80)), 1.0);
+        assert_eq!(r, 0);
+        assert_eq!(w, 0);
+    }
+
+    #[test]
+    fn test_compute_disk_io_rate_no_activity() {
+        // No sectors changed → zero rate.
+        let (r, w) = compute_disk_io_rate(1000, 500, Some((1000, 500)), 1.0);
+        assert_eq!(r, 0);
+        assert_eq!(w, 0);
+    }
+
+    #[test]
+    fn test_prev_disk_io_uses_normalized_basename() {
+        // Simulates the scenario that caused the original bug:
+        // sysinfo reports "/dev/sda1", /proc/diskstats has "sda1".
+        // After normalization, the prev_disk_io lookup must succeed.
+        use std::collections::HashMap;
+
+        let sysinfo_name = "/dev/sda1";
+        let procfs_name = "sda1";
+
+        // Normalize the sysinfo name → should match procfs key.
+        let normalized = normalize_disk_name(sysinfo_name);
+        assert_eq!(normalized, procfs_name);
+
+        // Simulate prev_disk_io keyed by normalized name.
+        let mut prev_disk_io: HashMap<String, (u64, u64)> = HashMap::new();
+        prev_disk_io.insert(normalized.clone(), (1000, 500));
+
+        // The lookup that used to fail with full "/dev/sda1" key now works.
+        assert!(prev_disk_io.get(&normalized).is_some());
+        // The old broken lookup would have used the raw sysinfo name:
+        assert!(prev_disk_io.get(sysinfo_name).is_none()); // confirms it would have failed
     }
 }

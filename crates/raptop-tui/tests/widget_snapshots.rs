@@ -234,7 +234,7 @@ fn snapshot_disk_multiple() {
 
     let output = render_to_string(70, 12, |frame| {
         let mut state = disk::DiskTableState::default();
-        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[], &mut state);
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state);
     });
 
     insta::assert_snapshot!("disk_multiple", output);
@@ -247,7 +247,7 @@ fn snapshot_disk_empty() {
 
     let output = render_to_string(60, 6, |frame| {
         let mut state = disk::DiskTableState::default();
-        disk::render_disks(frame, frame.area(), &theme, &disks, &[], &[], &mut state);
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state);
     });
 
     insta::assert_snapshot!("disk_empty", output);

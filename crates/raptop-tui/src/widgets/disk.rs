@@ -1,18 +1,20 @@
-//! # 💾 Disk Widget — Selectable, Sortable Disk Usage Table + I/O Sparklines
+//! # 💾 Disk Widget — Selectable, Sortable Disk Usage Table + I/O Line Charts
 //!
 //! ## What it does
 //!
 //! Renders disk usage as a **selectable, sortable table** with mount points,
 //! filesystem types, capacity bars, I/O throughput rates, and disk kind
-//! (SSD/HDD). Below the table, per-device sparklines show read/write I/O
-//! history:
+//! (SSD/HDD). In the full-screen Disk view, selecting a disk shows read/write
+//! I/O history as line charts below the table.
 //!
 //! ```text
 //! ╭─ 💾 Disks [▼ Use%] ──────────────────────────────────────────╮
 //! │ Device  Mount  FS   Kind Size  Used  Avail Use%  Bar  R/s  W/s│
 //! │ nvme0n1 /      ext4 SSD  500G  300G  200G  60%  ██████░░░░ …  │
 //! │ sda1    /home  xfs  HDD  2.0T  1.2T  800G  60%  ██████░░░░ …  │
-//! │ R:nvme0n1p1 ▁▂▃▅▇█▇▅▃▂▁  W:nvme0n1p1 ▁▁▂▃▅▇▆▅▃▂▁            │
+//! ╰──────────────────────────────────────────────────────────────╯
+//! ╭─ 📈 I/O: nvme0n1 ──────────────────────────────────────────╮
+//! │ Read ▁▂▃▅▇█▇▅▃▂  Write ▁▁▂▃▅▇▆▅▃▂                         │
 //! ╰──────────────────────────────────────────────────────────────╯
 //! ```
 //!
@@ -20,7 +22,7 @@
 //!
 //! Consumes `&[DiskSnapshot]` from `raptop-core`. Each snapshot has `kind`
 //! (SSD/HDD/Unknown) and `is_removable` fields. I/O rates are computed from
-//! `/proc/diskstats` sector deltas.
+//! `/proc/diskstats` sector deltas divided by elapsed time.
 //!
 //! ## Interactions
 //!
@@ -30,16 +32,19 @@
 //!
 //! ## Where it's used
 //!
-//! - **Dashboard** view — right column, middle panel
-//! - **Disk** view — full-screen
+//! - **Dashboard** view — right column, middle panel (table only)
+//! - **Disk** view — full-screen (table + I/O line chart for selected disk)
 
 use std::collections::VecDeque;
 
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Rect},
     style::{Modifier, Style},
+    symbols,
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Cell, Row, Sparkline, Table, TableState},
+    widgets::{
+        Axis, Block, BorderType, Borders, Cell, Chart, Dataset, GraphType, Row, Table, TableState,
+    },
     Frame,
 };
 
@@ -163,17 +168,14 @@ fn sort_disks(disks: &mut [DiskSnapshot], field: DiskSortField, ascending: bool)
     });
 }
 
-/// 💾 Render the disk usage panel as a selectable, sortable table with I/O sparklines.
+/// 💾 Render the disk usage panel as a selectable, sortable table.
 ///
 /// Each row shows: Device | Mount | FS | Kind | Size | Used | Avail | Use% | [bar] | R/s | W/s
-/// Below the table, per-device sparklines show read/write I/O history.
 pub fn render_disks(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     disks: &[DiskSnapshot],
-    disk_read_history: &[(String, VecDeque<u64>)],
-    disk_write_history: &[(String, VecDeque<u64>)],
     state: &mut DiskTableState,
 ) {
     // Sort a local copy
@@ -201,46 +203,7 @@ pub fn render_disks(
         return;
     }
 
-    // Determine how many disks have I/O history for sparklines
-    let sparkline_disk_count = sorted_disks
-        .iter()
-        .filter(|d| {
-            disk_read_history
-                .iter()
-                .any(|(name, h)| name == &d.name && !h.is_empty())
-                || disk_write_history
-                    .iter()
-                    .any(|(name, h)| name == &d.name && !h.is_empty())
-        })
-        .count();
-
-    // Split area: table on top, sparklines below (2 rows per disk: read + write)
-    let sparkline_height = if sparkline_disk_count > 0 {
-        (sparkline_disk_count as u16 * 2).min(area.height / 3)
-    } else {
-        0
-    };
-
-    let chunks = Layout::vertical([
-        Constraint::Min(4),                   // Table
-        Constraint::Length(sparkline_height), // Sparklines
-    ])
-    .split(area);
-
-    // ─── Disk table ──────────────────────────────────────
-    render_disk_table(frame, chunks[0], theme, &sorted_disks, state);
-
-    // ─── I/O Sparklines ──────────────────────────────────
-    if sparkline_height > 0 {
-        render_disk_sparklines(
-            frame,
-            chunks[1],
-            theme,
-            &sorted_disks,
-            disk_read_history,
-            disk_write_history,
-        );
-    }
+    render_disk_table(frame, area, theme, &sorted_disks, state);
 }
 
 /// Render just the disk table (no sparklines).
@@ -365,103 +328,164 @@ fn render_disk_table(
     frame.render_stateful_widget(table, area, &mut state.table_state);
 }
 
-/// Render per-device I/O sparklines (read in disk_read color, write in disk_write color).
-fn render_disk_sparklines(
+/// 📈 Render I/O line chart for the currently selected disk.
+///
+/// Shows read (disk_read color) and write (disk_write color) throughput as
+/// dual-line Chart widgets using the history ring buffers from the collector.
+/// Only rendered in the full-screen Disk view.
+pub fn render_disk_io_chart(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     disks: &[DiskSnapshot],
     disk_read_history: &[(String, VecDeque<u64>)],
     disk_write_history: &[(String, VecDeque<u64>)],
+    state: &DiskTableState,
 ) {
-    // Collect disks that have history data
-    let active_disks: Vec<&DiskSnapshot> = disks
-        .iter()
-        .filter(|d| {
-            disk_read_history
-                .iter()
-                .any(|(name, h)| name == &d.name && !h.is_empty())
-                || disk_write_history
-                    .iter()
-                    .any(|(name, h)| name == &d.name && !h.is_empty())
-        })
-        .collect();
+    // Find the selected disk name.
+    let selected_disk = state.table_state.selected().and_then(|idx| {
+        // We need to re-sort to match what the table shows.
+        let mut sorted = disks.to_vec();
+        sort_disks(&mut sorted, state.sort_field, state.sort_ascending);
+        sorted.get(idx).map(|d| d.name.clone())
+    });
 
-    if active_disks.is_empty() {
+    let disk_name = match selected_disk {
+        Some(name) => name,
+        None => {
+            let block = Block::default()
+                .title(Line::from(vec![Span::styled(
+                    " 📈 I/O — select a disk ",
+                    Style::default()
+                        .fg(theme.title)
+                        .add_modifier(Modifier::BOLD),
+                )]))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(theme.border_style());
+            frame.render_widget(block, area);
+            return;
+        }
+    };
+
+    // Look up history for this disk.
+    let read_hist: Vec<u64> = disk_read_history
+        .iter()
+        .find(|(name, _)| name == &disk_name)
+        .map(|(_, h)| h.iter().copied().collect())
+        .unwrap_or_default();
+
+    let write_hist: Vec<u64> = disk_write_history
+        .iter()
+        .find(|(name, _)| name == &disk_name)
+        .map(|(_, h)| h.iter().copied().collect())
+        .unwrap_or_default();
+
+    if read_hist.is_empty() && write_hist.is_empty() {
+        let block = Block::default()
+            .title(Line::from(vec![Span::styled(
+                format!(" 📈 I/O: {} — no data yet ", disk_name),
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            )]))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(theme.border_style());
+        frame.render_widget(block, area);
         return;
     }
 
-    // Two rows per disk: read sparkline + write sparkline
-    let constraints: Vec<Constraint> = active_disks
+    // Convert to (f64, f64) data points for the Chart widget.
+    let read_data: Vec<(f64, f64)> = read_hist
         .iter()
-        .flat_map(|_| [Constraint::Length(1), Constraint::Length(1)])
+        .enumerate()
+        .map(|(i, &v)| (i as f64, v as f64))
         .collect();
 
-    let chunks = Layout::vertical(constraints).split(area);
+    let write_data: Vec<(f64, f64)> = write_hist
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (i as f64, v as f64))
+        .collect();
 
-    // Compute label column width from longest device name.
-    // Format is " R:{name} " / " W:{name} ", so width = 4 + name.len() + 1.
-    let max_name_len = active_disks.iter().map(|d| d.name.len()).max().unwrap_or(4);
-    let label_width = (max_name_len + 5) as u16; // " R:" + name + " "
+    // Determine axis bounds.
+    let max_len = read_data.len().max(write_data.len()) as f64;
+    let max_val = read_hist
+        .iter()
+        .chain(write_hist.iter())
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
 
-    let mut chunk_idx = 0;
+    // Format the current read/write rates for the title.
+    let current_read = read_hist.last().copied().unwrap_or(0);
+    let current_write = write_hist.last().copied().unwrap_or(0);
 
-    for disk in &active_disks {
-        let read_hist = disk_read_history
-            .iter()
-            .find(|(name, _)| name == &disk.name)
-            .map(|(_, h)| h);
-        let write_hist = disk_write_history
-            .iter()
-            .find(|(name, _)| name == &disk.name)
-            .map(|(_, h)| h);
+    let title_str = format!(
+        " 📈 I/O: {} — R: {} W: {} ",
+        disk_name,
+        crate::theme::format_bytes_rate(current_read),
+        crate::theme::format_bytes_rate(current_write),
+    );
 
-        if chunk_idx + 1 >= chunks.len() {
-            break;
-        }
+    let block = Block::default()
+        .title(Line::from(vec![Span::styled(
+            title_str,
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        )]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
 
-        // Read sparkline
-        if let Some(hist) = read_hist {
-            let data: Vec<u64> = hist.iter().copied().collect();
-            let label_str = format!(" R:{} ", disk.name);
-            let sparkline = Sparkline::default()
-                .data(&data)
-                .style(Style::default().fg(theme.disk_read));
-            let label = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-                label_str,
-                Style::default()
-                    .fg(theme.disk_read)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            let row_chunks =
-                Layout::horizontal([Constraint::Length(label_width), Constraint::Min(4)])
-                    .split(chunks[chunk_idx]);
-            frame.render_widget(label, row_chunks[0]);
-            frame.render_widget(sparkline, row_chunks[1]);
-        }
-        chunk_idx += 1;
+    // Y-axis label: show max throughput.
+    let y_max_label = crate::theme::format_bytes_rate(max_val as u64);
 
-        // Write sparkline
-        if let Some(hist) = write_hist {
-            let data: Vec<u64> = hist.iter().copied().collect();
-            let label_str = format!(" W:{} ", disk.name);
-            let sparkline = Sparkline::default()
-                .data(&data)
-                .style(Style::default().fg(theme.disk_write));
-            let label = ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-                label_str,
-                Style::default()
-                    .fg(theme.disk_write)
-                    .add_modifier(Modifier::BOLD),
-            )));
-            let row_chunks =
-                Layout::horizontal([Constraint::Length(label_width), Constraint::Min(4)])
-                    .split(chunks[chunk_idx]);
-            frame.render_widget(label, row_chunks[0]);
-            frame.render_widget(sparkline, row_chunks[1]);
-        }
-        chunk_idx += 1;
+    let mut datasets = Vec::new();
+
+    if !read_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("Read")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(theme.disk_read))
+                .data(&read_data),
+        );
     }
+
+    if !write_data.is_empty() {
+        datasets.push(
+            Dataset::default()
+                .name("Write")
+                .marker(symbols::Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(theme.disk_write))
+                .data(&write_data),
+        );
+    }
+
+    let chart = Chart::new(datasets)
+        .block(block)
+        .x_axis(
+            Axis::default()
+                .bounds([0.0, max_len])
+                .style(Style::default().fg(theme.fg_dim)),
+        )
+        .y_axis(
+            Axis::default()
+                .labels(vec![
+                    Span::styled("0", Style::default().fg(theme.fg_dim)),
+                    Span::styled(y_max_label, Style::default().fg(theme.fg_dim)),
+                ])
+                .bounds([0.0, max_val])
+                .style(Style::default().fg(theme.fg_dim)),
+        );
+
+    frame.render_widget(chart, area);
 }
 
 #[cfg(test)]

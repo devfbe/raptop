@@ -980,8 +980,6 @@ impl App {
             right_rows[1],
             &self.theme,
             &self.snapshot.disks,
-            &self.collector.disk_read_history,
-            &self.collector.disk_write_history,
             &mut self.disk_state,
         );
 
@@ -1049,7 +1047,7 @@ impl App {
         memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
     }
 
-    /// Draw full-screen disk detail view.
+    /// Draw full-screen disk detail view with I/O line chart for selected disk.
     fn draw_disk_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
 
@@ -1065,14 +1063,29 @@ impl App {
             self.snapshot.processes.len(),
         );
 
+        // Split body: disk table on top, I/O line chart below.
+        let body_chunks = Layout::vertical([
+            Constraint::Min(6),     // Disk table
+            Constraint::Length(12), // I/O chart
+        ])
+        .split(chunks[1]);
+
         disk::render_disks(
             frame,
-            chunks[1],
+            body_chunks[0],
+            &self.theme,
+            &self.snapshot.disks,
+            &mut self.disk_state,
+        );
+
+        disk::render_disk_io_chart(
+            frame,
+            body_chunks[1],
             &self.theme,
             &self.snapshot.disks,
             &self.collector.disk_read_history,
             &self.collector.disk_write_history,
-            &mut self.disk_state,
+            &self.disk_state,
         );
     }
 
