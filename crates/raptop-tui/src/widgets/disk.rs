@@ -52,6 +52,9 @@ use raptop_core::models::DiskSnapshot;
 
 use crate::theme::{format_bytes, format_bytes_rate, Theme};
 
+/// Total number of columns in the disk table.
+const DISK_COLUMN_COUNT: usize = 12;
+
 /// Sort fields available for the disk table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiskSortField {
@@ -101,6 +104,9 @@ pub struct DiskTableState {
     pub sort_ascending: bool,
     /// Total visible rows.
     pub visible_count: usize,
+    /// Horizontal scroll offset — number of columns to skip from the left.
+    /// The first column (Device) is always pinned.
+    pub column_offset: usize,
 }
 
 impl DiskTableState {
@@ -144,6 +150,22 @@ impl DiskTableState {
     /// Toggle sort direction.
     pub fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
+    }
+
+    /// Scroll the table one column to the right.
+    ///
+    /// The first column (Device) is pinned. Max offset keeps at least
+    /// the pinned column + one data column visible.
+    pub fn scroll_right(&mut self) {
+        let max = DISK_COLUMN_COUNT.saturating_sub(2);
+        if self.column_offset < max {
+            self.column_offset += 1;
+        }
+    }
+
+    /// Scroll the table one column to the left.
+    pub fn scroll_left(&mut self) {
+        self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
 
@@ -222,15 +244,26 @@ fn render_disk_table(
 ) {
     // Sort indicator in title
     let arrow = if state.sort_ascending { "▲" } else { "▼" };
-    let title_str = format!(" 💾 Disks [{}{} ] ", arrow, state.sort_field.label());
+
+    let mut title_spans = vec![Span::styled(
+        format!(" 💾 Disks [{}{} ] ", arrow, state.sort_field.label()),
+        Style::default()
+            .fg(theme.title)
+            .add_modifier(Modifier::BOLD),
+    )];
+
+    // Horizontal scroll indicator
+    if state.column_offset > 0 {
+        title_spans.push(Span::styled(
+            format!("◀{}/{}▶ ", state.column_offset + 1, DISK_COLUMN_COUNT - 1),
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     let block = Block::default()
-        .title(Line::from(vec![Span::styled(
-            title_str,
-            Style::default()
-                .fg(theme.title)
-                .add_modifier(Modifier::BOLD),
-        )]))
+        .title(Line::from(title_spans))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(if is_focused {
@@ -239,18 +272,42 @@ fn render_disk_table(
             theme.border_style()
         });
 
-    let header_labels = [
+    let all_header_labels = [
         "Device", "Mount", "FS", "Kind", "Size", "Used", "Avail", "Use%", "Bar", "Read", "Write",
         "Inode%",
     ];
 
-    let header_cells = header_labels.iter().map(|h| {
-        Cell::from(*h).style(
-            Style::default()
-                .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD),
-        )
-    });
+    let all_widths: [Constraint; DISK_COLUMN_COUNT] = [
+        Constraint::Min(8),     // Device
+        Constraint::Min(10),    // Mount
+        Constraint::Length(5),  // FS
+        Constraint::Length(4),  // Kind
+        Constraint::Length(9),  // Size
+        Constraint::Length(9),  // Used
+        Constraint::Length(9),  // Avail
+        Constraint::Length(6),  // Use%
+        Constraint::Length(10), // Bar
+        Constraint::Min(12),    // Read
+        Constraint::Min(12),    // Write
+        Constraint::Length(7),  // Inode%
+    ];
+
+    // Apply horizontal scrolling: pin first column (Device), skip column_offset from the rest
+    let offset = state.column_offset.min(DISK_COLUMN_COUNT.saturating_sub(2));
+    let visible_columns: Vec<usize> = std::iter::once(0)
+        .chain((1 + offset)..DISK_COLUMN_COUNT)
+        .collect();
+
+    let header_cells: Vec<Cell> = visible_columns
+        .iter()
+        .map(|&i| {
+            Cell::from(all_header_labels[i]).style(
+                Style::default()
+                    .fg(theme.proc_header)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect();
 
     let header = Row::new(header_cells).height(1);
 
@@ -298,14 +355,16 @@ fn render_disk_table(
             let empty = bar_width.saturating_sub(filled);
             let bar = format!("{}{}", "█".repeat(filled), "░".repeat(empty));
 
-            Row::new(vec![
+            // Build all 12 cells
+            let all_cells: Vec<Cell> = vec![
                 Cell::from(disk.name.as_str()).style(Style::default().fg(theme.fg)),
                 Cell::from(disk.mount_point.as_str()).style(Style::default().fg(theme.fg)),
                 Cell::from(disk.fs_type.as_str()).style(Style::default().fg(theme.fg_dim)),
                 Cell::from(kind_str).style(Style::default().fg(kind_color)),
                 Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
                 Cell::from(format_bytes(disk.used_bytes())).style(Style::default().fg(color)),
-                Cell::from(format_bytes(disk.available_bytes)).style(Style::default().fg(theme.fg)),
+                Cell::from(format_bytes(disk.available_bytes))
+                    .style(Style::default().fg(theme.fg)),
                 Cell::from(format!("{:.1}%", pct))
                     .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
                 Cell::from(bar).style(Style::default().fg(color)),
@@ -331,24 +390,19 @@ fn render_disk_table(
                     };
                     Cell::from(inode_text).style(Style::default().fg(inode_color))
                 },
-            ])
+            ];
+
+            // Select only visible columns
+            let visible_cells: Vec<Cell> = visible_columns
+                .iter()
+                .map(|&i| all_cells[i].clone())
+                .collect();
+
+            Row::new(visible_cells)
         })
         .collect();
 
-    let widths = [
-        Constraint::Min(8),     // Device
-        Constraint::Min(10),    // Mount
-        Constraint::Length(5),  // FS
-        Constraint::Length(4),  // Kind
-        Constraint::Length(9),  // Size
-        Constraint::Length(9),  // Used
-        Constraint::Length(9),  // Avail
-        Constraint::Length(6),  // Use%
-        Constraint::Length(10), // Bar
-        Constraint::Min(12),    // Read
-        Constraint::Min(12),    // Write
-        Constraint::Length(7),  // Inode%
-    ];
+    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
 
     let table = Table::new(rows, widths)
         .header(header)

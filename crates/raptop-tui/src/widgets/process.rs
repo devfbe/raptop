@@ -48,6 +48,9 @@ use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
 
 use crate::theme::{format_bytes, format_cpu_time, Theme};
 
+/// Total number of columns in the process table.
+const PROCESS_COLUMN_COUNT: usize = 14;
+
 /// 📋 State for the process table widget.
 ///
 /// Tracks selection index, scroll position, sort configuration,
@@ -76,6 +79,9 @@ pub struct ProcessTableState {
     /// PID of the currently tracked (selected) process.
     /// Used to restore selection after re-sort.
     pub tracked_pid: Option<u32>,
+    /// Horizontal scroll offset — number of columns to skip from the left.
+    /// The first column (PID) is always pinned.
+    pub column_offset: usize,
 }
 
 impl Default for ProcessTableState {
@@ -88,6 +94,7 @@ impl Default for ProcessTableState {
             filter_active: false,
             visible_count: 0,
             tracked_pid: None,
+            column_offset: 0,
         }
     }
 }
@@ -239,11 +246,32 @@ impl ProcessTableState {
             };
         }
     }
+
+    /// Scroll the table one column to the right (increase column offset).
+    ///
+    /// The first column (PID) is always pinned, so `column_offset` applies
+    /// to columns 1..N. The maximum offset is `total_columns - 2` so at
+    /// least the pinned column + one data column remain visible.
+    pub fn scroll_right(&mut self) {
+        // 14 total columns, first is pinned → 13 scrollable, max offset = 12
+        let max = PROCESS_COLUMN_COUNT.saturating_sub(2);
+        if self.column_offset < max {
+            self.column_offset += 1;
+        }
+    }
+
+    /// Scroll the table one column to the left (decrease column offset).
+    pub fn scroll_left(&mut self) {
+        self.column_offset = self.column_offset.saturating_sub(1);
+    }
 }
 
 /// 📋 Render the process table.
 ///
 /// The `processes` slice should already be sorted and filtered.
+/// Supports horizontal scrolling: the first column (PID) is always
+/// pinned, while `state.column_offset` controls how many of the
+/// remaining columns are hidden on the left.
 pub fn render_processes(
     frame: &mut Frame,
     area: Rect,
@@ -282,6 +310,16 @@ pub fn render_processes(
             Style::default().fg(theme.fg_highlight),
         ),
     ];
+
+    // Horizontal scroll indicator
+    if state.column_offset > 0 {
+        title_spans.push(Span::styled(
+            format!("◀{}/{}▶ ", state.column_offset + 1, PROCESS_COLUMN_COUNT - 1),
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     if !state.filter.is_empty() {
         title_spans.push(Span::styled("Filter: ", Style::default().fg(theme.fg_dim)));
@@ -389,6 +427,13 @@ pub fn render_processes(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("everse ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            "◀▶",
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("scroll ", Style::default().fg(theme.fg_dim)),
     ]);
 
     let block = Block::default()
@@ -402,8 +447,8 @@ pub fn render_processes(
             theme.border_style()
         });
 
-    // Column headers
-    let columns = [
+    // --- Column definitions (all 14 columns) ---
+    let all_columns: [(&str, ProcessSortField); PROCESS_COLUMN_COUNT] = [
         ("PID", ProcessSortField::Pid),
         ("User", ProcessSortField::User),
         ("State", ProcessSortField::State),
@@ -420,19 +465,46 @@ pub fn render_processes(
         ("Command", ProcessSortField::Command),
     ];
 
-    let header_cells = columns.iter().map(|(label, sort_field)| {
-        let is_active = state.sort_field == *sort_field;
-        let style = if is_active {
-            Style::default()
-                .fg(theme.fg_highlight)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            Style::default()
-                .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD)
-        };
-        Cell::from(*label).style(style)
-    });
+    let all_widths: [Constraint; PROCESS_COLUMN_COUNT] = [
+        Constraint::Length(7),  // PID
+        Constraint::Length(8),  // User
+        Constraint::Length(5),  // State
+        Constraint::Length(6),  // CPU%
+        Constraint::Length(6),  // MEM%
+        Constraint::Length(9),  // MEM
+        Constraint::Length(9),  // VIRT
+        Constraint::Length(4),  // THR
+        Constraint::Length(9),  // Time
+        Constraint::Length(9),  // Read
+        Constraint::Length(9),  // Write
+        Constraint::Length(9),  // Swap
+        Constraint::Length(15), // Name
+        Constraint::Min(20),    // Command
+    ];
+
+    // Apply horizontal scrolling: pin first column, skip `column_offset` from the rest
+    let offset = state.column_offset.min(PROCESS_COLUMN_COUNT.saturating_sub(2));
+    let visible_columns: Vec<usize> = std::iter::once(0)
+        .chain((1 + offset)..PROCESS_COLUMN_COUNT)
+        .collect();
+
+    let header_cells: Vec<Cell> = visible_columns
+        .iter()
+        .map(|&i| {
+            let (label, sort_field) = all_columns[i];
+            let is_active = state.sort_field == sort_field;
+            let style = if is_active {
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::default()
+                    .fg(theme.proc_header)
+                    .add_modifier(Modifier::BOLD)
+            };
+            Cell::from(label).style(style)
+        })
+        .collect();
 
     let header = Row::new(header_cells).height(1);
 
@@ -452,7 +524,8 @@ pub fn render_processes(
             proc.name.clone()
         };
 
-        Row::new(vec![
+        // Build all 14 cells
+        let all_cells: Vec<Cell> = vec![
             Cell::from(proc.pid.to_string())
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg).add_modifier(dim)),
@@ -552,27 +625,20 @@ pub fn render_processes(
                     })
                     .add_modifier(dim),
             ),
-            Cell::from(truncate_command(&proc.command, 40))
+            Cell::from(proc.command.as_str())
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-        ])
+        ];
+
+        // Select only visible columns
+        let visible_cells: Vec<Cell> = visible_columns
+            .iter()
+            .map(|&i| all_cells[i].clone())
+            .collect();
+
+        Row::new(visible_cells)
     });
 
-    let widths = [
-        Constraint::Length(7),  // PID
-        Constraint::Length(8),  // User
-        Constraint::Length(5),  // State
-        Constraint::Length(6),  // CPU%
-        Constraint::Length(6),  // MEM%
-        Constraint::Length(9),  // MEM
-        Constraint::Length(9),  // VIRT
-        Constraint::Length(4),  // THR
-        Constraint::Length(9),  // Time
-        Constraint::Length(9),  // Read
-        Constraint::Length(9),  // Write
-        Constraint::Length(9),  // Swap
-        Constraint::Length(15), // Name
-        Constraint::Min(20),    // Command
-    ];
+    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
 
     let table = Table::new(rows, widths)
         .header(header)
@@ -582,14 +648,6 @@ pub fn render_processes(
     frame.render_stateful_widget(table, area, &mut state.table_state);
 }
 
-/// Truncate a command string for display, adding "..." if needed.
-fn truncate_command(cmd: &str, max_len: usize) -> String {
-    if cmd.len() <= max_len {
-        cmd.to_string()
-    } else {
-        format!("{}...", &cmd[..max_len.saturating_sub(3)])
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -657,12 +715,35 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate_command() {
-        assert_eq!(truncate_command("short", 10), "short");
-        assert_eq!(
-            truncate_command("this is a very long command", 15),
-            "this is a ve..."
-        );
+    fn test_scroll_right_left() {
+        let mut state = ProcessTableState::default();
+        assert_eq!(state.column_offset, 0);
+
+        state.scroll_right();
+        assert_eq!(state.column_offset, 1);
+
+        state.scroll_right();
+        assert_eq!(state.column_offset, 2);
+
+        state.scroll_left();
+        assert_eq!(state.column_offset, 1);
+
+        state.scroll_left();
+        assert_eq!(state.column_offset, 0);
+
+        // Cannot go below 0
+        state.scroll_left();
+        assert_eq!(state.column_offset, 0);
+    }
+
+    #[test]
+    fn test_scroll_right_max() {
+        let mut state = ProcessTableState::default();
+        // Max offset is PROCESS_COLUMN_COUNT - 2 = 12
+        for _ in 0..20 {
+            state.scroll_right();
+        }
+        assert_eq!(state.column_offset, PROCESS_COLUMN_COUNT - 2);
     }
 
     #[test]

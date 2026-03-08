@@ -16,6 +16,9 @@ use raptop_core::models::Container;
 
 use crate::theme::{format_bytes, Theme};
 
+/// Total number of columns in the containers table.
+const DOCKER_COLUMN_COUNT: usize = 9;
+
 /// 📦 State for the containers view.
 #[derive(Debug, Default)]
 pub struct DockerState {
@@ -23,6 +26,9 @@ pub struct DockerState {
     pub table_state: TableState,
     /// Total visible containers.
     pub visible_count: usize,
+    /// Horizontal scroll offset — number of columns to skip from the left.
+    /// The first column (State) is always pinned.
+    pub column_offset: usize,
 }
 
 impl DockerState {
@@ -56,6 +62,19 @@ impl DockerState {
     pub fn selected_container_id(&self, containers: &[Container]) -> Option<String> {
         let idx = self.table_state.selected()?;
         containers.get(idx).map(|c| c.id.clone())
+    }
+
+    /// Scroll the table one column to the right.
+    pub fn scroll_right(&mut self) {
+        let max = DOCKER_COLUMN_COUNT.saturating_sub(2);
+        if self.column_offset < max {
+            self.column_offset += 1;
+        }
+    }
+
+    /// Scroll the table one column to the left.
+    pub fn scroll_left(&mut self) {
+        self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
 
@@ -114,17 +133,38 @@ pub fn render_docker(
         return;
     }
 
-    let header_cells = [
+    let all_header_labels = [
         "State", "Runtime", "ID", "Name", "Image", "CPU%", "Memory", "Mem%", "PIDs",
-    ]
-    .iter()
-    .map(|h| {
-        Cell::from(*h).style(
-            Style::default()
-                .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD),
-        )
-    });
+    ];
+
+    let all_widths: [Constraint; DOCKER_COLUMN_COUNT] = [
+        Constraint::Length(14), // State (icon + text)
+        Constraint::Length(11), // Runtime (icon + text)
+        Constraint::Length(13), // ID
+        Constraint::Min(12),    // Name
+        Constraint::Min(15),    // Image
+        Constraint::Length(7),  // CPU%
+        Constraint::Length(9),  // Memory
+        Constraint::Length(6),  // Mem%
+        Constraint::Length(5),  // PIDs
+    ];
+
+    // Apply horizontal scrolling: pin first column (State)
+    let offset = state.column_offset.min(DOCKER_COLUMN_COUNT.saturating_sub(2));
+    let visible_columns: Vec<usize> = std::iter::once(0)
+        .chain((1 + offset)..DOCKER_COLUMN_COUNT)
+        .collect();
+
+    let header_cells: Vec<Cell> = visible_columns
+        .iter()
+        .map(|&i| {
+            Cell::from(all_header_labels[i]).style(
+                Style::default()
+                    .fg(theme.proc_header)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect();
 
     let header = Row::new(header_cells).height(1);
 
@@ -146,7 +186,7 @@ pub fn render_docker(
         let cpu_color = theme.cpu_color_for_percent(c.cpu_percent);
         let mem_pct = c.memory_percent();
 
-        Row::new(vec![
+        let all_cells: Vec<Cell> = vec![
             Cell::from(format!("{} {}", c.state.icon(), c.state))
                 .style(Style::default().fg(state_color)),
             Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
@@ -168,20 +208,17 @@ pub fn render_docker(
             })
             .style(Style::default().fg(theme.fg_dim)),
             Cell::from(c.pids.to_string()).style(Style::default().fg(theme.fg)),
-        ])
+        ];
+
+        let visible_cells: Vec<Cell> = visible_columns
+            .iter()
+            .map(|&i| all_cells[i].clone())
+            .collect();
+
+        Row::new(visible_cells)
     });
 
-    let widths = [
-        Constraint::Length(14), // State (icon + text)
-        Constraint::Length(11), // Runtime (icon + text)
-        Constraint::Length(13), // ID
-        Constraint::Min(12),    // Name
-        Constraint::Min(15),    // Image
-        Constraint::Length(7),  // CPU%
-        Constraint::Length(9),  // Memory
-        Constraint::Length(6),  // Mem%
-        Constraint::Length(5),  // PIDs
-    ];
+    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
 
     let table = Table::new(rows, widths)
         .header(header)

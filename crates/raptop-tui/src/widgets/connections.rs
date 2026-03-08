@@ -49,6 +49,9 @@ use raptop_core::models::{NetConnection, NetState};
 
 use crate::theme::Theme;
 
+/// Total number of columns in the connections table.
+const CONNECTIONS_COLUMN_COUNT: usize = 10;
+
 /// Sort fields available for the connections table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConnectionsSortField {
@@ -110,6 +113,9 @@ pub struct ConnectionsState {
     pub sort_field: ConnectionsSortField,
     /// Sort ascending (true) or descending (false).
     pub sort_ascending: bool,
+    /// Horizontal scroll offset — number of columns to skip from the left.
+    /// The first column (Proto) is always pinned.
+    pub column_offset: usize,
 }
 
 impl ConnectionsState {
@@ -147,6 +153,19 @@ impl ConnectionsState {
     /// Toggle sort direction.
     pub fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
+    }
+
+    /// Scroll the table one column to the right.
+    pub fn scroll_right(&mut self) {
+        let max = CONNECTIONS_COLUMN_COUNT.saturating_sub(2);
+        if self.column_offset < max {
+            self.column_offset += 1;
+        }
+    }
+
+    /// Scroll the table one column to the left.
+    pub fn scroll_left(&mut self) {
+        self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
 
@@ -263,7 +282,7 @@ pub fn render_connections(
         return;
     }
 
-    let header_cells = [
+    let all_header_labels = [
         "Proto",
         "Local Address",
         "Port",
@@ -274,15 +293,37 @@ pub fn render_connections(
         "TxQ",
         "PID",
         "Process",
-    ]
-    .iter()
-    .map(|h| {
-        Cell::from(*h).style(
-            Style::default()
-                .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD),
-        )
-    });
+    ];
+
+    let all_widths: [Constraint; CONNECTIONS_COLUMN_COUNT] = [
+        Constraint::Length(5),  // Proto
+        Constraint::Min(12),    // Local Addr
+        Constraint::Length(6),  // Local Port
+        Constraint::Min(12),    // Remote Addr
+        Constraint::Length(6),  // Remote Port
+        Constraint::Length(12), // State
+        Constraint::Length(6),  // RxQ
+        Constraint::Length(6),  // TxQ
+        Constraint::Length(7),  // PID
+        Constraint::Min(10),    // Process
+    ];
+
+    // Apply horizontal scrolling: pin first column (Proto)
+    let offset = state.column_offset.min(CONNECTIONS_COLUMN_COUNT.saturating_sub(2));
+    let visible_columns: Vec<usize> = std::iter::once(0)
+        .chain((1 + offset)..CONNECTIONS_COLUMN_COUNT)
+        .collect();
+
+    let header_cells: Vec<Cell> = visible_columns
+        .iter()
+        .map(|&i| {
+            Cell::from(all_header_labels[i]).style(
+                Style::default()
+                    .fg(theme.proc_header)
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect();
 
     let header = Row::new(header_cells).height(1);
 
@@ -314,7 +355,7 @@ pub fn render_connections(
                 theme.fg_dim
             };
 
-            Row::new(vec![
+            let all_cells: Vec<Cell> = vec![
                 Cell::from(conn.protocol.to_string())
                     .style(Style::default().fg(theme.fg_highlight)),
                 Cell::from(conn.local_addr.as_str()).style(Style::default().fg(theme.fg)),
@@ -346,22 +387,18 @@ pub fn render_connections(
                 ),
                 Cell::from(pid_str).style(Style::default().fg(theme.fg_dim)),
                 Cell::from(name_str).style(Style::default().fg(theme.fg)),
-            ])
+            ];
+
+            let visible_cells: Vec<Cell> = visible_columns
+                .iter()
+                .map(|&i| all_cells[i].clone())
+                .collect();
+
+            Row::new(visible_cells)
         })
         .collect();
 
-    let widths = [
-        Constraint::Length(5),  // Proto
-        Constraint::Min(12),    // Local Addr
-        Constraint::Length(6),  // Local Port
-        Constraint::Min(12),    // Remote Addr
-        Constraint::Length(6),  // Remote Port
-        Constraint::Length(12), // State
-        Constraint::Length(6),  // RxQ
-        Constraint::Length(6),  // TxQ
-        Constraint::Length(7),  // PID
-        Constraint::Min(10),    // Process
-    ];
+    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
 
     let table = Table::new(rows, widths)
         .header(header)

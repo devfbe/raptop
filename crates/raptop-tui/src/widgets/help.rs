@@ -74,6 +74,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Section("Navigation"),
         HelpEntry::Binding("↑/k", "Move selection up"),
         HelpEntry::Binding("↓/j", "Move selection down"),
+        HelpEntry::Binding("←/→", "Scroll table columns left/right"),
         HelpEntry::Binding("Home/g", "Jump to first item"),
         HelpEntry::Binding("End/G", "Jump to last item"),
         HelpEntry::Binding("Enter", "Drill into process/container detail"),

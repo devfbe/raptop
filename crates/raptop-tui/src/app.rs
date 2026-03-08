@@ -610,6 +610,34 @@ impl App {
                 _ => self.process_state.select_last(),
             },
 
+            // ─── Horizontal scroll: Left/Right ───────────────
+            KeyCode::Left => match self.view {
+                View::Connections => self.connections_state.scroll_left(),
+                View::Docker => self.docker_state.scroll_left(),
+                View::Network => self.network_state.scroll_left(),
+                View::Disk => self.disk_state.scroll_left(),
+                View::Dashboard => match self.focused_panel {
+                    DashboardPanel::Process => self.process_state.scroll_left(),
+                    DashboardPanel::Disk => self.disk_state.scroll_left(),
+                    DashboardPanel::Network => self.network_state.scroll_left(),
+                },
+                View::Process => self.process_state.scroll_left(),
+                _ => {}
+            },
+            KeyCode::Right => match self.view {
+                View::Connections => self.connections_state.scroll_right(),
+                View::Docker => self.docker_state.scroll_right(),
+                View::Network => self.network_state.scroll_right(),
+                View::Disk => self.disk_state.scroll_right(),
+                View::Dashboard => match self.focused_panel {
+                    DashboardPanel::Process => self.process_state.scroll_right(),
+                    DashboardPanel::Disk => self.disk_state.scroll_right(),
+                    DashboardPanel::Network => self.network_state.scroll_right(),
+                },
+                View::Process => self.process_state.scroll_right(),
+                _ => {}
+            },
+
             // ─── Cgroup expand/collapse ──────────────────────
             KeyCode::Char('e') if self.view == View::CgroupExplorer => {
                 self.cgroup_state.expand_all();

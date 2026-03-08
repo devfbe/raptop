@@ -51,6 +51,9 @@ use raptop_core::models::NetworkSnapshot;
 
 use crate::theme::{format_bytes, format_bytes_rate, Theme};
 
+/// Total number of columns in the network table.
+const NETWORK_COLUMN_COUNT: usize = 9;
+
 /// Sort fields available for the network table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkSortField {
@@ -100,6 +103,9 @@ pub struct NetworkTableState {
     pub sort_ascending: bool,
     /// Total visible rows.
     pub visible_count: usize,
+    /// Horizontal scroll offset — number of columns to skip from the left.
+    /// The first column (Interface) is always pinned.
+    pub column_offset: usize,
 }
 
 impl NetworkTableState {
@@ -143,6 +149,19 @@ impl NetworkTableState {
     /// Toggle sort direction.
     pub fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
+    }
+
+    /// Scroll the table one column to the right.
+    pub fn scroll_right(&mut self) {
+        let max = NETWORK_COLUMN_COUNT.saturating_sub(2);
+        if self.column_offset < max {
+            self.column_offset += 1;
+        }
+    }
+
+    /// Scroll the table one column to the left.
+    pub fn scroll_left(&mut self) {
+        self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
 
@@ -266,20 +285,42 @@ pub fn render_network(
         ("Drops", NetworkSortField::RxRate),   // no own sort
     ];
 
-    let header_cells = column_defs.iter().map(|(label, sort_field)| {
-        let is_active = state.sort_field == *sort_field
-            && !["Pkts RX", "Pkts TX", "Errs", "Drops"].contains(label);
-        let style = if is_active {
-            Style::default()
-                .fg(theme.fg_highlight)
-                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            Style::default()
-                .fg(theme.proc_header)
-                .add_modifier(Modifier::BOLD)
-        };
-        Cell::from(*label).style(style)
-    });
+    let all_widths: [Constraint; NETWORK_COLUMN_COUNT] = [
+        Constraint::Length(10), // Interface
+        Constraint::Length(10), // RX/s
+        Constraint::Length(10), // TX/s
+        Constraint::Length(10), // Total RX
+        Constraint::Length(10), // Total TX
+        Constraint::Length(9),  // Pkts RX
+        Constraint::Length(9),  // Pkts TX
+        Constraint::Length(6),  // Errs
+        Constraint::Length(6),  // Drops
+    ];
+
+    // Apply horizontal scrolling: pin first column (Interface)
+    let offset = state.column_offset.min(NETWORK_COLUMN_COUNT.saturating_sub(2));
+    let visible_columns: Vec<usize> = std::iter::once(0)
+        .chain((1 + offset)..NETWORK_COLUMN_COUNT)
+        .collect();
+
+    let header_cells: Vec<Cell> = visible_columns
+        .iter()
+        .map(|&i| {
+            let (label, sort_field) = column_defs[i];
+            let is_active = state.sort_field == sort_field
+                && !["Pkts RX", "Pkts TX", "Errs", "Drops"].contains(&label);
+            let style = if is_active {
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::default()
+                    .fg(theme.proc_header)
+                    .add_modifier(Modifier::BOLD)
+            };
+            Cell::from(label).style(style)
+        })
+        .collect();
 
     let header = Row::new(header_cells).height(1);
 
@@ -287,7 +328,7 @@ pub fn render_network(
         let total_errors = net.rx_errors + net.tx_errors;
         let total_drops = net.rx_drops + net.tx_drops;
 
-        Row::new(vec![
+        let all_cells: Vec<Cell> = vec![
             Cell::from(net.interface_name.as_str()).style(Style::default().fg(theme.fg_highlight)),
             Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
                 .style(Style::default().fg(theme.net_rx)),
@@ -307,20 +348,17 @@ pub fn render_network(
             } else {
                 theme.fg_dim
             })),
-        ])
+        ];
+
+        let visible_cells: Vec<Cell> = visible_columns
+            .iter()
+            .map(|&i| all_cells[i].clone())
+            .collect();
+
+        Row::new(visible_cells)
     });
 
-    let widths = [
-        Constraint::Length(10), // Interface
-        Constraint::Length(10), // RX/s
-        Constraint::Length(10), // TX/s
-        Constraint::Length(10), // Total RX
-        Constraint::Length(10), // Total TX
-        Constraint::Length(9),  // Pkts RX
-        Constraint::Length(9),  // Pkts TX
-        Constraint::Length(6),  // Errs
-        Constraint::Length(6),  // Drops
-    ];
+    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
 
     let table = Table::new(rows, widths)
         .header(header)
