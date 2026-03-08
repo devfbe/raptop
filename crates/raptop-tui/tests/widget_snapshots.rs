@@ -902,7 +902,8 @@ fn snapshot_process_detail_full() {
     };
 
     let output = render_to_string(100, 35, |frame| {
-        process_detail::render_process_detail(frame, frame.area(), &theme, &detail);
+        let mut state = process_detail::ProcessDetailState::default();
+        process_detail::render_process_detail(frame, frame.area(), &theme, &detail, &mut state);
     });
 
     insta::assert_snapshot!("process_detail_full", output);
@@ -919,7 +920,8 @@ fn snapshot_process_detail_minimal() {
     };
 
     let output = render_to_string(100, 35, |frame| {
-        process_detail::render_process_detail(frame, frame.area(), &theme, &detail);
+        let mut state = process_detail::ProcessDetailState::default();
+        process_detail::render_process_detail(frame, frame.area(), &theme, &detail, &mut state);
     });
 
     insta::assert_snapshot!("process_detail_minimal", output);

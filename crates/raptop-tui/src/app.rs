@@ -168,6 +168,8 @@ pub struct App {
 
     /// Cached process detail for the drill-down view.
     selected_process_detail: Option<ProcessDetail>,
+    /// Interactive state for the process detail view (env var navigation).
+    process_detail_state: process_detail::ProcessDetailState,
     /// Cached container detail for the container drill-down view.
     selected_container_detail: Option<ContainerDetail>,
     /// View to return to when pressing Esc from ProcessDetailView / ContainerDetailView.
@@ -225,6 +227,7 @@ impl App {
             disk_state: disk::DiskTableState::default(),
             focused_panel: DashboardPanel::default(),
             selected_process_detail: None,
+            process_detail_state: process_detail::ProcessDetailState::default(),
             selected_container_detail: None,
             previous_view: None,
             export_dir,
@@ -470,7 +473,10 @@ impl App {
 
             // ─── Process detail drill-down (Enter) ───────────
             KeyCode::Enter => {
-                if self.view == View::Process
+                if self.view == View::ProcessDetailView {
+                    // Toggle reveal of the selected env var
+                    self.process_detail_state.env_toggle_reveal();
+                } else if self.view == View::Process
                     || (self.view == View::Dashboard
                         && self.focused_panel == DashboardPanel::Process)
                 {
@@ -478,6 +484,7 @@ impl App {
                     if let Some(pid) = self.process_state.selected_pid(&sorted_procs) {
                         let detail = self.collector.collect_process_detail(pid);
                         self.selected_process_detail = Some(detail);
+                        self.process_detail_state.reset();
                         self.previous_view = Some(self.view);
                         self.view = View::ProcessDetailView;
                     }
@@ -520,6 +527,13 @@ impl App {
                 View::Docker => self.docker_state.select_next(),
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
+                View::ProcessDetailView => {
+                    let count = self
+                        .selected_process_detail
+                        .as_ref()
+                        .map_or(0, |d| d.environ.len());
+                    self.process_detail_state.env_down(count);
+                }
                 View::Dashboard => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_next(),
                     DashboardPanel::Disk => self.disk_state.select_next(),
@@ -533,6 +547,7 @@ impl App {
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
+                View::ProcessDetailView => self.process_detail_state.env_up(),
                 View::Dashboard => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_previous(),
                     DashboardPanel::Disk => self.disk_state.select_previous(),
@@ -1390,7 +1405,13 @@ impl App {
         );
 
         if let Some(ref detail) = self.selected_process_detail {
-            process_detail::render_process_detail(frame, chunks[1], &self.theme, detail);
+            process_detail::render_process_detail(
+                frame,
+                chunks[1],
+                &self.theme,
+                detail,
+                &mut self.process_detail_state,
+            );
         } else {
             let msg =
                 ratatui::widgets::Paragraph::new("No process selected. Press Esc to go back.")

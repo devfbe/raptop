@@ -27,6 +27,8 @@
 //! Rendered by the main TUI app when `AppState::mode == ViewMode::ProcessDetail`.
 //! The outer frame draws a double-bordered box with the PID in the title bar.
 
+use std::collections::HashSet;
+
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
@@ -39,6 +41,50 @@ use raptop_core::models::ProcessDetail;
 
 use crate::theme::{format_bytes, Theme};
 
+/// Interactive state for the process detail environment variable section.
+///
+/// Tracks the selected variable index, scroll offset, and which variables
+/// have had their values revealed via Enter.
+#[derive(Debug, Default)]
+pub struct ProcessDetailState {
+    /// Currently selected environment variable index.
+    pub(crate) env_selected: usize,
+    /// Scroll offset for the environment variable list.
+    pub(crate) env_scroll: usize,
+    /// Set of env var indices whose values have been revealed.
+    pub(crate) env_revealed: HashSet<usize>,
+}
+
+impl ProcessDetailState {
+    /// Move selection up in the env var list.
+    pub(crate) fn env_up(&mut self) {
+        self.env_selected = self.env_selected.saturating_sub(1);
+    }
+
+    /// Move selection down in the env var list, clamped to `max_idx`.
+    pub(crate) fn env_down(&mut self, count: usize) {
+        if count > 0 {
+            self.env_selected = (self.env_selected + 1).min(count - 1);
+        }
+    }
+
+    /// Toggle reveal of the currently selected env var value.
+    pub(crate) fn env_toggle_reveal(&mut self) {
+        if self.env_revealed.contains(&self.env_selected) {
+            self.env_revealed.remove(&self.env_selected);
+        } else {
+            self.env_revealed.insert(self.env_selected);
+        }
+    }
+
+    /// Reset state (e.g. when entering a new process detail).
+    pub(crate) fn reset(&mut self) {
+        self.env_selected = 0;
+        self.env_scroll = 0;
+        self.env_revealed.clear();
+    }
+}
+
 /// 🔍 Render the full process detail view.
 ///
 /// The view uses a content-adaptive layout:
@@ -47,8 +93,14 @@ use crate::theme::{format_bytes, Theme};
 /// - **Middle-left-bottom**: Cgroup memberships — adaptive to content
 /// - **Middle-right-top**: I/O stats, OOM gauge, FD gauge — fixed height
 /// - **Middle-right-bottom**: Namespace inodes — flexible
-/// - **Bottom**: Environment variable preview — adaptive to content
-pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+/// - **Bottom**: Environment variables — scrollable, values hidden until revealed
+pub fn render_process_detail(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    state: &mut ProcessDetailState,
+) {
     let outer_block = Block::default()
         .title(Line::from(vec![
             Span::styled(
@@ -79,8 +131,8 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
         return;
     }
 
-    // Adaptive environment height: at least 4, at most 8, sized to content
-    let environ_height = (detail.environ.len() + 3).clamp(4, 8) as u16;
+    // Adaptive environment height: at least 6, at most 14, sized to content
+    let environ_height = (detail.environ.len() + 3).clamp(6, 14) as u16;
 
     // Adaptive cgroup height: at least 4, sized to content + borders + header
     let cgroup_height = (detail.cgroups.len() + 3).max(4) as u16;
@@ -129,8 +181,8 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
     render_stats(frame, right_rows[0], theme, detail);
     render_namespaces(frame, right_rows[1], theme, detail);
 
-    // ─── Environment preview ─────────────────────────────────────
-    render_environ(frame, main_chunks[2], theme, detail);
+    // ─── Environment variables ─────────────────────────────────
+    render_environ(frame, main_chunks[2], theme, detail, state);
 }
 
 /// Render the process identity section (cmdline wraps, others truncate).
@@ -483,15 +535,37 @@ fn render_namespaces(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Proc
     frame.render_widget(table, area);
 }
 
-/// Render environment variable preview.
-fn render_environ(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+/// Render scrollable environment variable list with hidden values.
+///
+/// Variables are listed by key name. Values are hidden by default (shown as
+/// `****`). The user navigates with Up/Down and presses Enter to reveal or
+/// hide the value of the selected variable. A status hint is shown in the
+/// title bar.
+fn render_environ(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    state: &mut ProcessDetailState,
+) {
+    let count = detail.environ.len();
+    let hint = if count == 0 {
+        String::new()
+    } else {
+        format!(" {}/{} ↑↓:nav Enter:reveal ", state.env_selected + 1, count)
+    };
+
     let block = Block::default()
         .title(Span::styled(
-            " Environment (preview) ",
+            " Environment ",
             Style::default()
                 .fg(theme.title)
                 .add_modifier(Modifier::BOLD),
         ))
+        .title_bottom(Line::from(Span::styled(
+            hint,
+            Style::default().fg(theme.fg_dim),
+        )))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());
@@ -499,23 +573,84 @@ fn render_environ(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Process
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let max_vars = inner.height as usize;
+    if count == 0 {
+        let msg = Paragraph::new("No environment data")
+            .style(Style::default().fg(theme.fg_dim));
+        frame.render_widget(msg, inner);
+        return;
+    }
+
+    // Clamp selected index
+    if state.env_selected >= count {
+        state.env_selected = count.saturating_sub(1);
+    }
+
+    // Adjust scroll so the selected item is visible
+    let visible = inner.height as usize;
+    if state.env_selected < state.env_scroll {
+        state.env_scroll = state.env_selected;
+    } else if state.env_selected >= state.env_scroll + visible {
+        state.env_scroll = state.env_selected + 1 - visible;
+    }
+
     let lines: Vec<Line<'_>> = detail
         .environ
         .iter()
-        .take(max_vars)
-        .map(|var| {
+        .enumerate()
+        .skip(state.env_scroll)
+        .take(visible)
+        .map(|(idx, var)| {
+            let is_selected = idx == state.env_selected;
+            let is_revealed = state.env_revealed.contains(&idx);
+
             if let Some((key, val)) = var.split_once('=') {
+                let value_display = if is_revealed {
+                    val.to_string()
+                } else {
+                    "****".to_string()
+                };
+
+                let key_style = if is_selected {
+                    Style::default()
+                        .fg(theme.fg_highlight)
+                        .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+                } else {
+                    Style::default().fg(theme.fg_highlight)
+                };
+
+                let val_style = if is_selected {
+                    Style::default()
+                        .fg(theme.fg)
+                        .add_modifier(Modifier::REVERSED)
+                } else if is_revealed {
+                    Style::default().fg(theme.fg)
+                } else {
+                    Style::default().fg(theme.fg_dim)
+                };
+
                 Line::from(vec![
-                    Span::styled(key, Style::default().fg(theme.fg_highlight)),
-                    Span::styled("=", Style::default().fg(theme.border)),
-                    Span::styled(val, Style::default().fg(theme.fg_dim)),
+                    Span::styled(key, key_style),
+                    Span::styled(
+                        "=",
+                        if is_selected {
+                            Style::default()
+                                .fg(theme.border)
+                                .add_modifier(Modifier::REVERSED)
+                        } else {
+                            Style::default().fg(theme.border)
+                        },
+                    ),
+                    Span::styled(value_display, val_style),
                 ])
             } else {
-                Line::from(Span::styled(
-                    var.as_str(),
-                    Style::default().fg(theme.fg_dim),
-                ))
+                let style = if is_selected {
+                    Style::default()
+                        .fg(theme.fg_dim)
+                        .add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default().fg(theme.fg_dim)
+                };
+                Line::from(Span::styled(var.as_str(), style))
             }
         })
         .collect();
