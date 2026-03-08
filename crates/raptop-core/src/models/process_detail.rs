@@ -110,6 +110,17 @@ pub struct ProcessDetail {
 
     /// Cpuset from `/proc/PID/cpuset`.
     pub cpuset: String,
+
+    // ─── Memory regions (from /proc/PID/maps) ────────────────────
+    /// Aggregated virtual memory regions parsed from `/proc/PID/maps`.
+    /// Groups mappings by type (heap, stack, shared libraries, anonymous,
+    /// vdso, etc.) with total virtual size per category.
+    pub memory_regions: Vec<MemoryRegion>,
+
+    /// Shared libraries loaded by this process, extracted from
+    /// `/proc/PID/maps`. Each entry includes the library path and
+    /// its total virtual mapping size (sum of all segments).
+    pub shared_libraries: Vec<SharedLibrary>,
 }
 
 /// 📦 A single cgroup membership entry.
@@ -200,6 +211,69 @@ pub struct MemoryMapEntry {
     pub description: String,
 }
 
+/// 🗺️ An aggregated virtual memory region from `/proc/PID/maps`.
+///
+/// Mappings are grouped by type (heap, stack, shared libraries, anonymous,
+/// vdso/vvar, or the binary itself). Each region reports the total virtual
+/// address space consumed and the number of individual VMA entries that
+/// contributed to it.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::MemoryRegion;
+///
+/// let region = MemoryRegion {
+///     region_type: "Heap".to_string(),
+///     size_bytes: 4 * 1024 * 1024,
+///     count: 1,
+/// };
+/// assert_eq!(region.region_type, "Heap");
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemoryRegion {
+    /// Human-readable region type label (e.g., "Heap", "Stack",
+    /// "Shared Libraries", "Anonymous", "[vdso]").
+    pub region_type: String,
+
+    /// Total virtual mapping size in bytes (sum of `end - start` for all
+    /// VMAs in this category).
+    pub size_bytes: u64,
+
+    /// Number of VMA entries that contributed to this region.
+    pub count: u32,
+}
+
+/// 📚 A shared library loaded by the process.
+///
+/// Extracted from `/proc/PID/maps` by collecting all file-backed mappings
+/// that end in `.so` (or contain `.so.`). Multiple VMA segments for the
+/// same library (e.g., `.text`, `.rodata`, `.data`) are merged.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::SharedLibrary;
+///
+/// let lib = SharedLibrary {
+///     path: "/usr/lib/libc.so.6".to_string(),
+///     size_bytes: 2 * 1024 * 1024,
+///     segments: 4,
+/// };
+/// assert_eq!(lib.segments, 4);
+/// ```
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SharedLibrary {
+    /// Full path of the shared library on disk.
+    pub path: String,
+
+    /// Total virtual mapping size across all segments in bytes.
+    pub size_bytes: u64,
+
+    /// Number of VMA segments (typically text, rodata, data, bss).
+    pub segments: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +286,8 @@ mod tests {
         assert!(detail.cgroups.is_empty());
         assert!(detail.namespaces.is_empty());
         assert!(detail.memory_maps.is_empty());
+        assert!(detail.memory_regions.is_empty());
+        assert!(detail.shared_libraries.is_empty());
         assert_eq!(detail.open_fds, 0);
         assert_eq!(detail.oom_score, 0);
     }
@@ -279,6 +355,16 @@ mod tests {
             io_write_syscalls: 150,
             loginuid: "1000".to_string(),
             cpuset: "/".to_string(),
+            memory_regions: vec![MemoryRegion {
+                region_type: "Heap".to_string(),
+                size_bytes: 4 * 1024 * 1024,
+                count: 1,
+            }],
+            shared_libraries: vec![SharedLibrary {
+                path: "/usr/lib/libc.so.6".to_string(),
+                size_bytes: 2 * 1024 * 1024,
+                segments: 4,
+            }],
         };
 
         let json = serde_json::to_string(&detail).expect("should serialize");
@@ -287,6 +373,8 @@ mod tests {
         assert!(json.contains("user.slice"));
         assert!(json.contains("4026531836"));
         assert!(json.contains("Rss"));
+        assert!(json.contains("Heap"));
+        assert!(json.contains("libc.so.6"));
 
         // Roundtrip
         let deserialized: ProcessDetail = serde_json::from_str(&json).expect("should deserialize");
@@ -294,6 +382,8 @@ mod tests {
         assert_eq!(deserialized.threads, 4);
         assert_eq!(deserialized.cgroups.len(), 1);
         assert_eq!(deserialized.namespaces.len(), 1);
+        assert_eq!(deserialized.memory_regions.len(), 1);
+        assert_eq!(deserialized.shared_libraries.len(), 1);
     }
 
     #[test]
@@ -308,5 +398,49 @@ mod tests {
         assert_eq!(back.hierarchy_id, 1);
         assert_eq!(back.controllers, "cpu,cpuacct");
         assert_eq!(back.path, "/docker/abc123");
+    }
+
+    #[test]
+    fn test_memory_region_default() {
+        let region = MemoryRegion::default();
+        assert!(region.region_type.is_empty());
+        assert_eq!(region.size_bytes, 0);
+        assert_eq!(region.count, 0);
+    }
+
+    #[test]
+    fn test_memory_region_serialization_roundtrip() {
+        let region = MemoryRegion {
+            region_type: "Heap".to_string(),
+            size_bytes: 4 * 1024 * 1024,
+            count: 1,
+        };
+        let json = serde_json::to_string(&region).unwrap();
+        let back: MemoryRegion = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.region_type, "Heap");
+        assert_eq!(back.size_bytes, 4 * 1024 * 1024);
+        assert_eq!(back.count, 1);
+    }
+
+    #[test]
+    fn test_shared_library_default() {
+        let lib = SharedLibrary::default();
+        assert!(lib.path.is_empty());
+        assert_eq!(lib.size_bytes, 0);
+        assert_eq!(lib.segments, 0);
+    }
+
+    #[test]
+    fn test_shared_library_serialization_roundtrip() {
+        let lib = SharedLibrary {
+            path: "/usr/lib/libc.so.6".to_string(),
+            size_bytes: 2 * 1024 * 1024,
+            segments: 4,
+        };
+        let json = serde_json::to_string(&lib).unwrap();
+        let back: SharedLibrary = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.path, "/usr/lib/libc.so.6");
+        assert_eq!(back.size_bytes, 2 * 1024 * 1024);
+        assert_eq!(back.segments, 4);
     }
 }

@@ -17,9 +17,9 @@ use ratatui::{backend::TestBackend, Terminal};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot,
-    LoadAverage, MemoryMapEntry, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
-    NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, SensorSnapshot,
-    SystemInfo,
+    LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection,
+    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState,
+    SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
@@ -899,9 +899,53 @@ fn snapshot_process_detail_full() {
         io_write_syscalls: 300_000,
         loginuid: "1000".into(),
         cpuset: "/".into(),
+        memory_regions: vec![
+            MemoryRegion {
+                region_type: "Shared Libraries".into(),
+                size_bytes: 150_000_000,
+                count: 45,
+            },
+            MemoryRegion {
+                region_type: "Anonymous".into(),
+                size_bytes: 80_000_000,
+                count: 12,
+            },
+            MemoryRegion {
+                region_type: "Heap".into(),
+                size_bytes: 64_000_000,
+                count: 1,
+            },
+            MemoryRegion {
+                region_type: "Mapped Files".into(),
+                size_bytes: 32_000_000,
+                count: 8,
+            },
+            MemoryRegion {
+                region_type: "Stack".into(),
+                size_bytes: 8_000_000,
+                count: 120,
+            },
+        ],
+        shared_libraries: vec![
+            SharedLibrary {
+                path: "/usr/lib/x86_64-linux-gnu/libxul.so".into(),
+                size_bytes: 80_000_000,
+                segments: 4,
+            },
+            SharedLibrary {
+                path: "/usr/lib/x86_64-linux-gnu/libc.so.6".into(),
+                size_bytes: 2_000_000,
+                segments: 5,
+            },
+            SharedLibrary {
+                path: "/usr/lib/x86_64-linux-gnu/libpthread.so.0".into(),
+                size_bytes: 500_000,
+                segments: 4,
+            },
+        ],
     };
 
-    let output = render_to_string(100, 35, |frame| {
+    let output = render_to_string(100, 60, |frame| {
         let mut state = process_detail::ProcessDetailState::default();
         process_detail::render_process_detail(frame, frame.area(), &theme, &detail, &mut state);
     });

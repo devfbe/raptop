@@ -90,6 +90,8 @@ impl ProcessDetailState {
 /// The view uses a content-adaptive layout:
 /// - **Top**: Process identity (PID, cmdline, exe, cwd, uid/gid) — fixed height
 /// - **Middle-left**: Memory map summary (smaps_rollup) — flexible
+/// - **Middle-left**: Memory regions (from /proc/PID/maps) — adaptive
+/// - **Middle-left**: Shared libraries — adaptive
 /// - **Middle-left-bottom**: Cgroup memberships — adaptive to content
 /// - **Middle-right-top**: I/O stats, OOM gauge, FD gauge — fixed height
 /// - **Middle-right-bottom**: Namespace inodes — flexible
@@ -137,6 +139,20 @@ pub fn render_process_detail(
     // Adaptive cgroup height: at least 4, sized to content + borders + header
     let cgroup_height = (detail.cgroups.len() + 3).max(4) as u16;
 
+    // Adaptive shared libs height: at least 4, at most 10
+    let libs_height = if detail.shared_libraries.is_empty() {
+        0u16
+    } else {
+        (detail.shared_libraries.len().min(6) + 3).max(4) as u16
+    };
+
+    // Adaptive memory regions height: at least 4
+    let regions_height = if detail.memory_regions.is_empty() {
+        0u16
+    } else {
+        (detail.memory_regions.len() + 3).max(4) as u16
+    };
+
     // Compute identity section height: cmdline wraps, others are 1 line each.
     // 2 for borders, 5 fixed lines (Exe, CWD, Root, UID/GID, Login UID)
     // + however many lines the cmdline wraps to (at least 1).
@@ -161,15 +177,30 @@ pub fn render_process_detail(
     let body_cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(main_chunks[1]);
 
-    // Left body: memory maps (flexible) + cgroups (adaptive)
-    let left_rows = Layout::vertical([
-        Constraint::Min(8),                // Memory maps table (flexible)
-        Constraint::Length(cgroup_height), // Cgroups (adaptive to content)
-    ])
-    .split(body_cols[0]);
+    // Left body: memory maps + regions + shared libs + cgroups
+    let mut left_constraints = vec![Constraint::Min(8)]; // Memory maps table (flexible)
+    if regions_height > 0 {
+        left_constraints.push(Constraint::Length(regions_height));
+    }
+    if libs_height > 0 {
+        left_constraints.push(Constraint::Length(libs_height));
+    }
+    left_constraints.push(Constraint::Length(cgroup_height));
 
-    render_memory_maps(frame, left_rows[0], theme, detail);
-    render_cgroups(frame, left_rows[1], theme, detail);
+    let left_rows = Layout::vertical(left_constraints).split(body_cols[0]);
+
+    let mut left_idx = 0;
+    render_memory_maps(frame, left_rows[left_idx], theme, detail);
+    left_idx += 1;
+    if regions_height > 0 {
+        render_memory_regions(frame, left_rows[left_idx], theme, detail);
+        left_idx += 1;
+    }
+    if libs_height > 0 {
+        render_shared_libraries(frame, left_rows[left_idx], theme, detail);
+        left_idx += 1;
+    }
+    render_cgroups(frame, left_rows[left_idx], theme, detail);
 
     // Right body: stats (fixed) + namespaces (flexible)
     let right_rows = Layout::vertical([
@@ -312,6 +343,163 @@ fn render_memory_maps(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Pro
         Constraint::Length(14),
         Constraint::Length(12),
         Constraint::Min(20),
+    ];
+
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(theme.selection_style());
+
+    frame.render_widget(table, area);
+}
+
+/// Render aggregated virtual memory regions from `/proc/PID/maps`.
+fn render_memory_regions(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+    let block = Block::default()
+        .title(Span::styled(
+            " Memory Regions (maps) ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
+
+    if detail.memory_regions.is_empty() {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let msg = Paragraph::new(Line::from(Span::styled(
+            "No maps data available",
+            Style::default().fg(theme.fg_dim),
+        )));
+        frame.render_widget(msg, inner);
+        return;
+    }
+
+    let header = Row::new(vec![
+        Cell::from("Region").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("Size").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("VMAs").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
+
+    let rows = detail.memory_regions.iter().map(|region| {
+        let color = match region.region_type.as_str() {
+            "Heap" => theme.mem_used,
+            "Stack" => theme.sparkline_primary,
+            "Shared Libraries" => theme.mem_cached,
+            "Anonymous" => theme.swap_used,
+            "Mapped Files" => theme.fg_highlight,
+            _ => theme.fg_dim,
+        };
+
+        Row::new(vec![
+            Cell::from(region.region_type.as_str()).style(
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Cell::from(format_bytes(region.size_bytes))
+                .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+            Cell::from(region.count.to_string()).style(Style::default().fg(theme.fg_dim)),
+        ])
+    });
+
+    let widths = [
+        Constraint::Length(18),
+        Constraint::Length(12),
+        Constraint::Min(4),
+    ];
+
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(theme.selection_style());
+
+    frame.render_widget(table, area);
+}
+
+/// Render the list of shared libraries loaded by the process.
+fn render_shared_libraries(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+    let block = Block::default()
+        .title(Span::styled(
+            " Shared Libraries ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
+
+    if detail.shared_libraries.is_empty() {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let msg = Paragraph::new(Line::from(Span::styled(
+            "No shared libraries found",
+            Style::default().fg(theme.fg_dim),
+        )));
+        frame.render_widget(msg, inner);
+        return;
+    }
+
+    let header = Row::new(vec![
+        Cell::from("Library").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("Size").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Cell::from("Seg").style(
+            Style::default()
+                .fg(theme.proc_header)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]);
+
+    let rows = detail.shared_libraries.iter().map(|lib| {
+        // Show just the filename for brevity, full path on hover/expand later
+        let name = lib
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(lib.path.as_str());
+
+        Row::new(vec![
+            Cell::from(name.to_string()).style(
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Cell::from(format_bytes(lib.size_bytes)).style(
+                Style::default()
+                    .fg(theme.mem_cached)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Cell::from(lib.segments.to_string()).style(Style::default().fg(theme.fg_dim)),
+        ])
+    });
+
+    let widths = [
+        Constraint::Min(20),
+        Constraint::Length(10),
+        Constraint::Length(4),
     ];
 
     let table = Table::new(rows, widths)
@@ -810,7 +998,7 @@ fn make_fd_gauge_line(open_fds: u32, fd_limit: u64, theme: &Theme, width: u16) -
 
 #[cfg(test)]
 mod tests {
-    use raptop_core::models::{CgroupEntry, MemoryMapEntry, NamespaceEntry};
+    use raptop_core::models::{CgroupEntry, MemoryMapEntry, MemoryRegion, NamespaceEntry, SharedLibrary};
 
     use super::*;
 
@@ -864,6 +1052,23 @@ mod tests {
             io_write_syscalls: 150,
             loginuid: "1000".to_string(),
             cpuset: "/".to_string(),
+            memory_regions: vec![
+                MemoryRegion {
+                    region_type: "Shared Libraries".to_string(),
+                    size_bytes: 8 * 1024 * 1024,
+                    count: 12,
+                },
+                MemoryRegion {
+                    region_type: "Heap".to_string(),
+                    size_bytes: 4 * 1024 * 1024,
+                    count: 1,
+                },
+            ],
+            shared_libraries: vec![SharedLibrary {
+                path: "/usr/lib/libc.so.6".to_string(),
+                size_bytes: 2 * 1024 * 1024,
+                segments: 4,
+            }],
         };
 
         // Test the fd_ratio logic

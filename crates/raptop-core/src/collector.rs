@@ -20,9 +20,9 @@ use crate::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
     CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry,
-    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
-    ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
-    SensorSnapshot, SystemInfo, SystemSnapshot,
+    MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
+    NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
+    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -1715,6 +1715,9 @@ impl SystemCollector {
         // ─── smaps_rollup (aggregated memory map summary) ────
         let memory_maps = Self::collect_smaps_rollup(pid, &root_hint);
 
+        // ─── memory regions + shared libraries (/proc/PID/maps) ──
+        let (memory_regions, shared_libraries) = Self::collect_memory_regions(pid);
+
         // ─── open file descriptors (/proc/PID/fd) ───────────
         let open_fds = Self::count_open_fds(pid);
 
@@ -1774,6 +1777,8 @@ impl SystemCollector {
             io_write_syscalls,
             loginuid,
             cpuset,
+            memory_regions,
+            shared_libraries,
         }
     }
 
@@ -2076,6 +2081,122 @@ impl SystemCollector {
                 })
             })
             .collect()
+    }
+
+    /// Parse `/proc/PID/maps` to extract aggregated memory regions and shared
+    /// libraries.
+    ///
+    /// Each line in `/proc/PID/maps` has the format:
+    /// ```text
+    /// address           perms offset  dev   inode   pathname
+    /// 55f3c0000-55f3c2000 r--p 00000000 08:01 12345  /usr/bin/foo
+    /// ```
+    ///
+    /// Regions are classified as:
+    /// - `[heap]`, `[stack]`, `[vdso]`, `[vvar]`, `[vsyscall]` — special kernel
+    ///   regions
+    /// - File paths ending in `.so` or containing `.so.` — shared libraries
+    /// - Other file-backed mappings — the binary itself or other mapped files
+    /// - Anonymous (no pathname, no special tag) — anonymous mappings
+    ///
+    /// Returns `(memory_regions, shared_libraries)`.
+    fn collect_memory_regions(pid: u32) -> (Vec<MemoryRegion>, Vec<SharedLibrary>) {
+        let path = format!("/proc/{pid}/maps");
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(_) => return (Vec::new(), Vec::new()),
+        };
+
+        // Accumulators: region_type -> (total_bytes, count)
+        let mut regions: std::collections::HashMap<String, (u64, u32)> =
+            std::collections::HashMap::new();
+        // lib_path -> (total_bytes, segment_count)
+        let mut libs: std::collections::HashMap<String, (u64, u32)> =
+            std::collections::HashMap::new();
+
+        for line in content.lines() {
+            // Parse address range (first field: "start-end")
+            let Some(addr_range) = line.split_whitespace().next() else {
+                continue;
+            };
+            let Some((start_hex, end_hex)) = addr_range.split_once('-') else {
+                continue;
+            };
+            let Ok(start) = u64::from_str_radix(start_hex, 16) else {
+                continue;
+            };
+            let Ok(end) = u64::from_str_radix(end_hex, 16) else {
+                continue;
+            };
+            let size = end.saturating_sub(start);
+
+            // Extract pathname (everything after the 5th field, trimmed)
+            let parts: Vec<&str> = line.splitn(6, char::is_whitespace).collect();
+            let pathname = parts
+                .get(5)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
+
+            let region_type = Self::classify_maps_region(pathname);
+
+            let entry = regions.entry(region_type).or_insert((0, 0));
+            entry.0 += size;
+            entry.1 += 1;
+
+            // Track shared libraries separately
+            if Self::is_shared_library(pathname) {
+                let lib_entry = libs.entry(pathname.to_string()).or_insert((0, 0));
+                lib_entry.0 += size;
+                lib_entry.1 += 1;
+            }
+        }
+
+        // Convert to sorted vectors
+        let mut memory_regions: Vec<MemoryRegion> = regions
+            .into_iter()
+            .map(|(region_type, (size_bytes, count))| MemoryRegion {
+                region_type,
+                size_bytes,
+                count,
+            })
+            .collect();
+        // Sort by size descending for display
+        memory_regions.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+
+        let mut shared_libraries: Vec<SharedLibrary> = libs
+            .into_iter()
+            .map(|(path, (size_bytes, segments))| SharedLibrary {
+                path,
+                size_bytes,
+                segments,
+            })
+            .collect();
+        // Sort by size descending
+        shared_libraries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+
+        (memory_regions, shared_libraries)
+    }
+
+    /// Classify a pathname from `/proc/PID/maps` into a region type label.
+    fn classify_maps_region(pathname: &str) -> String {
+        match pathname {
+            "[heap]" => "Heap".to_string(),
+            "[stack]" => "Stack".to_string(),
+            "[vdso]" => "[vdso]".to_string(),
+            "[vvar]" | "[vvar_vclock]" => "[vvar]".to_string(),
+            "[vsyscall]" => "[vsyscall]".to_string(),
+            "" => "Anonymous".to_string(),
+            p if Self::is_shared_library(p) => "Shared Libraries".to_string(),
+            _ => "Mapped Files".to_string(),
+        }
+    }
+
+    /// Check if a pathname looks like a shared library (`.so` suffix or
+    /// contains `.so.`).
+    fn is_shared_library(pathname: &str) -> bool {
+        let name = pathname.rsplit('/').next().unwrap_or(pathname);
+        name.ends_with(".so") || name.contains(".so.")
     }
 
     /// Count open file descriptors in `/proc/PID/fd/`.
@@ -2703,5 +2824,74 @@ mod tests {
         // The lookup by device number works regardless of device name.
         assert!(prev_disk_io.get(&dev_id).is_some());
         assert_eq!(prev_disk_io[&dev_id], (1000, 500));
+    }
+
+    #[test]
+    fn test_classify_maps_region_heap() {
+        assert_eq!(SystemCollector::classify_maps_region("[heap]"), "Heap");
+    }
+
+    #[test]
+    fn test_classify_maps_region_stack() {
+        assert_eq!(SystemCollector::classify_maps_region("[stack]"), "Stack");
+    }
+
+    #[test]
+    fn test_classify_maps_region_vdso() {
+        assert_eq!(SystemCollector::classify_maps_region("[vdso]"), "[vdso]");
+    }
+
+    #[test]
+    fn test_classify_maps_region_vvar_variants() {
+        assert_eq!(SystemCollector::classify_maps_region("[vvar]"), "[vvar]");
+        assert_eq!(
+            SystemCollector::classify_maps_region("[vvar_vclock]"),
+            "[vvar]"
+        );
+    }
+
+    #[test]
+    fn test_classify_maps_region_anonymous() {
+        assert_eq!(SystemCollector::classify_maps_region(""), "Anonymous");
+    }
+
+    #[test]
+    fn test_classify_maps_region_shared_library() {
+        assert_eq!(
+            SystemCollector::classify_maps_region("/usr/lib/libc.so.6"),
+            "Shared Libraries"
+        );
+        assert_eq!(
+            SystemCollector::classify_maps_region("/lib/libm.so"),
+            "Shared Libraries"
+        );
+    }
+
+    #[test]
+    fn test_classify_maps_region_mapped_file() {
+        assert_eq!(
+            SystemCollector::classify_maps_region("/usr/bin/bash"),
+            "Mapped Files"
+        );
+    }
+
+    #[test]
+    fn test_is_shared_library_so_suffix() {
+        assert!(SystemCollector::is_shared_library("/usr/lib/libm.so"));
+    }
+
+    #[test]
+    fn test_is_shared_library_versioned() {
+        assert!(SystemCollector::is_shared_library("/usr/lib/libc.so.6"));
+        assert!(SystemCollector::is_shared_library(
+            "/lib/x86_64-linux-gnu/libpthread.so.0"
+        ));
+    }
+
+    #[test]
+    fn test_is_shared_library_not_library() {
+        assert!(!SystemCollector::is_shared_library("/usr/bin/bash"));
+        assert!(!SystemCollector::is_shared_library("[heap]"));
+        assert!(!SystemCollector::is_shared_library(""));
     }
 }
