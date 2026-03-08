@@ -67,5 +67,6 @@ pub mod network;
 pub mod process;
 pub mod process_detail;
 pub mod sensor;
+pub mod settings;
 pub mod signal_dialog;
 pub mod system_detail;

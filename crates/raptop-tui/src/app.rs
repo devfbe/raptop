@@ -28,7 +28,7 @@ use raptop_core::{
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::{
     cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
-    memory, network, process, process_detail, sensor, signal_dialog, system_detail,
+    memory, network, process, process_detail, sensor, settings, signal_dialog, system_detail,
 };
 
 /// Focusable panel within the Dashboard view.
@@ -151,6 +151,9 @@ pub struct App {
     /// Signal dialog widget state (modal overlay).
     signal_dialog_state: signal_dialog::SignalDialogState,
 
+    /// Settings overlay widget state (modal overlay).
+    settings_state: settings::SettingsState,
+
     /// Network connections view state.
     connections_state: connections::ConnectionsState,
 
@@ -221,6 +224,7 @@ impl App {
             process_state: process::ProcessTableState::default(),
             cgroup_state: cgroup_explorer::CgroupExplorerState::default(),
             signal_dialog_state: signal_dialog::SignalDialogState::default(),
+            settings_state: settings::SettingsState::default(),
             connections_state: connections::ConnectionsState::default(),
             docker_state: docker::DockerState::default(),
             network_state: network::NetworkTableState::default(),
@@ -366,6 +370,12 @@ impl App {
                 }
                 _ => {}
             }
+            return;
+        }
+
+        // ─── Settings overlay intercepts ALL keys when visible ──
+        if self.settings_state.visible {
+            self.handle_settings_key(code, modifiers);
             return;
         }
 
@@ -746,6 +756,10 @@ impl App {
             KeyCode::Char('S') if self.is_process_view() => {
                 self.process_state.set_sort_field(ProcessSortField::Swap);
             }
+            // Settings overlay toggle (S when not in process view)
+            KeyCode::Char('S') => {
+                self.settings_state.open();
+            }
             KeyCode::Char('i') if self.is_process_view() => {
                 self.process_state.set_sort_field(ProcessSortField::CpuTime);
             }
@@ -950,6 +964,104 @@ impl App {
             || (self.view == View::Dashboard && self.focused_panel == DashboardPanel::Process)
     }
 
+    /// Handle key events when the settings overlay is visible.
+    ///
+    /// In editing mode, routes character input to the edit buffer.
+    /// Otherwise, handles navigation, toggling, and save operations.
+    fn handle_settings_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        // Ctrl+S saves the config
+        if code == KeyCode::Char('s') && modifiers.contains(KeyModifiers::CONTROL) {
+            if self.settings_state.save() {
+                self.apply_settings_to_app();
+            }
+            return;
+        }
+
+        // When editing a text field, route most keys to the edit buffer
+        if self.settings_state.editing {
+            match code {
+                KeyCode::Esc => self.settings_state.cancel_edit(),
+                KeyCode::Enter => {
+                    self.settings_state.confirm_edit();
+                }
+                KeyCode::Backspace => {
+                    self.settings_state.edit_buffer.pop();
+                }
+                KeyCode::Char(c) => {
+                    self.settings_state.edit_buffer.push(c);
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // Normal settings navigation mode
+        match code {
+            KeyCode::Esc | KeyCode::Char('S') | KeyCode::Char('q') => {
+                self.settings_state.close();
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.settings_state.select_next(),
+            KeyCode::Up | KeyCode::Char('k') => self.settings_state.select_prev(),
+            KeyCode::Home | KeyCode::Char('g') => self.settings_state.selected = 0,
+            KeyCode::End | KeyCode::Char('G') => {
+                self.settings_state.selected =
+                    settings::SETTINGS_FIELD_COUNT.saturating_sub(1);
+            }
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                self.handle_settings_enter();
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.settings_state.cycle_forward();
+                self.apply_settings_to_app();
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.settings_state.cycle_backward();
+                self.apply_settings_to_app();
+            }
+            _ => {}
+        }
+    }
+
+    /// Handle Enter key on a settings field — toggle booleans, start text edit,
+    /// or cycle cycleables.
+    fn handle_settings_enter(&mut self) {
+        let field = settings::settings_field_at(self.settings_state.selected);
+        if field.is_boolean() {
+            self.settings_state.toggle_boolean();
+            self.apply_settings_to_app();
+        } else if field.is_cycleable() {
+            self.settings_state.cycle_forward();
+            self.apply_settings_to_app();
+        } else {
+            self.settings_state.start_edit();
+        }
+    }
+
+    /// Apply the working config from the settings overlay to the running app.
+    ///
+    /// This updates the theme, refresh rate, and show_cpu_idle immediately
+    /// so the user sees the effect without restarting.
+    fn apply_settings_to_app(&mut self) {
+        let cfg = self.settings_state.working_config();
+
+        // Update theme if changed
+        if let Ok(new_theme) = cfg.theme.parse::<ThemeName>() {
+            if new_theme != self.theme_name {
+                self.theme_name = new_theme;
+                self.theme = new_theme.to_theme();
+            }
+        }
+
+        // Update refresh rate
+        let new_interval = Duration::from_millis(cfg.refresh_ms);
+        if new_interval != self.refresh_interval {
+            self.refresh_interval = new_interval;
+        }
+
+        // Update show_cpu_idle
+        self.show_cpu_idle = cfg.show_cpu_idle;
+    }
+
     /// 📤 Export the current system snapshot to a JSON file.
     ///
     /// Writes to `<export_dir>/raptop_<timestamp>.json`. Shows a transient
@@ -1042,6 +1154,11 @@ impl App {
         // Draw help overlay on top if visible
         if self.show_help {
             help::render_help(frame, &self.theme, self.help_scroll);
+        }
+
+        // Draw settings overlay on top if visible
+        if self.settings_state.visible {
+            settings::render_settings(frame, &self.theme, &self.settings_state);
         }
     }
 

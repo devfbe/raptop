@@ -15,6 +15,7 @@ expression: output
             ║           t/T  │  Cycle themes forward / backward    ║
             ║           +/-  │  Increase / decrease refresh rate   ║
             ║             E  │  Export snapshot to JSON file       ║
+            ║             S  │  Open settings (non-process views)  ║
             ║                                                      ║
             ║  ── Views ────────────────────────────────────────   ║
             ║             1  │  Dashboard (all panels)             ║
@@ -29,5 +30,4 @@ expression: output
             ║             0  │  Network connections (ss/netstat)   ║
             ║             B  │  Hardware health (alt shortcut)     ║
             ║             D  │  Docker / Podman container view     ║
-            ║           Tab  │  Cycle to next view                 ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

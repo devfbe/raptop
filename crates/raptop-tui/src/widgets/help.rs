@@ -54,6 +54,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("t/T", "Cycle themes forward / backward"),
         HelpEntry::Binding("+/-", "Increase / decrease refresh rate"),
         HelpEntry::Binding("E", "Export snapshot to JSON file"),
+        HelpEntry::Binding("S", "Open settings (non-process views)"),
         HelpEntry::Blank,
         HelpEntry::Section("Views"),
         HelpEntry::Binding("1", "Dashboard (all panels)"),
