@@ -85,11 +85,20 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
     // Adaptive cgroup height: at least 4, sized to content + borders + header
     let cgroup_height = (detail.cgroups.len() + 3).max(4) as u16;
 
+    // Compute identity section height: cmdline wraps, others are 1 line each.
+    // 2 for borders, 5 fixed lines (Exe, CWD, Root, UID/GID, Login UID)
+    // + however many lines the cmdline wraps to (at least 1).
+    let usable_w = inner.width.saturating_sub(2) as usize; // inner minus border chars
+    let label_overhead = 15; // "{:>12} │ " = 12 + 3
+    let value_width = usable_w.saturating_sub(label_overhead).max(1);
+    let cmdline_lines = wrapped_line_count(&detail.cmdline, value_width);
+    let identity_height = (cmdline_lines + 5 + 2) as u16; // +5 other fields, +2 borders
+
     // Main vertical layout: identity, body, environ
     let main_chunks = Layout::vertical([
-        Constraint::Length(8),              // Identity section (6 lines + borders)
-        Constraint::Min(10),                // Body (memory + stats + cgroups + ns)
-        Constraint::Length(environ_height), // Environment preview (adaptive)
+        Constraint::Length(identity_height), // Identity section (adaptive for cmdline wrap)
+        Constraint::Min(10),                 // Body (memory + stats + cgroups + ns)
+        Constraint::Length(environ_height),  // Environment preview (adaptive)
     ])
     .split(inner);
 
@@ -124,7 +133,7 @@ pub fn render_process_detail(frame: &mut Frame, area: Rect, theme: &Theme, detai
     render_environ(frame, main_chunks[2], theme, detail);
 }
 
-/// Render the process identity section (cmdline, exe, cwd, uid/gid).
+/// Render the process identity section (cmdline wraps, others truncate).
 fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
     let block = Block::default()
         .title(Span::styled(
@@ -141,28 +150,40 @@ fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail:
     frame.render_widget(block, area);
 
     let max_w = inner.width as usize;
+    let label_overhead = 15; // "{:>12} │ " = 12 + 3
+    let value_width = max_w.saturating_sub(label_overhead).max(1);
+
     let truncate = |s: &str| -> String {
-        if s.len() > max_w.saturating_sub(14) {
-            format!("{}...", &s[..max_w.saturating_sub(17)])
+        if s.len() > value_width {
+            format!("{}...", &s[..value_width.saturating_sub(3)])
         } else {
             s.to_string()
         }
     };
 
-    let cmdline_str = truncate(&detail.cmdline);
+    // Cmdline wraps across multiple lines instead of truncating
+    let cmdline = &detail.cmdline;
+    let cmdline_chunks = wrap_str(cmdline, value_width);
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    if cmdline.is_empty() {
+        lines.push(make_kv_line("Cmdline", "", theme));
+    } else {
+        for (i, chunk) in cmdline_chunks.iter().enumerate() {
+            let label = if i == 0 { "Cmdline" } else { "" };
+            lines.push(make_kv_line(label, chunk, theme));
+        }
+    }
+
     let exe_str = truncate(&detail.exe);
     let cwd_str = truncate(&detail.cwd);
     let root_str = truncate(&detail.root);
     let uid_gid_str = format!("{} / {}", detail.uid, detail.gid);
 
-    let lines = vec![
-        make_kv_line("Cmdline", &cmdline_str, theme),
-        make_kv_line("Exe", &exe_str, theme),
-        make_kv_line("CWD", &cwd_str, theme),
-        make_kv_line("Root", &root_str, theme),
-        make_kv_line("UID/GID", &uid_gid_str, theme),
-        make_kv_line("Login UID", &detail.loginuid, theme),
-    ];
+    lines.push(make_kv_line("Exe", &exe_str, theme));
+    lines.push(make_kv_line("CWD", &cwd_str, theme));
+    lines.push(make_kv_line("Root", &root_str, theme));
+    lines.push(make_kv_line("UID/GID", &uid_gid_str, theme));
+    lines.push(make_kv_line("Login UID", &detail.loginuid, theme));
 
     let paragraph = Paragraph::new(lines);
     frame.render_widget(paragraph, inner);
@@ -517,6 +538,38 @@ fn make_kv_line<'a>(label: &'a str, value: &'a str, theme: &'a Theme) -> Line<'a
     ])
 }
 
+/// Wrap a string into lines of at most `width` characters.
+///
+/// Splits on character boundaries so multi-byte UTF-8 is never broken.
+/// Returns at least one element (empty string for empty input).
+fn wrap_str(s: &str, width: usize) -> Vec<String> {
+    if s.is_empty() || width == 0 {
+        return vec![String::new()];
+    }
+    let mut result = Vec::new();
+    let mut chars = s.chars();
+    loop {
+        let chunk: String = chars.by_ref().take(width).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        result.push(chunk);
+    }
+    if result.is_empty() {
+        result.push(String::new());
+    }
+    result
+}
+
+/// Count how many wrapped lines a string requires at the given width.
+fn wrapped_line_count(s: &str, width: usize) -> usize {
+    if s.is_empty() || width == 0 {
+        return 1;
+    }
+    let char_count = s.chars().count();
+    char_count.div_ceil(width)
+}
+
 /// Build a gauge bar line for OOM score (0-1000).
 ///
 /// Renders a horizontal bar like:
@@ -754,5 +807,46 @@ mod tests {
         assert_eq!(value_style.fg, Some(theme.alert_critical));
 
         assert!(line.spans[6].content.contains("900/1000"));
+    }
+
+    #[test]
+    fn test_wrap_str_short_string_single_chunk() {
+        let result = wrap_str("hello", 10);
+        assert_eq!(result, vec!["hello"]);
+    }
+
+    #[test]
+    fn test_wrap_str_exact_width() {
+        let result = wrap_str("abcde", 5);
+        assert_eq!(result, vec!["abcde"]);
+    }
+
+    #[test]
+    fn test_wrap_str_wraps_long_string() {
+        let result = wrap_str("abcdefghij", 4);
+        assert_eq!(result, vec!["abcd", "efgh", "ij"]);
+    }
+
+    #[test]
+    fn test_wrap_str_empty_string() {
+        let result = wrap_str("", 10);
+        assert_eq!(result, vec![""]);
+    }
+
+    #[test]
+    fn test_wrapped_line_count_matches_wrap_str() {
+        let s = "/usr/bin/very-long-command --with --many --arguments --that --exceed --width";
+        let width = 20;
+        assert_eq!(wrapped_line_count(s, width), wrap_str(s, width).len());
+    }
+
+    #[test]
+    fn test_wrapped_line_count_empty() {
+        assert_eq!(wrapped_line_count("", 10), 1);
+    }
+
+    #[test]
+    fn test_wrapped_line_count_zero_width() {
+        assert_eq!(wrapped_line_count("hello", 0), 1);
     }
 }
