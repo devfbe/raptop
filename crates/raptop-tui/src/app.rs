@@ -443,6 +443,14 @@ impl App {
                 }
             }
 
+            // ─── Settings (F2, global) ────────────────────────
+            KeyCode::F(2) => {
+                self.settings_state.open();
+            }
+
+            // ─── Theme cycling (F3, global) ───────────────────
+            KeyCode::F(3) => self.cycle_theme_forward(),
+
             // ─── View switching ───────────────────────────────
             KeyCode::Char('1') => self.view = View::Dashboard,
             KeyCode::Char('2') => self.view = View::Cpu,
@@ -756,23 +764,9 @@ impl App {
             KeyCode::Char('S') if self.is_process_view() => {
                 self.process_state.set_sort_field(ProcessSortField::Swap);
             }
-            // Settings overlay toggle (S when not in process view)
-            KeyCode::Char('S') => {
-                self.settings_state.open();
-            }
             KeyCode::Char('i') if self.is_process_view() => {
                 self.process_state.set_sort_field(ProcessSortField::CpuTime);
             }
-            // F-keys work from any view (htop-style)
-            KeyCode::F(2) => self.process_state.set_sort_field(ProcessSortField::Pid),
-            KeyCode::F(3) => self.process_state.set_sort_field(ProcessSortField::Name),
-            KeyCode::F(4) => self
-                .process_state
-                .set_sort_field(ProcessSortField::CpuPercent),
-            KeyCode::F(5) => self
-                .process_state
-                .set_sort_field(ProcessSortField::MemoryBytes),
-            KeyCode::F(6) => self.process_state.set_sort_field(ProcessSortField::User),
 
             // ─── Process filtering ────────────────────────────
             KeyCode::Char('/') => {
@@ -997,7 +991,7 @@ impl App {
 
         // Normal settings navigation mode
         match code {
-            KeyCode::Esc | KeyCode::Char('S') | KeyCode::Char('q') => {
+            KeyCode::Esc | KeyCode::F(2) | KeyCode::Char('q') => {
                 self.settings_state.close();
             }
             KeyCode::Down | KeyCode::Char('j') => self.settings_state.select_next(),

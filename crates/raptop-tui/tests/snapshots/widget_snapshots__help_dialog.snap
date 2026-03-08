@@ -10,12 +10,13 @@ expression: output
             ║                                                      ║
             ║  ── General ──────────────────────────────────────── ║
             ║          ?/F1  │  Toggle this help overlay           ║
+            ║            F2  │  Open settings                      ║
+            ║            F3  │  Cycle theme forward                ║
             ║         q/Esc  │  Quit raptop                        ║
             ║         Space  │  Pause/resume auto-refresh          ║
             ║           t/T  │  Cycle themes forward / backward    ║
             ║           +/-  │  Increase / decrease refresh rate   ║
             ║             E  │  Export snapshot to JSON file       ║
-            ║             S  │  Open settings (non-process views)  ║
             ║                                                      ║
             ║  ── Views ────────────────────────────────────────   ║
             ║             1  │  Dashboard (all panels)             ║
@@ -29,5 +30,4 @@ expression: output
             ║             9  │  Cgroup v2 tree explorer            ║
             ║             0  │  Network connections (ss/netstat)   ║
             ║             B  │  Hardware health (alt shortcut)     ║
-            ║             D  │  Docker / Podman container view     ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝
