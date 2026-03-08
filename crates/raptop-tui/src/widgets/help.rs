@@ -71,7 +71,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("B", "Hardware health (alt shortcut)"),
         HelpEntry::Binding("D", "Docker / Podman container view"),
         HelpEntry::Binding("Tab", "Cycle to next view"),
-        HelpEntry::Binding("⇧Tab", "Cycle panel focus (Dashboard)"),
+        HelpEntry::Binding("⇧Tab", "Cycle panel focus (Dashboard / Process Detail)"),
         HelpEntry::Blank,
         HelpEntry::Section("Navigation"),
         HelpEntry::Binding("↑/k", "Move selection up"),

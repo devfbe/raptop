@@ -33,7 +33,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table},
+    widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, TableState},
     Frame,
 };
 
@@ -41,12 +41,137 @@ use raptop_core::models::ProcessDetail;
 
 use crate::theme::{format_bytes, Theme};
 
-/// Interactive state for the process detail environment variable section.
+/// Focusable panel within the Process Detail view.
 ///
-/// Tracks the selected variable index, scroll offset, and which variables
-/// have had their values revealed via Enter.
+/// `Shift+Tab` cycles focus between these panels. The focused panel
+/// receives keyboard navigation (j/k/Home/End) and is rendered with
+/// a highlighted border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DetailPanel {
+    /// Memory Maps (smaps_rollup) table.
+    #[default]
+    MemoryMaps,
+    /// Aggregated memory regions from `/proc/PID/maps`.
+    MemoryRegions,
+    /// Shared libraries loaded by the process.
+    SharedLibraries,
+    /// Cgroup membership table.
+    Cgroups,
+    /// Namespace inode table.
+    Namespaces,
+    /// Scrollable environment variable list.
+    Environment,
+}
+
+impl DetailPanel {
+    /// All panels in cycle order.
+    pub(crate) const ALL: &'static [DetailPanel] = &[
+        DetailPanel::MemoryMaps,
+        DetailPanel::MemoryRegions,
+        DetailPanel::SharedLibraries,
+        DetailPanel::Cgroups,
+        DetailPanel::Namespaces,
+        DetailPanel::Environment,
+    ];
+
+    /// Cycle to the next panel.
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::MemoryMaps => Self::MemoryRegions,
+            Self::MemoryRegions => Self::SharedLibraries,
+            Self::SharedLibraries => Self::Cgroups,
+            Self::Cgroups => Self::Namespaces,
+            Self::Namespaces => Self::Environment,
+            Self::Environment => Self::MemoryMaps,
+        }
+    }
+
+    /// Short display label for the tab bar indicator.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::MemoryMaps => "Maps",
+            Self::MemoryRegions => "Rgns",
+            Self::SharedLibraries => "Libs",
+            Self::Cgroups => "Cgrp",
+            Self::Namespaces => "NS",
+            Self::Environment => "Env",
+        }
+    }
+}
+
+/// Scroll state for a single panel (selected row + scroll offset).
+#[derive(Debug, Default)]
+pub(crate) struct PanelScroll {
+    /// Currently selected row index.
+    pub(crate) selected: usize,
+    /// Scroll offset (first visible row).
+    pub(crate) offset: usize,
+}
+
+impl PanelScroll {
+    /// Move selection up by one.
+    pub(crate) fn up(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    /// Move selection down by one, clamped to `count - 1`.
+    pub(crate) fn down(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = (self.selected + 1).min(count - 1);
+        }
+    }
+
+    /// Jump to the first row.
+    pub(crate) fn first(&mut self) {
+        self.selected = 0;
+        self.offset = 0;
+    }
+
+    /// Jump to the last row.
+    pub(crate) fn last(&mut self, count: usize) {
+        if count > 0 {
+            self.selected = count - 1;
+        }
+    }
+
+    /// Clamp selected index and adjust scroll offset so the selected
+    /// row is visible within `visible_rows` lines.
+    pub(crate) fn adjust_scroll(&mut self, count: usize, visible_rows: usize) {
+        if count == 0 {
+            self.selected = 0;
+            self.offset = 0;
+            return;
+        }
+        if self.selected >= count {
+            self.selected = count - 1;
+        }
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        } else if self.selected >= self.offset + visible_rows {
+            self.offset = self.selected + 1 - visible_rows;
+        }
+    }
+}
+
+/// Interactive state for the process detail view.
+///
+/// Tracks the focused panel and per-panel scroll/selection state.
 #[derive(Debug, Default)]
 pub struct ProcessDetailState {
+    /// Currently focused panel.
+    pub(crate) focused_panel: DetailPanel,
+
+    /// Scroll state for Memory Maps panel.
+    pub(crate) maps_scroll: PanelScroll,
+    /// Scroll state for Memory Regions panel.
+    pub(crate) regions_scroll: PanelScroll,
+    /// Scroll state for Shared Libraries panel.
+    pub(crate) libs_scroll: PanelScroll,
+    /// Scroll state for Cgroups panel.
+    pub(crate) cgroups_scroll: PanelScroll,
+    /// Scroll state for Namespaces panel.
+    pub(crate) ns_scroll: PanelScroll,
+
     /// Currently selected environment variable index.
     pub(crate) env_selected: usize,
     /// Scroll offset for the environment variable list.
@@ -56,15 +181,65 @@ pub struct ProcessDetailState {
 }
 
 impl ProcessDetailState {
-    /// Move selection up in the env var list.
-    pub(crate) fn env_up(&mut self) {
-        self.env_selected = self.env_selected.saturating_sub(1);
+    /// Move selection up in the currently focused panel.
+    pub(crate) fn focus_up(&mut self) {
+        match self.focused_panel {
+            DetailPanel::MemoryMaps => self.maps_scroll.up(),
+            DetailPanel::MemoryRegions => self.regions_scroll.up(),
+            DetailPanel::SharedLibraries => self.libs_scroll.up(),
+            DetailPanel::Cgroups => self.cgroups_scroll.up(),
+            DetailPanel::Namespaces => self.ns_scroll.up(),
+            DetailPanel::Environment => {
+                self.env_selected = self.env_selected.saturating_sub(1);
+            }
+        }
     }
 
-    /// Move selection down in the env var list, clamped to `max_idx`.
-    pub(crate) fn env_down(&mut self, count: usize) {
-        if count > 0 {
-            self.env_selected = (self.env_selected + 1).min(count - 1);
+    /// Move selection down in the currently focused panel, given item counts.
+    pub(crate) fn focus_down(&mut self, detail: &ProcessDetail) {
+        match self.focused_panel {
+            DetailPanel::MemoryMaps => self.maps_scroll.down(detail.memory_maps.len()),
+            DetailPanel::MemoryRegions => self.regions_scroll.down(detail.memory_regions.len()),
+            DetailPanel::SharedLibraries => self.libs_scroll.down(detail.shared_libraries.len()),
+            DetailPanel::Cgroups => self.cgroups_scroll.down(detail.cgroups.len()),
+            DetailPanel::Namespaces => self.ns_scroll.down(detail.namespaces.len()),
+            DetailPanel::Environment => {
+                let count = detail.environ.len();
+                if count > 0 {
+                    self.env_selected = (self.env_selected + 1).min(count - 1);
+                }
+            }
+        }
+    }
+
+    /// Jump to the first row in the focused panel.
+    pub(crate) fn focus_first(&mut self) {
+        match self.focused_panel {
+            DetailPanel::MemoryMaps => self.maps_scroll.first(),
+            DetailPanel::MemoryRegions => self.regions_scroll.first(),
+            DetailPanel::SharedLibraries => self.libs_scroll.first(),
+            DetailPanel::Cgroups => self.cgroups_scroll.first(),
+            DetailPanel::Namespaces => self.ns_scroll.first(),
+            DetailPanel::Environment => {
+                self.env_selected = 0;
+                self.env_scroll = 0;
+            }
+        }
+    }
+
+    /// Jump to the last row in the focused panel.
+    pub(crate) fn focus_last(&mut self, detail: &ProcessDetail) {
+        match self.focused_panel {
+            DetailPanel::MemoryMaps => self.maps_scroll.last(detail.memory_maps.len()),
+            DetailPanel::MemoryRegions => self.regions_scroll.last(detail.memory_regions.len()),
+            DetailPanel::SharedLibraries => self.libs_scroll.last(detail.shared_libraries.len()),
+            DetailPanel::Cgroups => self.cgroups_scroll.last(detail.cgroups.len()),
+            DetailPanel::Namespaces => self.ns_scroll.last(detail.namespaces.len()),
+            DetailPanel::Environment => {
+                if !detail.environ.is_empty() {
+                    self.env_selected = detail.environ.len() - 1;
+                }
+            }
         }
     }
 
@@ -77,8 +252,19 @@ impl ProcessDetailState {
         }
     }
 
+    /// Cycle focus to the next panel.
+    pub(crate) fn cycle_panel(&mut self) {
+        self.focused_panel = self.focused_panel.next();
+    }
+
     /// Reset state (e.g. when entering a new process detail).
     pub(crate) fn reset(&mut self) {
+        self.focused_panel = DetailPanel::default();
+        self.maps_scroll = PanelScroll::default();
+        self.regions_scroll = PanelScroll::default();
+        self.libs_scroll = PanelScroll::default();
+        self.cgroups_scroll = PanelScroll::default();
+        self.ns_scroll = PanelScroll::default();
         self.env_selected = 0;
         self.env_scroll = 0;
         self.env_revealed.clear();
@@ -190,17 +376,45 @@ pub fn render_process_detail(
     let left_rows = Layout::vertical(left_constraints).split(body_cols[0]);
 
     let mut left_idx = 0;
-    render_memory_maps(frame, left_rows[left_idx], theme, detail);
+    render_memory_maps(
+        frame,
+        left_rows[left_idx],
+        theme,
+        detail,
+        state.focused_panel == DetailPanel::MemoryMaps,
+        &mut state.maps_scroll,
+    );
     left_idx += 1;
     if regions_height > 0 {
-        render_memory_regions(frame, left_rows[left_idx], theme, detail);
+        render_memory_regions(
+            frame,
+            left_rows[left_idx],
+            theme,
+            detail,
+            state.focused_panel == DetailPanel::MemoryRegions,
+            &mut state.regions_scroll,
+        );
         left_idx += 1;
     }
     if libs_height > 0 {
-        render_shared_libraries(frame, left_rows[left_idx], theme, detail);
+        render_shared_libraries(
+            frame,
+            left_rows[left_idx],
+            theme,
+            detail,
+            state.focused_panel == DetailPanel::SharedLibraries,
+            &mut state.libs_scroll,
+        );
         left_idx += 1;
     }
-    render_cgroups(frame, left_rows[left_idx], theme, detail);
+    render_cgroups(
+        frame,
+        left_rows[left_idx],
+        theme,
+        detail,
+        state.focused_panel == DetailPanel::Cgroups,
+        &mut state.cgroups_scroll,
+    );
 
     // Right body: stats (fixed) + namespaces (flexible)
     let right_rows = Layout::vertical([
@@ -210,10 +424,23 @@ pub fn render_process_detail(
     .split(body_cols[1]);
 
     render_stats(frame, right_rows[0], theme, detail);
-    render_namespaces(frame, right_rows[1], theme, detail);
+    render_namespaces(
+        frame,
+        right_rows[1],
+        theme,
+        detail,
+        state.focused_panel == DetailPanel::Namespaces,
+        &mut state.ns_scroll,
+    );
 
     // ─── Environment variables ─────────────────────────────────
-    render_environ(frame, main_chunks[2], theme, detail, state);
+    render_environ(
+        frame,
+        main_chunks[2],
+        theme,
+        detail,
+        state,
+    );
 }
 
 /// Render the process identity section (cmdline wraps, others truncate).
@@ -273,7 +500,20 @@ fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail:
 }
 
 /// Render the smaps_rollup memory map summary table.
-fn render_memory_maps(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+fn render_memory_maps(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    is_focused: bool,
+    scroll: &mut PanelScroll,
+) {
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
+    };
+
     let block = Block::default()
         .title(Span::styled(
             " Memory Maps (smaps) ",
@@ -283,7 +523,7 @@ fn render_memory_maps(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Pro
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     if detail.memory_maps.is_empty() {
         let inner = block.inner(area);
@@ -350,11 +590,34 @@ fn render_memory_maps(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Pro
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, area);
+    if is_focused {
+        let count = detail.memory_maps.len();
+        let inner_height = area.height.saturating_sub(3) as usize; // borders + header
+        scroll.adjust_scroll(count, inner_height);
+        let mut table_state = TableState::default()
+            .with_selected(Some(scroll.selected))
+            .with_offset(scroll.offset);
+        frame.render_stateful_widget(table, area, &mut table_state);
+    } else {
+        frame.render_widget(table, area);
+    }
 }
 
 /// Render aggregated virtual memory regions from `/proc/PID/maps`.
-fn render_memory_regions(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+fn render_memory_regions(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    is_focused: bool,
+    scroll: &mut PanelScroll,
+) {
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
+    };
+
     let block = Block::default()
         .title(Span::styled(
             " Memory Regions (maps) ",
@@ -364,7 +627,7 @@ fn render_memory_regions(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     if detail.memory_regions.is_empty() {
         let inner = block.inner(area);
@@ -428,11 +691,34 @@ fn render_memory_regions(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, area);
+    if is_focused {
+        let count = detail.memory_regions.len();
+        let inner_height = area.height.saturating_sub(3) as usize;
+        scroll.adjust_scroll(count, inner_height);
+        let mut table_state = TableState::default()
+            .with_selected(Some(scroll.selected))
+            .with_offset(scroll.offset);
+        frame.render_stateful_widget(table, area, &mut table_state);
+    } else {
+        frame.render_widget(table, area);
+    }
 }
 
 /// Render the list of shared libraries loaded by the process.
-fn render_shared_libraries(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+fn render_shared_libraries(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    is_focused: bool,
+    scroll: &mut PanelScroll,
+) {
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
+    };
+
     let block = Block::default()
         .title(Span::styled(
             " Shared Libraries ",
@@ -442,7 +728,7 @@ fn render_shared_libraries(frame: &mut Frame, area: Rect, theme: &Theme, detail:
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     if detail.shared_libraries.is_empty() {
         let inner = block.inner(area);
@@ -507,7 +793,17 @@ fn render_shared_libraries(frame: &mut Frame, area: Rect, theme: &Theme, detail:
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, area);
+    if is_focused {
+        let count = detail.shared_libraries.len();
+        let inner_height = area.height.saturating_sub(3) as usize;
+        scroll.adjust_scroll(count, inner_height);
+        let mut table_state = TableState::default()
+            .with_selected(Some(scroll.selected))
+            .with_offset(scroll.offset);
+        frame.render_stateful_widget(table, area, &mut table_state);
+    } else {
+        frame.render_widget(table, area);
+    }
 }
 
 /// Render I/O, OOM, FD, threading stats with visual gauge bars.
@@ -592,7 +888,20 @@ fn render_stats(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDe
 }
 
 /// Render cgroup membership table.
-fn render_cgroups(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+fn render_cgroups(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    is_focused: bool,
+    scroll: &mut PanelScroll,
+) {
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
+    };
+
     let block = Block::default()
         .title(Span::styled(
             " Cgroups ",
@@ -602,7 +911,7 @@ fn render_cgroups(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Process
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     if detail.cgroups.is_empty() {
         let inner = block.inner(area);
@@ -650,13 +959,39 @@ fn render_cgroups(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Process
         Constraint::Min(20),
     ];
 
-    let table = Table::new(rows, widths).header(header).block(block);
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, area);
+    if is_focused {
+        let count = detail.cgroups.len();
+        let inner_height = area.height.saturating_sub(3) as usize;
+        scroll.adjust_scroll(count, inner_height);
+        let mut table_state = TableState::default()
+            .with_selected(Some(scroll.selected))
+            .with_offset(scroll.offset);
+        frame.render_stateful_widget(table, area, &mut table_state);
+    } else {
+        frame.render_widget(table, area);
+    }
 }
 
 /// Render namespace inode table.
-fn render_namespaces(frame: &mut Frame, area: Rect, theme: &Theme, detail: &ProcessDetail) {
+fn render_namespaces(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    detail: &ProcessDetail,
+    is_focused: bool,
+    scroll: &mut PanelScroll,
+) {
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
+    };
+
     let block = Block::default()
         .title(Span::styled(
             " Namespaces ",
@@ -666,7 +1001,7 @@ fn render_namespaces(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Proc
         ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     if detail.namespaces.is_empty() {
         let inner = block.inner(area);
@@ -718,9 +1053,22 @@ fn render_namespaces(frame: &mut Frame, area: Rect, theme: &Theme, detail: &Proc
         Constraint::Min(20),
     ];
 
-    let table = Table::new(rows, widths).header(header).block(block);
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(theme.selection_style());
 
-    frame.render_widget(table, area);
+    if is_focused {
+        let count = detail.namespaces.len();
+        let inner_height = area.height.saturating_sub(3) as usize;
+        scroll.adjust_scroll(count, inner_height);
+        let mut table_state = TableState::default()
+            .with_selected(Some(scroll.selected))
+            .with_offset(scroll.offset);
+        frame.render_stateful_widget(table, area, &mut table_state);
+    } else {
+        frame.render_widget(table, area);
+    }
 }
 
 /// Render scrollable environment variable list with hidden values.
@@ -736,11 +1084,18 @@ fn render_environ(
     detail: &ProcessDetail,
     state: &mut ProcessDetailState,
 ) {
+    let is_focused = state.focused_panel == DetailPanel::Environment;
     let count = detail.environ.len();
     let hint = if count == 0 {
         String::new()
     } else {
         format!(" {}/{} ↑↓:nav Enter:reveal ", state.env_selected + 1, count)
+    };
+
+    let border_style = if is_focused {
+        theme.border_focused_style()
+    } else {
+        theme.border_style()
     };
 
     let block = Block::default()
@@ -756,7 +1111,7 @@ fn render_environ(
         )))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
+        .border_style(border_style);
 
     let inner = block.inner(area);
     frame.render_widget(block, area);

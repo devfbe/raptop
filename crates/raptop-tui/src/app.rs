@@ -470,9 +470,11 @@ impl App {
             KeyCode::Char('0') => self.view = View::Connections,
             KeyCode::Tab => self.view = self.view.next(),
             KeyCode::BackTab => {
-                // Shift+Tab: cycle focused panel within Dashboard
+                // Shift+Tab: cycle focused panel within Dashboard or ProcessDetailView
                 if self.view == View::Dashboard {
                     self.focused_panel = self.focused_panel.next();
+                } else if self.view == View::ProcessDetailView {
+                    self.process_detail_state.cycle_panel();
                 }
             }
 
@@ -492,8 +494,12 @@ impl App {
             // ─── Process detail drill-down (Enter) ───────────
             KeyCode::Enter => {
                 if self.view == View::ProcessDetailView {
-                    // Toggle reveal of the selected env var
-                    self.process_detail_state.env_toggle_reveal();
+                    // Toggle reveal of env var (only in Environment panel)
+                    if self.process_detail_state.focused_panel
+                        == process_detail::DetailPanel::Environment
+                    {
+                        self.process_detail_state.env_toggle_reveal();
+                    }
                 } else if self.view == View::Process
                     || (self.view == View::Dashboard
                         && self.focused_panel == DashboardPanel::Process)
@@ -546,11 +552,9 @@ impl App {
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
                 View::ProcessDetailView => {
-                    let count = self
-                        .selected_process_detail
-                        .as_ref()
-                        .map_or(0, |d| d.environ.len());
-                    self.process_detail_state.env_down(count);
+                    if let Some(ref detail) = self.selected_process_detail {
+                        self.process_detail_state.focus_down(detail);
+                    }
                 }
                 View::Dashboard => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_next(),
@@ -565,7 +569,7 @@ impl App {
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
-                View::ProcessDetailView => self.process_detail_state.env_up(),
+                View::ProcessDetailView => self.process_detail_state.focus_up(),
                 View::Dashboard => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_previous(),
                     DashboardPanel::Disk => self.disk_state.select_previous(),
@@ -582,6 +586,7 @@ impl App {
                 View::Docker => self.docker_state.table_state.select(Some(0)),
                 View::Network => self.network_state.table_state.select(Some(0)),
                 View::Disk => self.disk_state.table_state.select(Some(0)),
+                View::ProcessDetailView => self.process_detail_state.focus_first(),
                 View::Dashboard => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_first(),
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
@@ -621,6 +626,11 @@ impl App {
                         self.disk_state
                             .table_state
                             .select(Some(self.disk_state.visible_count - 1));
+                    }
+                }
+                View::ProcessDetailView => {
+                    if let Some(ref detail) = self.selected_process_detail {
+                        self.process_detail_state.focus_last(detail);
                     }
                 }
                 View::Dashboard => match self.focused_panel {
@@ -1772,10 +1782,24 @@ impl App {
                 spans.push(Span::styled("/", sep));
                 spans.push(Span::styled("Net", net_s));
             }
-            View::Process | View::ProcessDetailView => {
+            View::Process => {
                 spans.push(Span::styled(" [", sep));
                 spans.push(Span::styled("Proc", focused));
                 spans.push(Span::styled("]", sep));
+            }
+            View::ProcessDetailView => {
+                spans.push(Span::styled(" \u{21e7}Tab:", dim));
+                for (i, panel) in process_detail::DetailPanel::ALL.iter().enumerate() {
+                    let style = if *panel == self.process_detail_state.focused_panel {
+                        focused
+                    } else {
+                        dim
+                    };
+                    if i > 0 {
+                        spans.push(Span::styled("/", sep));
+                    }
+                    spans.push(Span::styled(panel.label(), style));
+                }
             }
             View::Disk => {
                 spans.push(Span::styled(" [", sep));
