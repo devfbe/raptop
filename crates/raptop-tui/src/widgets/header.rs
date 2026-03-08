@@ -91,21 +91,49 @@ pub fn render_header(
     ])
     .split(inner);
 
-    // ─── Left: System info ────────────────────────────────────────
-    let sys_info = Paragraph::new(vec![Line::from(vec![
-        Span::styled(
-            format!("{} ", system_info.hostname),
-            Style::default().fg(theme.fg_highlight).bold(),
-        ),
-        Span::styled(
-            format!("{} {} ", system_info.os_name, system_info.os_version),
+    // ─── Left: System info (responsive) ───────────────────────────
+    // Compute available width for the system info column.
+    // Priority of elements (last removed first):
+    //   1. Hostname (always shown)
+    //   2. OS name + version (hidden when tight)
+    //   3. CPU brand (hidden first when space is limited)
+    let avail = chunks[0].width as usize;
+
+    let hostname_str = format!("{} ", system_info.hostname);
+    let os_str = format!("{} {} ", system_info.os_name, system_info.os_version);
+    let cpu_str = format!("🧠 {}", system_info.cpu_brand);
+
+    // emoji "🧠" is 2 display columns wide, so account for that
+    let cpu_display_len = cpu_str.len() + 1; // rough estimate for emoji width
+
+    let mut spans = vec![Span::styled(
+        hostname_str.clone(),
+        Style::default().fg(theme.fg_highlight).bold(),
+    )];
+
+    let hostname_len = hostname_str.len();
+    let os_len = os_str.len();
+
+    // Show CPU brand only if everything fits
+    if hostname_len + os_len + cpu_display_len <= avail {
+        spans.push(Span::styled(
+            os_str,
             Style::default().fg(theme.fg_dim),
-        ),
-        Span::styled(
-            format!("🧠 {}", system_info.cpu_brand),
+        ));
+        spans.push(Span::styled(
+            cpu_str,
             Style::default().fg(theme.fg),
-        ),
-    ])]);
+        ));
+    } else if hostname_len + os_len <= avail {
+        // Hide CPU brand, show OS
+        spans.push(Span::styled(
+            os_str,
+            Style::default().fg(theme.fg_dim),
+        ));
+    }
+    // Otherwise: only hostname is shown
+
+    let sys_info = Paragraph::new(vec![Line::from(spans)]);
     frame.render_widget(sys_info, chunks[0]);
 
     // ─── CPU mini-bar ─────────────────────────────────────────────
@@ -204,5 +232,68 @@ mod tests {
             0.0
         };
         assert_eq!(pct, 0.0);
+    }
+
+    /// Verify the responsive logic: when all three parts fit, all are shown.
+    #[test]
+    fn test_responsive_shows_all_when_wide_enough() {
+        let hostname_str = "myhost ";
+        let os_str = "Linux 6.1 ";
+        let cpu_str = "X CPU";
+        let cpu_display_len = cpu_str.len() + 1; // rough emoji width
+        let avail = hostname_str.len() + os_str.len() + cpu_display_len + 5;
+
+        // Mimic the render_header logic
+        let mut shown = vec!["hostname"];
+        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
+            shown.push("os");
+            shown.push("cpu");
+        } else if hostname_str.len() + os_str.len() <= avail {
+            shown.push("os");
+        }
+
+        assert_eq!(shown, vec!["hostname", "os", "cpu"]);
+    }
+
+    /// Verify CPU brand is hidden first when space is tight.
+    #[test]
+    fn test_responsive_hides_cpu_brand_first() {
+        let hostname_str = "devbox ";
+        let os_str = "Linux 6.1 ";
+        let cpu_str = "AMD Ryzen 9 7950X";
+        let cpu_display_len = cpu_str.len() + 1;
+        // Just enough for hostname + os, but NOT cpu brand
+        let avail = hostname_str.len() + os_str.len() + 2;
+
+        let mut shown = vec!["hostname"];
+        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
+            shown.push("os");
+            shown.push("cpu");
+        } else if hostname_str.len() + os_str.len() <= avail {
+            shown.push("os");
+        }
+
+        assert_eq!(shown, vec!["hostname", "os"]);
+    }
+
+    /// Verify only hostname is shown when the column is very narrow.
+    #[test]
+    fn test_responsive_shows_only_hostname_when_narrow() {
+        let hostname_str = "devbox ";
+        let os_str = "Ubuntu 24.04 LTS ";
+        let cpu_str = "Intel i9-13900K";
+        let cpu_display_len = cpu_str.len() + 1;
+        // Barely enough for hostname only
+        let avail = hostname_str.len() + 1;
+
+        let mut shown = vec!["hostname"];
+        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
+            shown.push("os");
+            shown.push("cpu");
+        } else if hostname_str.len() + os_str.len() <= avail {
+            shown.push("os");
+        }
+
+        assert_eq!(shown, vec!["hostname"]);
     }
 }

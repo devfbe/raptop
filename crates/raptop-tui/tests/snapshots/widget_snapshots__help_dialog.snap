@@ -1,5 +1,6 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 671
 expression: output
 ---
 
@@ -26,7 +27,7 @@ expression: output
             ║             8  │  System information (neofetch-style)║
             ║             9  │  Cgroup v2 tree explorer            ║
             ║             0  │  Network connections (ss/netstat)   ║
-            ║             P  │  Process tree (parent-child hierarch║
             ║             B  │  Hardware health (alt shortcut)     ║
             ║             D  │  Docker / Podman container view     ║
+            ║           Tab  │  Cycle to next view                 ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

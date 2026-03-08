@@ -4,7 +4,7 @@
 //!
 //! This binary entry point wires together `raptop-core` (data collection)
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
-//! Persistent preferences are loaded from `~/.config/raptop/config.toml`.
+//! Persistent preferences are loaded from `~/.config/raptop.toml`.
 
 use std::io;
 
@@ -23,7 +23,7 @@ use raptop_tui::theme::ThemeName;
 /// Combines the best features of btop, htop, and glances into a single,
 /// visually stunning TUI dashboard with multiple themes.
 ///
-/// Persistent preferences are stored in `~/.config/raptop/config.toml`.
+/// Persistent preferences are stored in `~/.config/raptop.toml`.
 /// CLI arguments override config file values.
 #[derive(Parser, Debug)]
 #[command(name = "raptop", version, about, long_about = None)]
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
         tracing::info!("🦖 raptop starting with debug logging");
     }
 
-    // Load persistent config from ~/.config/raptop/config.toml
+    // Load persistent config from ~/.config/raptop.toml
     let config = AppConfig::load();
 
     // CLI args override config file values
@@ -78,7 +78,7 @@ fn main() -> Result<()> {
     execute!(io::stdout(), EnableMouseCapture)?;
 
     // Create and run the app
-    let app = App::new(theme_name, refresh_ms, config.export_dir);
+    let app = App::new(theme_name, refresh_ms, config.export_dir, config.show_cpu_idle);
     let result = app.run(terminal);
 
     // Restore terminal on exit (always, even on error)

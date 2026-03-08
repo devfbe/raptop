@@ -26,7 +26,7 @@ use raptop_core::{
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::{
     cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
-    memory, network, process, process_detail, process_tree, sensor, signal_dialog, system_detail,
+    memory, network, process, process_detail, sensor, signal_dialog, system_detail,
 };
 
 /// Focusable panel within the Dashboard view.
@@ -82,8 +82,6 @@ pub enum View {
     ProcessDetailView,
     /// 🔌 Active network connections (ss/netstat style).
     Connections,
-    /// 🌳 Process tree (parent-child hierarchy).
-    ProcessTree,
     /// 🐳 Docker container grouping.
     Docker,
     /// 🐳 Drill-down detail view for a single container.
@@ -103,8 +101,7 @@ impl View {
             Self::Health => Self::System,
             Self::System => Self::CgroupExplorer,
             Self::CgroupExplorer => Self::Connections,
-            Self::Connections => Self::ProcessTree,
-            Self::ProcessTree => Self::Docker,
+            Self::Connections => Self::Docker,
             Self::Docker => Self::Dashboard,
             // ProcessDetailView and ContainerDetailView break out of cycle — Esc goes back
             Self::ProcessDetailView => Self::Process,
@@ -155,9 +152,6 @@ pub struct App {
     /// Network connections view state.
     connections_state: connections::ConnectionsState,
 
-    /// Process tree view state.
-    process_tree_state: process_tree::ProcessTreeState,
-
     /// Docker containers view state.
     docker_state: docker::DockerState,
 
@@ -180,6 +174,9 @@ pub struct App {
     /// 📂 Export directory for JSON snapshot dumps.
     export_dir: String,
 
+    /// Whether to show the idle line chart in CPU breakdown graphs.
+    show_cpu_idle: bool,
+
     /// Transient status message (message, is_success, expiry time).
     export_message: Option<(String, bool, Instant)>,
 
@@ -198,8 +195,9 @@ pub struct App {
 }
 
 impl App {
-    /// Create a new application with the given theme, refresh rate, and export directory.
-    pub fn new(theme_name: ThemeName, refresh_ms: u64, export_dir: String) -> Self {
+    /// Create a new application with the given theme, refresh rate, export directory,
+    /// and whether to show CPU idle in graphs.
+    pub fn new(theme_name: ThemeName, refresh_ms: u64, export_dir: String, show_cpu_idle: bool) -> Self {
         let mut collector = SystemCollector::new(300);
         let snapshot = collector.refresh();
         let alert_engine = AlertEngine::default();
@@ -220,7 +218,6 @@ impl App {
             cgroup_state: cgroup_explorer::CgroupExplorerState::default(),
             signal_dialog_state: signal_dialog::SignalDialogState::default(),
             connections_state: connections::ConnectionsState::default(),
-            process_tree_state: process_tree::ProcessTreeState::default(),
             docker_state: docker::DockerState::default(),
             network_state: network::NetworkTableState::default(),
             disk_state: disk::DiskTableState::default(),
@@ -229,6 +226,7 @@ impl App {
             selected_container_detail: None,
             previous_view: None,
             export_dir,
+            show_cpu_idle,
             export_message: None,
             process_area: ratatui::layout::Rect::default(),
             disk_area: ratatui::layout::Rect::default(),
@@ -410,7 +408,6 @@ impl App {
                     View::CgroupExplorer
                         | View::System
                         | View::Connections
-                        | View::ProcessTree
                         | View::Health
                         | View::Docker
                 ) {
@@ -468,22 +465,6 @@ impl App {
                     self.signal_dialog_state.open(pid, name);
                 }
             }
-            // Signal dialog from process tree view
-            KeyCode::F(9) | KeyCode::Char('x') if self.view == View::ProcessTree => {
-                let nodes = process_tree::build_tree(
-                    &self.snapshot.processes,
-                    &self.process_tree_state.expanded_pids,
-                    self.process_tree_state.show_kernel_threads,
-                );
-                if let Some(pid) = self.process_tree_state.selected_pid(&nodes) {
-                    let name = nodes
-                        .iter()
-                        .find(|n| n.process.pid == pid)
-                        .map(|n| n.process.name.as_str())
-                        .unwrap_or("?");
-                    self.signal_dialog_state.open(pid, name);
-                }
-            }
 
             // ─── Process detail drill-down (Enter) ───────────
             KeyCode::Enter => {
@@ -508,19 +489,6 @@ impl App {
                 {
                     // Enter on focused network panel switches to full Network view
                     self.view = View::Network;
-                } else if self.view == View::ProcessTree {
-                    // Enter on process tree drills into detail
-                    let nodes = process_tree::build_tree(
-                        &self.snapshot.processes,
-                        &self.process_tree_state.expanded_pids,
-                        self.process_tree_state.show_kernel_threads,
-                    );
-                    if let Some(pid) = self.process_tree_state.selected_pid(&nodes) {
-                        let detail = self.collector.collect_process_detail(pid);
-                        self.selected_process_detail = Some(detail);
-                        self.previous_view = Some(self.view);
-                        self.view = View::ProcessDetailView;
-                    }
                 } else if self.view == View::Docker {
                     // Enter on Docker view drills into container detail
                     if let Some(cid) = self
@@ -547,7 +515,6 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => match self.view {
                 View::CgroupExplorer => self.cgroup_state.select_next(),
                 View::Connections => self.connections_state.select_next(),
-                View::ProcessTree => self.process_tree_state.select_next(),
                 View::Docker => self.docker_state.select_next(),
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
@@ -561,7 +528,6 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => match self.view {
                 View::CgroupExplorer => self.cgroup_state.select_previous(),
                 View::Connections => self.connections_state.select_prev(),
-                View::ProcessTree => self.process_tree_state.select_prev(),
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
@@ -578,7 +544,6 @@ impl App {
                     self.cgroup_state.scroll_offset = 0;
                 }
                 View::Connections => self.connections_state.table_state.select(Some(0)),
-                View::ProcessTree => self.process_tree_state.table_state.select(Some(0)),
                 View::Docker => self.docker_state.table_state.select(Some(0)),
                 View::Network => self.network_state.table_state.select(Some(0)),
                 View::Disk => self.disk_state.table_state.select(Some(0)),
@@ -600,13 +565,6 @@ impl App {
                         self.connections_state
                             .table_state
                             .select(Some(self.connections_state.visible_count - 1));
-                    }
-                }
-                View::ProcessTree => {
-                    if self.process_tree_state.visible_count > 0 {
-                        self.process_tree_state
-                            .table_state
-                            .select(Some(self.process_tree_state.visible_count - 1));
                     }
                 }
                 View::Docker => {
@@ -656,14 +614,6 @@ impl App {
             }
             KeyCode::Char('c') if self.view == View::CgroupExplorer => {
                 self.cgroup_state.collapse_all();
-            }
-
-            // ─── Process tree expand/collapse ────────────────
-            KeyCode::Char('e') if self.view == View::ProcessTree => {
-                self.process_tree_state.expand_all(&self.snapshot.processes);
-            }
-            KeyCode::Char('c') if self.view == View::ProcessTree => {
-                self.process_tree_state.collapse_all();
             }
 
             // ─── Connections: listen-only toggle ─────────────
@@ -787,14 +737,6 @@ impl App {
             // ─── Pause / Space ────────────────────────────────
             KeyCode::Char(' ') => match self.view {
                 View::CgroupExplorer => self.cgroup_state.toggle_expand(),
-                View::ProcessTree => {
-                    let nodes = process_tree::build_tree(
-                        &self.snapshot.processes,
-                        &self.process_tree_state.expanded_pids,
-                        self.process_tree_state.show_kernel_threads,
-                    );
-                    self.process_tree_state.toggle_expand(&nodes);
-                }
                 _ => self.paused = !self.paused,
             },
 
@@ -802,7 +744,6 @@ impl App {
             // B = Battery, D = Docker (only when NOT in process view to avoid 'd' conflict)
             KeyCode::Char('B') => self.view = View::Health,
             KeyCode::Char('D') => self.view = View::Docker,
-            KeyCode::Char('P') => self.view = View::ProcessTree,
 
             // ─── Export snapshot to JSON ──────────────────────
             KeyCode::Char('E') => self.export_snapshot(),
@@ -821,7 +762,6 @@ impl App {
             MouseEventKind::ScrollDown => match self.view {
                 View::CgroupExplorer => self.cgroup_state.select_next(),
                 View::Connections => self.connections_state.select_next(),
-                View::ProcessTree => self.process_tree_state.select_next(),
                 View::Docker => self.docker_state.select_next(),
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
@@ -847,7 +787,6 @@ impl App {
             MouseEventKind::ScrollUp => match self.view {
                 View::CgroupExplorer => self.cgroup_state.select_previous(),
                 View::Connections => self.connections_state.select_prev(),
-                View::ProcessTree => self.process_tree_state.select_prev(),
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
@@ -1043,7 +982,6 @@ impl App {
             View::CgroupExplorer => self.draw_cgroup_explorer(frame, body),
             View::ProcessDetailView => self.draw_process_detail_view(frame, body),
             View::Connections => self.draw_connections(frame, body),
-            View::ProcessTree => self.draw_process_tree(frame, body),
             View::Docker => self.draw_docker(frame, body),
             View::ContainerDetailView => self.draw_container_detail_view(frame, body),
         }
@@ -1107,6 +1045,7 @@ impl App {
             &self.collector.global_iowait_history,
             &self.collector.global_steal_history,
             self.collector.cpu_topology(),
+            self.show_cpu_idle,
         );
 
         memory::render_memory(frame, left_rows[1], &self.theme, &self.snapshot.memory);
@@ -1192,6 +1131,7 @@ impl App {
             &self.collector.global_iowait_history,
             &self.collector.global_steal_history,
             self.collector.cpu_topology(),
+            self.show_cpu_idle,
         );
     }
 
@@ -1454,31 +1394,6 @@ impl App {
         );
     }
 
-    /// Draw full-screen process tree view.
-    fn draw_process_tree(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.snapshot.processes.len(),
-        );
-
-        process_tree::render_process_tree(
-            frame,
-            chunks[1],
-            &self.theme,
-            &self.snapshot.processes,
-            &mut self.process_tree_state,
-        );
-    }
-
     /// Draw full-screen Docker container view.
     fn draw_docker(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
@@ -1551,7 +1466,6 @@ impl App {
             (View::System, "Sys", "8"),
             (View::CgroupExplorer, "Cgrp", "9"),
             (View::Connections, "Conn", "0"),
-            (View::ProcessTree, "Tree", "P"),
             (View::Docker, "Cont", "D"),
         ];
 
@@ -1719,8 +1633,7 @@ mod tests {
         assert_eq!(View::Cpu.next(), View::Memory);
         assert_eq!(View::Health.next(), View::System);
         assert_eq!(View::CgroupExplorer.next(), View::Connections);
-        assert_eq!(View::Connections.next(), View::ProcessTree);
-        assert_eq!(View::ProcessTree.next(), View::Docker);
+        assert_eq!(View::Connections.next(), View::Docker);
         assert_eq!(View::Docker.next(), View::Dashboard);
         // Detail views break out of cycle
         assert_eq!(View::ProcessDetailView.next(), View::Process);
@@ -1729,17 +1642,30 @@ mod tests {
 
     #[test]
     fn test_app_creation() {
-        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.theme_name, ThemeName::Cyberpunk);
         assert!(!app.should_quit);
         assert!(!app.paused);
         assert!(!app.show_help);
         assert_eq!(app.view, View::Dashboard);
+        assert!(app.show_cpu_idle);
+    }
+
+    #[test]
+    fn test_app_show_cpu_idle_enabled() {
+        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert!(app.show_cpu_idle, "show_cpu_idle should be true when passed true");
+    }
+
+    #[test]
+    fn test_app_show_cpu_idle_disabled() {
+        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), false);
+        assert!(!app.show_cpu_idle, "show_cpu_idle should be false when passed false");
     }
 
     #[test]
     fn test_theme_cycling_forward() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.cycle_theme_forward();
         assert_eq!(app.theme_name, ThemeName::Dracula);
         assert_eq!(app.theme.name, "Dracula");
@@ -1747,21 +1673,21 @@ mod tests {
 
     #[test]
     fn test_theme_cycling_backward() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.cycle_theme_backward();
         assert_eq!(app.theme_name, ThemeName::Matrix);
     }
 
     #[test]
     fn test_key_handling_quit() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('q'), KeyModifiers::NONE);
         assert!(app.should_quit);
     }
 
     #[test]
     fn test_key_handling_view_switch() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('2'), KeyModifiers::NONE);
         assert_eq!(app.view, View::Cpu);
 
@@ -1771,7 +1697,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_pause() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!app.paused);
         app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
         assert!(app.paused);
@@ -1781,7 +1707,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_help_toggle() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!app.show_help);
         app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(app.show_help);
@@ -1791,7 +1717,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_refresh_rate() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let initial = app.refresh_interval;
 
         app.handle_key(KeyCode::Char('+'), KeyModifiers::NONE);
@@ -1804,7 +1730,7 @@ mod tests {
 
     #[test]
     fn test_filter_mode() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
 
         // Enter filter mode
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
@@ -1829,7 +1755,7 @@ mod tests {
 
     #[test]
     fn test_filter_and_sort_processes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let procs = app.filter_and_sort_processes();
         // Should return sorted processes (may be empty in test environment)
         let _ = procs;
@@ -1837,7 +1763,7 @@ mod tests {
 
     #[test]
     fn test_arrow_keys_navigate_process_table() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string());
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
 
         // Simulate what the draw loop does: filter_and_sort + set visible_count

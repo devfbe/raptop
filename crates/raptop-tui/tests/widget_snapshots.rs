@@ -25,7 +25,7 @@ use raptop_tui::{
     theme::Theme,
     widgets::{
         battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, help,
-        memory, network, process, process_detail, process_tree, sensor, signal_dialog,
+        memory, network, process, process_detail, sensor, signal_dialog,
         system_detail,
     },
 };
@@ -419,6 +419,7 @@ fn snapshot_cpu_dual_core() {
             &iowait_hist,
             &steal_hist,
             None,
+            true,
         );
     });
 
@@ -468,6 +469,7 @@ fn snapshot_cpu_eight_cores() {
             &iowait_hist,
             &steal_hist,
             None,
+            true,
         );
     });
 
@@ -514,6 +516,7 @@ fn snapshot_cpu_idle() {
             &iowait_hist,
             &steal_hist,
             None,
+            true,
         );
     });
 
@@ -1152,96 +1155,6 @@ fn snapshot_docker_empty() {
     });
 
     insta::assert_snapshot!("docker_empty", output);
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-//  Process Tree Widget
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn snapshot_process_tree_hierarchy() {
-    let theme = Theme::cyberpunk();
-    let procs = vec![
-        ProcessSnapshot {
-            pid: 1,
-            ppid: None,
-            name: "systemd".into(),
-            command: "/usr/lib/systemd/systemd --system".into(),
-            user: "root".into(),
-            cpu_percent: 0.1,
-            memory_bytes: 12_000_000,
-            state: ProcessState::Sleeping,
-            ..Default::default()
-        },
-        ProcessSnapshot {
-            pid: 500,
-            ppid: Some(1),
-            name: "sshd".into(),
-            command: "/usr/sbin/sshd -D".into(),
-            user: "root".into(),
-            cpu_percent: 0.0,
-            memory_bytes: 8_000_000,
-            state: ProcessState::Sleeping,
-            ..Default::default()
-        },
-        ProcessSnapshot {
-            pid: 1001,
-            ppid: Some(500),
-            name: "sshd".into(),
-            command: "sshd: alice [priv]".into(),
-            user: "root".into(),
-            cpu_percent: 0.0,
-            memory_bytes: 6_000_000,
-            state: ProcessState::Sleeping,
-            ..Default::default()
-        },
-        ProcessSnapshot {
-            pid: 1002,
-            ppid: Some(1001),
-            name: "bash".into(),
-            command: "-bash".into(),
-            user: "alice".into(),
-            cpu_percent: 0.0,
-            memory_bytes: 4_000_000,
-            state: ProcessState::Sleeping,
-            ..Default::default()
-        },
-        ProcessSnapshot {
-            pid: 800,
-            ppid: Some(1),
-            name: "nginx".into(),
-            command: "nginx: master process".into(),
-            user: "root".into(),
-            cpu_percent: 1.2,
-            memory_bytes: 16_000_000,
-            state: ProcessState::Sleeping,
-            ..Default::default()
-        },
-    ];
-    let mut state = process_tree::ProcessTreeState::default();
-    // Pre-expand the root and sshd so we see nested hierarchy
-    state.expanded_pids.insert(1);
-    state.expanded_pids.insert(500);
-    state.expanded_pids.insert(1001);
-
-    let output = render_to_string(100, 14, |frame| {
-        process_tree::render_process_tree(frame, frame.area(), &theme, &procs, &mut state);
-    });
-
-    insta::assert_snapshot!("process_tree_hierarchy", output);
-}
-
-#[test]
-fn snapshot_process_tree_empty() {
-    let theme = Theme::cyberpunk();
-    let procs: Vec<ProcessSnapshot> = vec![];
-    let mut state = process_tree::ProcessTreeState::default();
-
-    let output = render_to_string(100, 8, |frame| {
-        process_tree::render_process_tree(frame, frame.area(), &theme, &procs, &mut state);
-    });
-
-    insta::assert_snapshot!("process_tree_empty", output);
 }
 
 // ═══════════════════════════════════════════════════════════════════════

@@ -21,7 +21,6 @@
 //!           ├── disk::render_disk_io_chart     — 📈 Per-disk I/O line chart (full-screen only)
 //!           ├── network::render_network        — 🌐 Network panel (sortable table + RX/TX sparklines)
 //!           ├── process::render_processes      — 📊 Process table (sortable, 12 columns incl. MEM%)
-//!           ├── process_tree::render_process_tree — 🌳 Process tree (Unicode tree chars + MEM%)
 //!           ├── process_detail::render_process_detail — 🔍 Process drill-down (smaps, OOM gauge, FD gauge)
 //!           ├── connections::render_connections — 🔗 Network connections table (sortable, 7 fields)
 //!           ├── docker::render_docker          — 🐳 Container list (Docker + Podman)
@@ -67,7 +66,6 @@ pub mod memory;
 pub mod network;
 pub mod process;
 pub mod process_detail;
-pub mod process_tree;
 pub mod sensor;
 pub mod signal_dialog;
 pub mod system_detail;

@@ -1,7 +1,7 @@
 //! # ⚙️ Configuration Models
 //!
 //! Persistent user preferences stored as TOML at
-//! `~/.config/raptop/config.toml`. Supports theme selection,
+//! `~/.config/raptop.toml`. Supports theme selection,
 //! refresh rate, default view, and feature toggles.
 
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,10 @@ pub struct AppConfig {
     /// Disk mount points to hide (e.g., ["/snap", "/boot/efi"]).
     #[serde(default)]
     pub hidden_mounts: Vec<String>,
+
+    /// Whether to show the idle line chart in the CPU breakdown graphs.
+    #[serde(default = "default_true")]
+    pub show_cpu_idle: bool,
 }
 
 fn default_theme() -> String {
@@ -121,12 +125,13 @@ impl Default for AppConfig {
             docker_grouping: false,
             hidden_interfaces: Vec::new(),
             hidden_mounts: Vec::new(),
+            show_cpu_idle: true,
         }
     }
 }
 
 impl AppConfig {
-    /// Load config from the default path (`~/.config/raptop/config.toml`).
+    /// Load config from the default path (`~/.config/raptop.toml`).
     ///
     /// Returns the default config if the file doesn't exist or is unreadable.
     pub fn load() -> Self {
@@ -157,7 +162,7 @@ impl AppConfig {
 
     /// Get the default config file path.
     pub fn config_path() -> Option<std::path::PathBuf> {
-        dirs_or_xdg_config().map(|p| p.join("raptop").join("config.toml"))
+        dirs_or_xdg_config().map(|p| p.join("raptop.toml"))
     }
 }
 
@@ -186,6 +191,7 @@ mod tests {
         assert!(cfg.mouse_enabled);
         assert!(!cfg.show_kernel_threads);
         assert!(!cfg.docker_grouping);
+        assert!(cfg.show_cpu_idle);
     }
 
     #[test]
@@ -225,5 +231,32 @@ mod tests {
         // In a test environment there's typically no config file
         let cfg = AppConfig::load();
         assert_eq!(cfg.refresh_ms, 1000);
+    }
+
+    #[test]
+    fn test_config_show_cpu_idle_defaults_true_when_missing() {
+        let partial = r#"
+            theme = "nord"
+        "#;
+        let cfg: AppConfig = toml::from_str(partial).expect("should parse partial");
+        assert!(cfg.show_cpu_idle, "show_cpu_idle should default to true when absent");
+    }
+
+    #[test]
+    fn test_config_show_cpu_idle_can_be_disabled() {
+        let partial = r#"
+            show_cpu_idle = false
+        "#;
+        let cfg: AppConfig = toml::from_str(partial).expect("should parse partial");
+        assert!(!cfg.show_cpu_idle, "show_cpu_idle should be false when explicitly set");
+    }
+
+    #[test]
+    fn test_config_show_cpu_idle_roundtrip() {
+        let mut cfg = AppConfig::default();
+        cfg.show_cpu_idle = false;
+        let toml_str = toml::to_string_pretty(&cfg).expect("should serialize");
+        let deserialized: AppConfig = toml::from_str(&toml_str).expect("should deserialize");
+        assert!(!deserialized.show_cpu_idle, "show_cpu_idle=false should survive roundtrip");
     }
 }

@@ -93,6 +93,7 @@ pub fn render_cpu(
     iowait_history: &VecDeque<f32>,
     steal_history: &VecDeque<f32>,
     topology: Option<&CpuTopology>,
+    show_idle: bool,
 ) {
     // Build topology-aware core/cache info for the title.
     let topo_info = match topology {
@@ -173,6 +174,7 @@ pub fn render_cpu(
         idle_history,
         iowait_history,
         steal_history,
+        show_idle,
     );
 
     // ─── Per-core horizontal segmented bar chart ─────────────
@@ -201,10 +203,12 @@ fn compute_bar_area_height(
     needed.clamp(3, max_height.max(3))
 }
 
-/// Render breakdown line charts: **usr**, **sys**, **idle**, **iowait**, and **steal**
-/// as 5 separate side-by-side charts when the panel is wide enough (≥100 cols).
-/// Otherwise, renders a single combined chart with all 5 datasets overlaid as
+/// Render breakdown line charts: **usr**, **sys**, optionally **idle**, **iowait**, and **steal**
+/// as separate side-by-side charts when the panel is wide enough.
+/// Otherwise, renders a single combined chart with all datasets overlaid as
 /// colored lines.
+///
+/// When `show_idle` is `false`, the idle chart is omitted entirely.
 #[allow(clippy::too_many_arguments)]
 fn render_breakdown_charts(
     frame: &mut Frame,
@@ -215,36 +219,44 @@ fn render_breakdown_charts(
     idle_history: &VecDeque<f32>,
     iowait_history: &VecDeque<f32>,
     steal_history: &VecDeque<f32>,
+    show_idle: bool,
 ) {
     if area.width < 12 || area.height < 3 {
         return;
     }
 
-    if area.width >= 100 {
-        // Wide: 5 separate charts
-        let cols = Layout::horizontal([
-            Constraint::Ratio(1, 5),
-            Constraint::Ratio(1, 5),
-            Constraint::Ratio(1, 5),
-            Constraint::Ratio(1, 5),
-            Constraint::Ratio(1, 5),
-        ])
-        .split(area);
+    // Determine how many chart panels to show: 5 with idle, 4 without.
+    let panel_count: u32 = if show_idle { 5 } else { 4 };
+    let min_wide_width: u16 = if show_idle { 100 } else { 80 };
 
-        render_single_chart(frame, cols[0], theme, "usr", USR_COLOR, usr_history);
-        render_single_chart(frame, cols[1], theme, "sys", SYS_COLOR, sys_history);
-        render_single_chart(frame, cols[2], theme, "idle", IDLE_COLOR, idle_history);
+    if area.width >= min_wide_width {
+        // Wide: separate charts side-by-side
+        let constraints: Vec<Constraint> = (0..panel_count)
+            .map(|_| Constraint::Ratio(1, panel_count))
+            .collect();
+        let cols = Layout::horizontal(constraints).split(area);
+
+        let mut col_idx = 0;
+        render_single_chart(frame, cols[col_idx], theme, "usr", USR_COLOR, usr_history);
+        col_idx += 1;
+        render_single_chart(frame, cols[col_idx], theme, "sys", SYS_COLOR, sys_history);
+        col_idx += 1;
+        if show_idle {
+            render_single_chart(frame, cols[col_idx], theme, "idle", IDLE_COLOR, idle_history);
+            col_idx += 1;
+        }
         render_single_chart(
             frame,
-            cols[3],
+            cols[col_idx],
             theme,
             "iowait",
             IOWAIT_COLOR,
             iowait_history,
         );
-        render_single_chart(frame, cols[4], theme, "steal", STEAL_COLOR, steal_history);
+        col_idx += 1;
+        render_single_chart(frame, cols[col_idx], theme, "steal", STEAL_COLOR, steal_history);
     } else {
-        // Not wide enough for 5 panels: single combined chart with all datasets overlaid
+        // Not wide enough for separate panels: single combined chart
         render_combined_chart(
             frame,
             area,
@@ -254,14 +266,16 @@ fn render_breakdown_charts(
             idle_history,
             iowait_history,
             steal_history,
+            show_idle,
         );
     }
 }
 
-/// Render a single combined chart with all 5 CPU metrics overlaid as colored lines.
+/// Render a single combined chart with CPU metrics overlaid as colored lines.
 ///
-/// Used when the terminal is too narrow (< 60 cols) for side-by-side charts.
+/// Used when the terminal is too narrow for side-by-side charts.
 /// The title contains colored labels for each dataset.
+/// When `show_idle` is `false`, the idle dataset is omitted.
 #[allow(clippy::too_many_arguments)]
 fn render_combined_chart(
     frame: &mut Frame,
@@ -272,6 +286,7 @@ fn render_combined_chart(
     idle_history: &VecDeque<f32>,
     iowait_history: &VecDeque<f32>,
     steal_history: &VecDeque<f32>,
+    show_idle: bool,
 ) {
     if area.width < 8 || area.height < 3 {
         return;
@@ -282,7 +297,11 @@ fn render_combined_chart(
 
     let usr_data = tail_as_points(usr_history, max_points);
     let sys_data = tail_as_points(sys_history, max_points);
-    let idle_data = tail_as_points(idle_history, max_points);
+    let idle_data = if show_idle {
+        tail_as_points(idle_history, max_points)
+    } else {
+        Vec::new()
+    };
     let iow_data = tail_as_points(iowait_history, max_points);
     let stl_data = tail_as_points(steal_history, max_points);
 
@@ -293,13 +312,16 @@ fn render_combined_chart(
         .max(1.0);
 
     // Build colored title labels
-    let title_line = Line::from(vec![
+    let mut title_spans = vec![
         Span::styled(" usr", Style::default().fg(USR_COLOR).add_modifier(Modifier::BOLD)),
         Span::styled(" sys", Style::default().fg(SYS_COLOR).add_modifier(Modifier::BOLD)),
-        Span::styled(" idle", Style::default().fg(IDLE_COLOR).add_modifier(Modifier::BOLD)),
-        Span::styled(" iow", Style::default().fg(IOWAIT_COLOR).add_modifier(Modifier::BOLD)),
-        Span::styled(" stl ", Style::default().fg(STEAL_COLOR).add_modifier(Modifier::BOLD)),
-    ]);
+    ];
+    if show_idle {
+        title_spans.push(Span::styled(" idle", Style::default().fg(IDLE_COLOR).add_modifier(Modifier::BOLD)));
+    }
+    title_spans.push(Span::styled(" iow", Style::default().fg(IOWAIT_COLOR).add_modifier(Modifier::BOLD)));
+    title_spans.push(Span::styled(" stl ", Style::default().fg(STEAL_COLOR).add_modifier(Modifier::BOLD)));
+    let title_line = Line::from(title_spans);
 
     let mut datasets = Vec::with_capacity(5);
 
@@ -324,7 +346,7 @@ fn render_combined_chart(
                 .data(&iow_data),
         );
     }
-    if !idle_data.is_empty() {
+    if !idle_data.is_empty() && show_idle {
         datasets.push(
             Dataset::default()
                 .name("idle")
