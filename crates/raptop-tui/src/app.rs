@@ -21,7 +21,7 @@ use raptop_core::{
     collector::SystemCollector,
     models::{
         send_signal, sort_processes, ContainerDetail, ProcessDetail, ProcessSnapshot,
-        ProcessSortField, SystemSnapshot,
+        ProcessSortField, SortDirection, SystemSnapshot,
     },
 };
 
@@ -977,6 +977,7 @@ impl App {
                 KeyCode::Esc => self.settings_state.cancel_edit(),
                 KeyCode::Enter => {
                     self.settings_state.confirm_edit();
+                    self.apply_settings_to_app();
                 }
                 KeyCode::Backspace => {
                     self.settings_state.edit_buffer.pop();
@@ -1033,8 +1034,8 @@ impl App {
 
     /// Apply the working config from the settings overlay to the running app.
     ///
-    /// This updates the theme, refresh rate, and show_cpu_idle immediately
-    /// so the user sees the effect without restarting.
+    /// Updates all runtime-relevant fields immediately so the user sees
+    /// the effect without restarting.
     fn apply_settings_to_app(&mut self) {
         let cfg = self.settings_state.working_config();
 
@@ -1054,6 +1055,26 @@ impl App {
 
         // Update show_cpu_idle
         self.show_cpu_idle = cfg.show_cpu_idle;
+
+        // Update export directory
+        self.export_dir.clone_from(&cfg.export_dir);
+
+        // Update process sort field
+        if let Some(field) = parse_sort_field(&cfg.process_sort_field) {
+            if field != self.process_state.sort_field {
+                self.process_state.set_sort_field(field);
+            }
+        }
+
+        // Update sort direction
+        let new_dir = if cfg.sort_direction == "asc" {
+            SortDirection::Ascending
+        } else {
+            SortDirection::Descending
+        };
+        if new_dir != self.process_state.sort_direction {
+            self.process_state.sort_direction = new_dir;
+        }
     }
 
     /// 📤 Export the current system snapshot to a JSON file.
@@ -1821,6 +1842,33 @@ impl App {
     }
 }
 
+/// Parse a config string into a [`ProcessSortField`].
+///
+/// Accepts the lowercase identifiers stored in `raptop.toml` (e.g. `"cpu"`,
+/// `"mem"`, `"pid"`) as well as the display labels produced by
+/// [`ProcessSortField::fmt`] (e.g. `"CPU%"`, `"MEM"`, `"PID"`).
+///
+/// Returns `None` for unrecognised values so the caller can keep the
+/// previous sort field unchanged.
+fn parse_sort_field(s: &str) -> Option<ProcessSortField> {
+    match s.to_lowercase().as_str() {
+        "pid" => Some(ProcessSortField::Pid),
+        "name" => Some(ProcessSortField::Name),
+        "cpu" | "cpu%" => Some(ProcessSortField::CpuPercent),
+        "mem" | "memory" | "memory_bytes" => Some(ProcessSortField::MemoryBytes),
+        "mem%" => Some(ProcessSortField::MemPercent),
+        "user" => Some(ProcessSortField::User),
+        "state" => Some(ProcessSortField::State),
+        "threads" | "thread_count" => Some(ProcessSortField::ThreadCount),
+        "time" | "cpu_time" => Some(ProcessSortField::CpuTime),
+        "read" | "disk_read" => Some(ProcessSortField::DiskRead),
+        "write" | "disk_write" => Some(ProcessSortField::DiskWrite),
+        "swap" => Some(ProcessSortField::Swap),
+        "command" | "cmd" => Some(ProcessSortField::Command),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1996,5 +2044,31 @@ mod tests {
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
         let pos3 = app.process_state.table_state.selected().unwrap();
         assert_eq!(pos3, pos1, "Up should return to previous row");
+    }
+
+    #[test]
+    fn test_parse_sort_field_known_values() {
+        assert_eq!(parse_sort_field("cpu"), Some(ProcessSortField::CpuPercent));
+        assert_eq!(parse_sort_field("CPU%"), Some(ProcessSortField::CpuPercent));
+        assert_eq!(parse_sort_field("pid"), Some(ProcessSortField::Pid));
+        assert_eq!(parse_sort_field("PID"), Some(ProcessSortField::Pid));
+        assert_eq!(parse_sort_field("mem"), Some(ProcessSortField::MemoryBytes));
+        assert_eq!(parse_sort_field("MEM"), Some(ProcessSortField::MemoryBytes));
+        assert_eq!(parse_sort_field("mem%"), Some(ProcessSortField::MemPercent));
+        assert_eq!(parse_sort_field("name"), Some(ProcessSortField::Name));
+        assert_eq!(parse_sort_field("swap"), Some(ProcessSortField::Swap));
+        assert_eq!(
+            parse_sort_field("threads"),
+            Some(ProcessSortField::ThreadCount)
+        );
+        assert_eq!(parse_sort_field("command"), Some(ProcessSortField::Command));
+        assert_eq!(parse_sort_field("cmd"), Some(ProcessSortField::Command));
+    }
+
+    #[test]
+    fn test_parse_sort_field_unknown_returns_none() {
+        assert_eq!(parse_sort_field(""), None);
+        assert_eq!(parse_sort_field("invalid"), None);
+        assert_eq!(parse_sort_field("xyz"), None);
     }
 }
