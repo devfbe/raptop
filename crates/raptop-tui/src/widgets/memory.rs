@@ -192,11 +192,11 @@ fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &
 
     let total = memory.total_bytes as f64;
 
-    // Compute "pure used" = used - cached - buffers (what apps actually consume).
-    // On Linux, `used` from sysinfo already excludes cache/buffers on modern
-    // kernels, but `/proc/meminfo` math can differ. Clamp to avoid negatives.
+    // htop-style breakdown:  used = total − free − cached − buffers
+    // where `free_bytes` is raw `MemFree` from /proc/meminfo.
     let pure_used = memory
-        .used_bytes
+        .total_bytes
+        .saturating_sub(memory.free_bytes)
         .saturating_sub(memory.cached_bytes)
         .saturating_sub(memory.buffers_bytes);
 
@@ -230,11 +230,13 @@ fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &
 
 /// Build the legend: `■ used 12.3G  ■ cached 8.1G  ■ buffers 1.2G  ■ free 10.4G`
 fn build_ram_legend<'a>(memory: &MemorySnapshot, theme: &Theme) -> Line<'a> {
+    // htop-style: used = total − free − cached − buffers
     let pure_used = memory
-        .used_bytes
+        .total_bytes
+        .saturating_sub(memory.free_bytes)
         .saturating_sub(memory.cached_bytes)
         .saturating_sub(memory.buffers_bytes);
-    let free = memory.total_bytes.saturating_sub(memory.used_bytes);
+    let free = memory.free_bytes;
 
     Line::from(vec![
         Span::styled("■", Style::default().fg(theme.mem_used)),
@@ -345,6 +347,7 @@ mod tests {
             total_bytes: 32_000_000_000,
             used_bytes: 16_000_000_000,
             available_bytes: 16_000_000_000,
+            free_bytes: 8_000_000_000,
             cached_bytes: 6_000_000_000,
             buffers_bytes: 2_000_000_000,
             shared_bytes: 500_000_000,

@@ -38,6 +38,12 @@ pub struct MemorySnapshot {
     pub available_bytes: u64,
 
     // — Detailed breakdown (from /proc/meminfo) —
+    /// Free memory in bytes (`MemFree` from `/proc/meminfo`).
+    ///
+    /// Unlike `available_bytes` (which estimates reclaimable cache/buffers),
+    /// this is the raw "unallocated" memory the kernel reports.  Needed for
+    /// the htop-style breakdown: `used = total - free - cached - buffers`.
+    pub free_bytes: u64,
     /// Page-cache memory in bytes (`Cached` from `/proc/meminfo`).
     pub cached_bytes: u64,
     /// Kernel buffer memory in bytes (`Buffers` from `/proc/meminfo`).
@@ -73,9 +79,12 @@ impl MemorySnapshot {
         (self.swap_used_bytes as f64 / self.swap_total_bytes as f64 * 100.0) as f32
     }
 
-    /// Returns free memory in bytes (`total - used`).
+    /// Returns free memory in bytes (from `/proc/meminfo` `MemFree`).
+    ///
+    /// This is the raw kernel-reported free memory, **not** the same as
+    /// `available_bytes` (which accounts for reclaimable caches).
     pub fn free_bytes(&self) -> u64 {
-        self.total_bytes.saturating_sub(self.used_bytes)
+        self.free_bytes
     }
 
     /// Returns free swap in bytes.
@@ -126,6 +135,7 @@ mod tests {
             total_bytes: 16_000_000_000,
             used_bytes: 8_000_000_000,
             available_bytes: 8_000_000_000,
+            free_bytes: 4_000_000_000,
             cached_bytes: 0,
             buffers_bytes: 0,
             shared_bytes: 0,
@@ -142,13 +152,14 @@ mod tests {
             total_bytes: 1000,
             used_bytes: 600,
             available_bytes: 400,
-            cached_bytes: 0,
-            buffers_bytes: 0,
+            free_bytes: 200,
+            cached_bytes: 100,
+            buffers_bytes: 100,
             shared_bytes: 0,
             swap_total_bytes: 500,
             swap_used_bytes: 200,
         };
-        assert_eq!(mem.free_bytes(), 400);
+        assert_eq!(mem.free_bytes(), 200);
         assert_eq!(mem.swap_free_bytes(), 300);
     }
 
@@ -158,6 +169,7 @@ mod tests {
             total_bytes: 0,
             used_bytes: 0,
             available_bytes: 0,
+            free_bytes: 0,
             cached_bytes: 0,
             buffers_bytes: 0,
             shared_bytes: 0,
@@ -175,6 +187,7 @@ mod tests {
             total_bytes: 100,
             used_bytes: 200,
             available_bytes: 0,
+            free_bytes: 0,
             cached_bytes: 0,
             buffers_bytes: 0,
             shared_bytes: 0,
@@ -191,6 +204,7 @@ mod tests {
             total_bytes: 16_000_000_000,
             used_bytes: 4_000_000_000,
             available_bytes: 12_000_000_000,
+            free_bytes: 4_000_000_000,
             cached_bytes: 6_000_000_000,
             buffers_bytes: 2_000_000_000,
             shared_bytes: 1_000_000_000,

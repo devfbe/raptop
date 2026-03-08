@@ -720,10 +720,11 @@ impl SystemCollector {
 
     /// Parse `/proc/meminfo` to extract detailed memory breakdown fields.
     ///
-    /// Returns `(cached_bytes, buffers_bytes, shared_bytes)`.
-    /// Falls back to `(0, 0, 0)` if the file is unreadable.
-    fn parse_proc_meminfo() -> (u64, u64, u64) {
+    /// Returns `(free_bytes, cached_bytes, buffers_bytes, shared_bytes)`.
+    /// Falls back to `(0, 0, 0, 0)` if the file is unreadable.
+    fn parse_proc_meminfo() -> (u64, u64, u64, u64) {
         let content = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let mut mem_free: u64 = 0;
         let mut cached: u64 = 0;
         let mut buffers: u64 = 0;
         let mut shmem: u64 = 0;
@@ -739,6 +740,7 @@ impl SystemCollector {
             };
             // /proc/meminfo values are in kB (1024 bytes)
             match key {
+                "MemFree:" => mem_free = val_kb * 1024,
                 "Cached:" => cached = val_kb * 1024,
                 "Buffers:" => buffers = val_kb * 1024,
                 "Shmem:" => shmem = val_kb * 1024,
@@ -746,15 +748,16 @@ impl SystemCollector {
             }
         }
 
-        (cached, buffers, shmem)
+        (mem_free, cached, buffers, shmem)
     }
 
     fn collect_memory(&self) -> MemorySnapshot {
-        let (cached_bytes, buffers_bytes, shared_bytes) = Self::parse_proc_meminfo();
+        let (free_bytes, cached_bytes, buffers_bytes, shared_bytes) = Self::parse_proc_meminfo();
         MemorySnapshot {
             total_bytes: self.sys.total_memory(),
             used_bytes: self.sys.used_memory(),
             available_bytes: self.sys.available_memory(),
+            free_bytes,
             cached_bytes,
             buffers_bytes,
             shared_bytes,

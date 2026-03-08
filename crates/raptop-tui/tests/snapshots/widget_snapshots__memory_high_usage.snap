@@ -1,11 +1,12 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 109
 expression: output
 ---
 ╭ 🧮  Memory ───────────────────────────────────────────────╮
 │RAM  27.9 GiB / 29.8 GiB  (93.8%)                         │
-│██████████████████████████████████████████████████████░░░░│
-│■ used 27.9 GiB  ■ cached 0 B  ■ buffers 0 B  ■ free 1.9 G│
+│████████████████████████████████████████████████████████░░│
+│■ used 28.9 GiB  ■ cached 0 B  ■ buffers 0 B  ■ free 953.7│
 │                                                          │
 │Swap 6.5 GiB / 7.5 GiB  (87.5%)                           │
 │███████████████████████████████████████████████████░░░░░░░│
