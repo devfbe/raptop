@@ -9,6 +9,8 @@ use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{
     layout::{Constraint, Layout},
+    style::{Modifier, Style},
+    text::Span,
     DefaultTerminal, Frame,
 };
 
@@ -1450,8 +1452,7 @@ impl App {
     /// The active view is highlighted with the theme's selection color.
     /// Right-hand side shows status info (theme, refresh, alerts, export messages).
     fn draw_tab_bar(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        use ratatui::style::{Modifier, Style};
-        use ratatui::text::{Line, Span};
+        use ratatui::text::Line;
         use ratatui::widgets::Paragraph;
 
         /// Tab definition: (View, label, shortcut key).
@@ -1555,37 +1556,74 @@ impl App {
             }
         }
 
-        // Show panel focus indicator on Dashboard view
-        if self.view == View::Dashboard {
-            let (proc_style, disk_style, net_style) = match self.focused_panel {
-                DashboardPanel::Process => (
-                    Style::default().fg(self.theme.border_focused).add_modifier(Modifier::BOLD),
-                    Style::default().fg(self.theme.fg_dim),
-                    Style::default().fg(self.theme.fg_dim),
-                ),
-                DashboardPanel::Disk => (
-                    Style::default().fg(self.theme.fg_dim),
-                    Style::default().fg(self.theme.border_focused).add_modifier(Modifier::BOLD),
-                    Style::default().fg(self.theme.fg_dim),
-                ),
-                DashboardPanel::Network => (
-                    Style::default().fg(self.theme.fg_dim),
-                    Style::default().fg(self.theme.fg_dim),
-                    Style::default().fg(self.theme.border_focused).add_modifier(Modifier::BOLD),
-                ),
-            };
-            spans.push(Span::styled(" ⇧Tab:", Style::default().fg(self.theme.fg_dim)));
-            spans.push(Span::styled("Proc", proc_style));
-            spans.push(Span::styled("/", Style::default().fg(self.theme.fg_dim)));
-            spans.push(Span::styled("Disk", disk_style));
-            spans.push(Span::styled("/", Style::default().fg(self.theme.fg_dim)));
-            spans.push(Span::styled("Net", net_style));
-        }
+        // Show panel focus indicator for the current view
+        self.render_panel_indicator(&mut spans);
 
         spans.push(Span::styled(" ?", Style::default().fg(self.theme.fg_dim)));
 
         let bar = Paragraph::new(Line::from(spans)).style(self.theme.base_style());
         frame.render_widget(bar, area);
+    }
+
+    /// Render panel focus indicator into the tab bar spans for the current view.
+    ///
+    /// For multi-panel views (Dashboard), shows all panels with the focused one
+    /// highlighted. For single-panel views, shows the panel name highlighted.
+    /// Read-only views (CPU, Memory, System, Health) show no indicator.
+    fn render_panel_indicator(&self, spans: &mut Vec<Span<'_>>) {
+        let focused = Style::default()
+            .fg(self.theme.border_focused)
+            .add_modifier(Modifier::BOLD);
+        let dim = Style::default().fg(self.theme.fg_dim);
+        let sep = Style::default().fg(self.theme.fg_dim);
+
+        match self.view {
+            View::Dashboard => {
+                let (proc_s, disk_s, net_s) = match self.focused_panel {
+                    DashboardPanel::Process => (focused, dim, dim),
+                    DashboardPanel::Disk => (dim, focused, dim),
+                    DashboardPanel::Network => (dim, dim, focused),
+                };
+                spans.push(Span::styled(" ⇧Tab:", dim));
+                spans.push(Span::styled("Proc", proc_s));
+                spans.push(Span::styled("/", sep));
+                spans.push(Span::styled("Disk", disk_s));
+                spans.push(Span::styled("/", sep));
+                spans.push(Span::styled("Net", net_s));
+            }
+            View::Process | View::ProcessDetailView => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Proc", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            View::Disk => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Disk", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            View::Network => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Net", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            View::Connections => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Conn", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            View::CgroupExplorer => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Cgrp", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            View::Docker | View::ContainerDetailView => {
+                spans.push(Span::styled(" [", sep));
+                spans.push(Span::styled("Cont", focused));
+                spans.push(Span::styled("]", sep));
+            }
+            // Read-only views: no panel indicator
+            View::Cpu | View::Memory | View::Health | View::System => {}
+        }
     }
 
     /// Filter and sort the process list based on current state.
