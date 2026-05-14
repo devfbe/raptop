@@ -1254,10 +1254,18 @@ impl App {
         );
 
         // Right column: Process table (top), Disks + Network (bottom)
+        // Disk/Network heights adapt to their item count (header + border + rows).
+        let disk_count = self.snapshot.disks.len() as u16;
+        let net_count = self.snapshot.networks.len() as u16;
+        let col_height = body_cols[1].height;
+        let max_disk = col_height / 3;
+        let max_net = col_height / 4;
+        let disk_height = if max_disk < 4 { max_disk } else { (disk_count + 3).clamp(4, max_disk) };
+        let net_height = if max_net < 4 { max_net } else { (net_count + 3).clamp(4, max_net) };
         let right_rows = Layout::vertical([
-            Constraint::Percentage(55), // Processes
-            Constraint::Percentage(25), // Disks
-            Constraint::Percentage(20), // Network
+            Constraint::Min(6),              // Processes — takes remaining space
+            Constraint::Length(disk_height), // Disks — adaptive
+            Constraint::Length(net_height),  // Network — adaptive
         ])
         .split(body_cols[1]);
 
