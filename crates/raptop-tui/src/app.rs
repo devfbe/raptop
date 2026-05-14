@@ -1357,7 +1357,7 @@ impl App {
         let bot_bottom_height = sensor_height.max(net_height);
 
         let body_rows = Layout::vertical([
-            Constraint::Length(8),                  // CPU row
+            Constraint::Length(9),                  // CPU row
             Constraint::Min(6),                    // Process table
             Constraint::Length(top_bottom_height),  // Memory + Disks
             Constraint::Length(bot_bottom_height),  // Sensors + Network
