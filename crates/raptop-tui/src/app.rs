@@ -64,6 +64,8 @@ pub enum View {
     /// Full dashboard with all panels.
     #[default]
     Dashboard,
+    /// Experimental dashboard layout for testing.
+    Dashboard2,
     /// Detailed CPU view.
     Cpu,
     /// Detailed memory view.
@@ -94,7 +96,8 @@ impl View {
     /// Cycle to the next view (skips ProcessDetailView — that's only via Enter).
     pub fn next(self) -> Self {
         match self {
-            Self::Dashboard => Self::Cpu,
+            Self::Dashboard => Self::Dashboard2,
+            Self::Dashboard2 => Self::Cpu,
             Self::Cpu => Self::Memory,
             Self::Memory => Self::Disk,
             Self::Disk => Self::Network,
@@ -453,6 +456,7 @@ impl App {
 
             // ─── View switching ───────────────────────────────
             KeyCode::Char('1') => self.view = View::Dashboard,
+            KeyCode::Char('!') => self.view = View::Dashboard2,
             KeyCode::Char('2') => self.view = View::Cpu,
             KeyCode::Char('3') => self.view = View::Memory,
             KeyCode::Char('4') => self.view = View::Disk,
@@ -471,7 +475,7 @@ impl App {
             KeyCode::Tab => self.view = self.view.next(),
             KeyCode::BackTab => {
                 // Shift+Tab: cycle focused panel within Dashboard or ProcessDetailView
-                if self.view == View::Dashboard {
+                if matches!(self.view, View::Dashboard | View::Dashboard2) || self.view == View::Dashboard2 {
                     self.focused_panel = self.focused_panel.next();
                 } else if self.view == View::ProcessDetailView {
                     self.process_detail_state.cycle_panel();
@@ -501,7 +505,7 @@ impl App {
                         self.process_detail_state.env_toggle_reveal();
                     }
                 } else if self.view == View::Process
-                    || (self.view == View::Dashboard
+                    || (matches!(self.view, View::Dashboard | View::Dashboard2)
                         && self.focused_panel == DashboardPanel::Process)
                 {
                     let sorted_procs = self.filter_and_sort_processes();
@@ -512,12 +516,12 @@ impl App {
                         self.previous_view = Some(self.view);
                         self.view = View::ProcessDetailView;
                     }
-                } else if self.view == View::Dashboard
+                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.focused_panel == DashboardPanel::Disk
                 {
                     // Enter on focused disk panel switches to full Disk view
                     self.view = View::Disk;
-                } else if self.view == View::Dashboard
+                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.focused_panel == DashboardPanel::Network
                 {
                     // Enter on focused network panel switches to full Network view
@@ -556,7 +560,7 @@ impl App {
                         self.process_detail_state.focus_down(detail);
                     }
                 }
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_next(),
                     DashboardPanel::Disk => self.disk_state.select_next(),
                     DashboardPanel::Network => self.network_state.select_next(),
@@ -570,7 +574,7 @@ impl App {
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
                 View::ProcessDetailView => self.process_detail_state.focus_up(),
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_previous(),
                     DashboardPanel::Disk => self.disk_state.select_previous(),
                     DashboardPanel::Network => self.network_state.select_previous(),
@@ -587,7 +591,7 @@ impl App {
                 View::Network => self.network_state.table_state.select(Some(0)),
                 View::Disk => self.disk_state.table_state.select(Some(0)),
                 View::ProcessDetailView => self.process_detail_state.focus_first(),
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_first(),
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
                     DashboardPanel::Network => self.network_state.table_state.select(Some(0)),
@@ -633,7 +637,7 @@ impl App {
                         self.process_detail_state.focus_last(detail);
                     }
                 }
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_last(),
                     DashboardPanel::Disk => {
                         if self.disk_state.visible_count > 0 {
@@ -659,7 +663,7 @@ impl App {
                 View::Docker => self.docker_state.scroll_left(),
                 View::Network => self.network_state.scroll_left(),
                 View::Disk => self.disk_state.scroll_left(),
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.scroll_left(),
                     DashboardPanel::Disk => self.disk_state.scroll_left(),
                     DashboardPanel::Network => self.network_state.scroll_left(),
@@ -672,7 +676,7 @@ impl App {
                 View::Docker => self.docker_state.scroll_right(),
                 View::Network => self.network_state.scroll_right(),
                 View::Disk => self.disk_state.scroll_right(),
-                View::Dashboard => match self.focused_panel {
+                View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.scroll_right(),
                     DashboardPanel::Disk => self.disk_state.scroll_right(),
                     DashboardPanel::Network => self.network_state.scroll_right(),
@@ -706,14 +710,14 @@ impl App {
             // ─── Network sorting ─────────────────────────────
             KeyCode::Char('s')
                 if self.view == View::Network
-                    || (self.view == View::Dashboard
+                    || (matches!(self.view, View::Dashboard | View::Dashboard2)
                         && self.focused_panel == DashboardPanel::Network) =>
             {
                 self.network_state.next_sort_field();
             }
             KeyCode::Char('r')
                 if self.view == View::Network
-                    || (self.view == View::Dashboard
+                    || (matches!(self.view, View::Dashboard | View::Dashboard2)
                         && self.focused_panel == DashboardPanel::Network) =>
             {
                 self.network_state.toggle_sort_direction();
@@ -722,14 +726,14 @@ impl App {
             // ─── Disk sorting ────────────────────────────────
             KeyCode::Char('s')
                 if self.view == View::Disk
-                    || (self.view == View::Dashboard
+                    || (matches!(self.view, View::Dashboard | View::Dashboard2)
                         && self.focused_panel == DashboardPanel::Disk) =>
             {
                 self.disk_state.next_sort_field();
             }
             KeyCode::Char('r')
                 if self.view == View::Disk
-                    || (self.view == View::Dashboard
+                    || (matches!(self.view, View::Dashboard | View::Dashboard2)
                         && self.focused_panel == DashboardPanel::Disk) =>
             {
                 self.disk_state.toggle_sort_direction();
@@ -828,7 +832,7 @@ impl App {
                 View::Docker => self.docker_state.select_next(),
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
-                View::Dashboard => {
+                View::Dashboard | View::Dashboard2 => {
                     let pt = (column, row).into();
                     if self.process_area.contains(pt) {
                         self.focused_panel = DashboardPanel::Process;
@@ -853,7 +857,7 @@ impl App {
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
-                View::Dashboard => {
+                View::Dashboard | View::Dashboard2 => {
                     let pt = (column, row).into();
                     if self.process_area.contains(pt) {
                         self.focused_panel = DashboardPanel::Process;
@@ -877,7 +881,7 @@ impl App {
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                 if self.process_area.contains((column, row).into()) {
                     // Focus the process panel on Dashboard
-                    if self.view == View::Dashboard {
+                    if matches!(self.view, View::Dashboard | View::Dashboard2) {
                         self.focused_panel = DashboardPanel::Process;
                     }
                     // Map clicked row to process index.
@@ -894,7 +898,7 @@ impl App {
                             self.process_state.tracked_pid = None;
                         }
                     }
-                } else if self.view == View::Dashboard
+                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.disk_area.contains((column, row).into())
                 {
                     self.focused_panel = DashboardPanel::Disk;
@@ -907,7 +911,7 @@ impl App {
                             self.disk_state.table_state.select(Some(absolute_index));
                         }
                     }
-                } else if self.view == View::Dashboard
+                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.network_area.contains((column, row).into())
                 {
                     self.focused_panel = DashboardPanel::Network;
@@ -965,7 +969,8 @@ impl App {
     /// On the Dashboard, this is only true when the Process panel is focused.
     fn is_process_view(&self) -> bool {
         self.view == View::Process
-            || (self.view == View::Dashboard && self.focused_panel == DashboardPanel::Process)
+            || ((matches!(self.view, View::Dashboard | View::Dashboard2) || self.view == View::Dashboard2)
+                && self.focused_panel == DashboardPanel::Process)
     }
 
     /// Handle key events when the settings overlay is visible.
@@ -1154,6 +1159,7 @@ impl App {
 
         match self.view {
             View::Dashboard => self.draw_dashboard(frame, body),
+            View::Dashboard2 => self.draw_dashboard2(frame, body),
             View::Cpu => self.draw_cpu_detail(frame, body),
             View::Memory => self.draw_memory_detail(frame, body),
             View::Disk => self.draw_disk_detail(frame, body),
@@ -1298,6 +1304,138 @@ impl App {
         network::render_network(
             frame,
             right_rows[2],
+            &self.theme,
+            &self.snapshot.networks,
+            &self.collector.net_rx_history,
+            &self.collector.net_tx_history,
+            &mut self.network_state,
+            self.focused_panel == DashboardPanel::Network,
+        );
+    }
+
+    /// Draw experimental dashboard layout 2.
+    ///
+    /// Layout:
+    /// ```text
+    /// ┌─ CPU bars ──────┬─ CPU line charts ─┐
+    /// │                 │                    │
+    /// ├─ Process table (full width) ────────┤
+    /// │                                      │
+    /// ├─ Sensors ───────┬─ Disks + Network ─┤
+    /// │                 │                    │
+    /// └─────────────────┴────────────────────┘
+    /// ```
+    fn draw_dashboard2(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        // Row 1: Header
+        // Row 2: CPU bars (left) + CPU line charts (right)
+        // Row 3: Process table (full width)
+        // Row 4: Sensors (left) + Disks/Network (right)
+
+        let main_chunks = Layout::vertical([
+            Constraint::Length(3),   // Header
+            Constraint::Min(4),      // Body
+        ])
+        .split(area);
+
+        header::render_header(
+            frame,
+            main_chunks[0],
+            &self.theme,
+            &self.snapshot.system_info,
+            &self.snapshot.load_average,
+            self.snapshot.uptime_secs,
+            &self.collector.global_cpu_history,
+            &self.snapshot.memory,
+            self.snapshot.processes.len(),
+        );
+
+        // Adaptive heights for bottom panels
+        let sensor_count = self.snapshot.sensors.len() as u16;
+        let disk_count = self.snapshot.disks.len() as u16;
+        let net_count = self.snapshot.networks.len() as u16;
+        let bottom_height = (sensor_count + 3)
+            .max(disk_count + net_count + 6)
+            .clamp(6, main_chunks[1].height / 3);
+
+        let body_rows = Layout::vertical([
+            Constraint::Length(8),             // CPU row
+            Constraint::Min(6),               // Process table
+            Constraint::Length(bottom_height), // Bottom row: sensors + disks/net
+        ])
+        .split(main_chunks[1]);
+
+        // ─── Row 1: CPU bars (left) + CPU charts (right) ─────
+        let cpu_cols = Layout::horizontal([
+            Constraint::Percentage(50),
+            Constraint::Percentage(50),
+        ])
+        .split(body_rows[0]);
+
+        cpu::render_cpu(
+            frame,
+            cpu_cols[0],
+            &self.theme,
+            &self.snapshot.cpu,
+            &self.collector.global_usr_history,
+            &self.collector.global_sys_history,
+            &self.collector.global_idle_history,
+            &self.collector.global_iowait_history,
+            &self.collector.global_steal_history,
+            self.collector.cpu_topology(),
+            self.show_cpu_idle,
+        );
+
+        memory::render_memory(frame, cpu_cols[1], &self.theme, &self.snapshot.memory);
+
+        // ─── Row 2: Process table (full width) ───────────────
+        self.process_area = body_rows[1];
+        let filtered = self.filter_and_sort_processes();
+        self.process_state.visible_count = filtered.len();
+        process::render_processes(
+            frame,
+            body_rows[1],
+            &self.theme,
+            &filtered,
+            &mut self.process_state,
+            self.focused_panel == DashboardPanel::Process,
+        );
+
+        // ─── Row 3: Sensors (left) + Disks/Network (right) ──
+        let bottom_cols = Layout::horizontal([
+            Constraint::Percentage(50),
+            Constraint::Percentage(50),
+        ])
+        .split(body_rows[2]);
+
+        sensor::render_sensors(
+            frame,
+            bottom_cols[0],
+            &self.theme,
+            &self.snapshot.sensors,
+            &self.collector.sensor_temp_history,
+        );
+
+        // Right: Disks on top, Network below
+        let right_bottom = Layout::vertical([
+            Constraint::Percentage(50),
+            Constraint::Percentage(50),
+        ])
+        .split(bottom_cols[1]);
+
+        self.disk_area = right_bottom[0];
+        disk::render_disks(
+            frame,
+            right_bottom[0],
+            &self.theme,
+            &self.snapshot.disks,
+            &mut self.disk_state,
+            self.focused_panel == DashboardPanel::Disk,
+        );
+
+        self.network_area = right_bottom[1];
+        network::render_network(
+            frame,
+            right_bottom[1],
             &self.theme,
             &self.snapshot.networks,
             &self.collector.net_rx_history,
@@ -1730,6 +1868,7 @@ impl App {
         /// Tab definition: (View, label, shortcut key).
         const TABS: &[(View, &str, &str)] = &[
             (View::Dashboard, "Dash", "1"),
+            (View::Dashboard2, "Dash2", "!"),
             (View::Cpu, "CPU", "2"),
             (View::Memory, "Mem", "3"),
             (View::Disk, "Disk", "4"),
@@ -1850,7 +1989,7 @@ impl App {
         let sep = Style::default().fg(self.theme.fg_dim);
 
         match self.view {
-            View::Dashboard => {
+            View::Dashboard | View::Dashboard2 => {
                 let (proc_s, disk_s, net_s) = match self.focused_panel {
                     DashboardPanel::Process => (focused, dim, dim),
                     DashboardPanel::Disk => (dim, focused, dim),
@@ -1981,7 +2120,8 @@ mod tests {
 
     #[test]
     fn test_view_cycling() {
-        assert_eq!(View::Dashboard.next(), View::Cpu);
+        assert_eq!(View::Dashboard.next(), View::Dashboard2);
+        assert_eq!(View::Dashboard2.next(), View::Cpu);
         assert_eq!(View::Cpu.next(), View::Memory);
         assert_eq!(View::Health.next(), View::System);
         assert_eq!(View::CgroupExplorer.next(), View::Connections);
@@ -2232,6 +2372,8 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
         app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Dashboard2);
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(app.view, View::Cpu);
     }
 
@@ -2476,6 +2618,7 @@ mod tests {
     fn test_draw_all_views_no_panic() {
         let views = [
             View::Dashboard,
+            View::Dashboard2,
             View::Cpu,
             View::Memory,
             View::Disk,
