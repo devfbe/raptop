@@ -1,0 +1,14 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 💾  Disks [▼Use% ] ─────────────────────────────────────────────────╮
+│Device   Mount      F K S Us A U B Read         Write        Inode% │
+│sda1     /          e S 9 88 4 9 █ 0 B/s        0 B/s        —      │
+│sdb1     /home      b H 1 18 1 1 █ 9.5 MiB/s    4.8 MiB/s    —      │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯

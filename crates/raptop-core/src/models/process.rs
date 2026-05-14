@@ -110,6 +110,7 @@ pub enum ProcessSortField {
     #[default]
     CpuPercent,
     MemoryBytes,
+    VirtualMemory,
     MemPercent,
     User,
     State,
@@ -128,6 +129,7 @@ impl ProcessSortField {
         Self::Name,
         Self::CpuPercent,
         Self::MemoryBytes,
+        Self::VirtualMemory,
         Self::MemPercent,
         Self::User,
         Self::State,
@@ -147,6 +149,7 @@ impl std::fmt::Display for ProcessSortField {
             Self::Name => write!(f, "Name"),
             Self::CpuPercent => write!(f, "CPU%"),
             Self::MemoryBytes => write!(f, "MEM"),
+            Self::VirtualMemory => write!(f, "VIRT"),
             Self::MemPercent => write!(f, "MEM%"),
             Self::User => write!(f, "User"),
             Self::State => write!(f, "State"),
@@ -193,6 +196,9 @@ pub fn sort_processes(
                 .partial_cmp(&b.cpu_percent)
                 .unwrap_or(std::cmp::Ordering::Equal),
             ProcessSortField::MemoryBytes => a.memory_bytes.cmp(&b.memory_bytes),
+            ProcessSortField::VirtualMemory => {
+                a.virtual_memory_bytes.cmp(&b.virtual_memory_bytes)
+            }
             ProcessSortField::MemPercent => a
                 .mem_percent
                 .partial_cmp(&b.mem_percent)
@@ -311,7 +317,7 @@ mod tests {
 
     #[test]
     fn test_process_sort_field_all() {
-        assert_eq!(ProcessSortField::ALL.len(), 13);
+        assert_eq!(ProcessSortField::ALL.len(), 14);
     }
 
     #[test]

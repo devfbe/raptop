@@ -279,8 +279,8 @@ pub fn render_network(
         ("TX/s", NetworkSortField::TxRate),
         ("Total RX", NetworkSortField::TotalRx),
         ("Total TX", NetworkSortField::TotalTx),
-        ("Pkts RX", NetworkSortField::RxRate), // shares sort
-        ("Pkts TX", NetworkSortField::TxRate), // shares sort
+        ("Tot Pkts RX", NetworkSortField::RxRate), // shares sort
+        ("Tot Pkts TX", NetworkSortField::TxRate), // shares sort
         ("Errs", NetworkSortField::RxRate),    // no own sort
         ("Drops", NetworkSortField::RxRate),   // no own sort
     ];
@@ -291,8 +291,8 @@ pub fn render_network(
         Constraint::Length(10), // TX/s
         Constraint::Length(10), // Total RX
         Constraint::Length(10), // Total TX
-        Constraint::Length(9),  // Pkts RX
-        Constraint::Length(9),  // Pkts TX
+        Constraint::Length(12), // Tot Pkts RX
+        Constraint::Length(12), // Tot Pkts TX
         Constraint::Length(6),  // Errs
         Constraint::Length(6),  // Drops
     ];
@@ -308,7 +308,7 @@ pub fn render_network(
         .map(|&i| {
             let (label, sort_field) = column_defs[i];
             let is_active = state.sort_field == sort_field
-                && !["Pkts RX", "Pkts TX", "Errs", "Drops"].contains(&label);
+                && !["Tot Pkts RX", "Tot Pkts TX", "Errs", "Drops"].contains(&label);
             let style = if is_active {
                 Style::default()
                     .fg(theme.fg_highlight)

@@ -1213,11 +1213,19 @@ impl App {
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(main_chunks[1]);
 
-        // Left column: CPU, Memory (fixed 8 rows), Sensors
+        // Left column: CPU, Memory (fixed 8 rows), Sensors (adaptive)
+        // Sensor height: 2 (border) + 1 (header) + sensor count, clamped to reasonable bounds.
+        let sensor_rows = self.snapshot.sensors.len() as u16;
+        let max_sensor_height = body_cols[0].height / 3;
+        let sensor_height = if max_sensor_height < 4 {
+            max_sensor_height
+        } else {
+            (sensor_rows + 3).clamp(4, max_sensor_height)
+        };
         let left_rows = Layout::vertical([
-            Constraint::Min(6),         // CPU — takes remaining space
-            Constraint::Length(8),      // Memory — fixed: 6 content rows + 2 border
-            Constraint::Percentage(30), // Sensors
+            Constraint::Min(6),                  // CPU — takes remaining space
+            Constraint::Length(8),               // Memory — fixed: 6 content rows + 2 border
+            Constraint::Length(sensor_height),   // Sensors — adaptive to sensor count
         ])
         .split(body_cols[0]);
 
@@ -1325,9 +1333,9 @@ impl App {
     /// Draw full-screen memory detail view.
     fn draw_memory_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([
-            Constraint::Length(3), // Header
-            Constraint::Length(8), // Memory — fixed: 6 content rows + 2 border
-            Constraint::Min(0),    // Remaining space (unused)
+            Constraint::Length(3),  // Header
+            Constraint::Length(8),  // Memory bars
+            Constraint::Min(4),    // Top memory consumers
         ])
         .split(area);
 
@@ -1344,6 +1352,71 @@ impl App {
         );
 
         memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
+
+        // Show top memory consumers in remaining space
+        self.draw_top_memory_consumers(frame, chunks[2]);
+    }
+
+    /// Render a table of the top memory-consuming processes.
+    fn draw_top_memory_consumers(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        use ratatui::text::Line;
+        use ratatui::widgets::{Block, BorderType, Borders, Row, Table};
+
+        let block = Block::default()
+            .title(Line::from(vec![Span::styled(
+                " Top Memory Consumers ",
+                Style::default()
+                    .fg(self.theme.title)
+                    .add_modifier(Modifier::BOLD),
+            )]))
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(self.theme.border_style());
+
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        if inner.height < 2 || inner.width < 20 {
+            return;
+        }
+
+        let mut procs: Vec<&raptop_core::models::ProcessSnapshot> =
+            self.snapshot.processes.iter().collect();
+        procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+
+        let header = Row::new(vec!["PID", "Name", "MEM", "MEM%"])
+            .style(
+                Style::default()
+                    .fg(self.theme.proc_header)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .bottom_margin(0);
+
+        let rows: Vec<Row> = procs
+            .iter()
+            .take(inner.height.saturating_sub(1) as usize)
+            .map(|p| {
+                Row::new(vec![
+                    format!("{}", p.pid),
+                    p.name.clone(),
+                    crate::theme::format_bytes(p.memory_bytes),
+                    format!("{:.1}%", p.mem_percent),
+                ])
+                .style(Style::default().fg(self.theme.fg))
+            })
+            .collect();
+
+        let widths = [
+            Constraint::Length(7),
+            Constraint::Min(10),
+            Constraint::Length(10),
+            Constraint::Length(6),
+        ];
+
+        let table = Table::new(rows, widths)
+            .header(header);
+
+        frame.render_widget(table, inner);
     }
 
     /// Draw full-screen disk detail view with I/O line chart for selected disk.
@@ -1362,10 +1435,10 @@ impl App {
             self.snapshot.processes.len(),
         );
 
-        // Split body: disk table on top, I/O line chart below.
+        // Split body: disk table on top, I/O line chart below (proportional).
         let body_chunks = Layout::vertical([
-            Constraint::Min(6),     // Disk table
-            Constraint::Length(12), // I/O chart
+            Constraint::Percentage(55), // Disk table
+            Constraint::Percentage(45), // I/O chart
         ])
         .split(chunks[1]);
 
@@ -1880,6 +1953,7 @@ fn parse_sort_field(s: &str) -> Option<ProcessSortField> {
         "name" => Some(ProcessSortField::Name),
         "cpu" | "cpu%" => Some(ProcessSortField::CpuPercent),
         "mem" | "memory" | "memory_bytes" => Some(ProcessSortField::MemoryBytes),
+        "virt" | "virtual" | "virtual_memory" => Some(ProcessSortField::VirtualMemory),
         "mem%" => Some(ProcessSortField::MemPercent),
         "user" => Some(ProcessSortField::User),
         "state" => Some(ProcessSortField::State),
@@ -2094,5 +2168,349 @@ mod tests {
         assert_eq!(parse_sort_field(""), None);
         assert_eq!(parse_sort_field("invalid"), None);
         assert_eq!(parse_sort_field("xyz"), None);
+    }
+
+    // ─── Additional key handler tests for coverage ───────────────
+
+    #[test]
+    fn test_dashboard_panel_cycling() {
+        assert_eq!(DashboardPanel::Process.next(), DashboardPanel::Disk);
+        assert_eq!(DashboardPanel::Disk.next(), DashboardPanel::Network);
+        assert_eq!(DashboardPanel::Network.next(), DashboardPanel::Process);
+    }
+
+    #[test]
+    fn test_esc_from_process_detail_returns_to_process() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::ProcessDetailView;
+        app.previous_view = Some(View::Process);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Process);
+    }
+
+    #[test]
+    fn test_esc_from_container_detail_returns_to_docker() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::ContainerDetailView;
+        app.previous_view = Some(View::Docker);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Docker);
+    }
+
+    #[test]
+    fn test_esc_from_cgroup_explorer_goes_dashboard() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::CgroupExplorer;
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Dashboard);
+    }
+
+    #[test]
+    fn test_ctrl_c_quits() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_uppercase_q_quits() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('Q'), KeyModifiers::NONE);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_tab_cycles_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert_eq!(app.view, View::Dashboard);
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Cpu);
+    }
+
+    #[test]
+    fn test_backtab_cycles_focused_panel_on_dashboard() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert_eq!(app.view, View::Dashboard);
+        assert_eq!(app.focused_panel, DashboardPanel::Process);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.focused_panel, DashboardPanel::Disk);
+        app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.focused_panel, DashboardPanel::Network);
+    }
+
+    #[test]
+    fn test_f2_opens_settings() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        assert!(app.settings_state.visible);
+    }
+
+    #[test]
+    fn test_f3_cycles_theme() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let original = app.theme_name;
+        app.handle_key(KeyCode::F(3), KeyModifiers::NONE);
+        assert_ne!(app.theme_name, original);
+    }
+
+    #[test]
+    fn test_all_view_switch_keys() {
+        let expected = [
+            ('1', View::Dashboard),
+            ('2', View::Cpu),
+            ('3', View::Memory),
+            ('4', View::Disk),
+            ('5', View::Network),
+            ('6', View::Process),
+            ('7', View::Health),
+            ('8', View::System),
+            ('9', View::CgroupExplorer),
+            ('0', View::Connections),
+        ];
+        for (key, view) in expected {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.handle_key(KeyCode::Char(key), KeyModifiers::NONE);
+            assert_eq!(app.view, view, "key '{key}' should switch to {view:?}");
+        }
+    }
+
+    #[test]
+    fn test_direct_view_shortcuts() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('B'), KeyModifiers::NONE);
+        assert_eq!(app.view, View::Health);
+
+        app.handle_key(KeyCode::Char('D'), KeyModifiers::NONE);
+        assert_eq!(app.view, View::Docker);
+    }
+
+    #[test]
+    fn test_theme_keys_t_and_shift_t() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let t1 = app.theme_name;
+        app.handle_key(KeyCode::Char('t'), KeyModifiers::NONE);
+        let t2 = app.theme_name;
+        assert_ne!(t1, t2);
+        app.handle_key(KeyCode::Char('T'), KeyModifiers::NONE);
+        assert_eq!(app.theme_name, t1); // should cycle back
+    }
+
+    #[test]
+    fn test_help_scroll_navigation() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+        assert!(app.show_help);
+
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 1);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 2);
+        app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 1);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 0);
+        // k at 0 should not underflow
+        app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 0);
+        // g goes to top
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
+        assert_eq!(app.help_scroll, 0);
+    }
+
+    #[test]
+    fn test_export_key() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('E'), KeyModifiers::NONE);
+        assert!(app.export_message.is_some());
+    }
+
+    #[test]
+    fn test_navigation_in_connections_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Connections;
+        // Down/Up should not panic even with empty data
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        // Sort cycling
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::NONE);
+        // Protocol filter
+        app.handle_key(KeyCode::Char('l'), KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn test_navigation_in_docker_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Docker;
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn test_navigation_in_network_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Network;
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn test_navigation_in_disk_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Disk;
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('s'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn test_navigation_in_cgroup_explorer() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::CgroupExplorer;
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE); // toggle expand
+        app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE); // expand all
+        app.handle_key(KeyCode::Char('c'), KeyModifiers::NONE); // collapse all
+    }
+
+    #[test]
+    fn test_horizontal_scroll() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Process;
+        app.handle_key(KeyCode::Right, KeyModifiers::NONE);
+        assert!(app.process_state.column_offset > 0);
+        app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.process_state.column_offset, 0);
+        // Left at 0 should not underflow
+        app.handle_key(KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.process_state.column_offset, 0);
+    }
+
+    #[test]
+    fn test_process_sort_shortcuts() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.view = View::Process;
+        app.handle_key(KeyCode::Char('<'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('>'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::NONE);
+        // Direct sort-by-column keys
+        app.handle_key(KeyCode::Char('p'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.sort_field, ProcessSortField::Pid);
+        app.handle_key(KeyCode::Char('n'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.sort_field, ProcessSortField::Name);
+        app.handle_key(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.sort_field, ProcessSortField::CpuPercent);
+        app.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.sort_field, ProcessSortField::MemPercent);
+    }
+
+    #[test]
+    fn test_refresh_rate_equals_key() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let before = app.refresh_interval;
+        app.handle_key(KeyCode::Char('='), KeyModifiers::NONE);
+        assert!(app.refresh_interval < before);
+    }
+
+    #[test]
+    fn test_settings_esc_closes() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        assert!(app.settings_state.visible);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.settings_state.visible);
+    }
+
+    #[test]
+    fn test_settings_navigation() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE);
+    }
+
+    #[test]
+    fn test_is_process_view() {
+        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        // Dashboard is a process view (has process table)
+        assert!(app.is_process_view());
+    }
+
+    #[test]
+    fn test_esc_on_dashboard_quits() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert_eq!(app.view, View::Dashboard);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_draw_dashboard_no_panic() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let backend = ratatui::backend::TestBackend::new(120, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_draw_all_views_no_panic() {
+        let views = [
+            View::Dashboard,
+            View::Cpu,
+            View::Memory,
+            View::Disk,
+            View::Network,
+            View::Process,
+            View::Health,
+            View::System,
+            View::CgroupExplorer,
+            View::Connections,
+            View::Docker,
+        ];
+        for view in views {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.view = view;
+            let backend = ratatui::backend::TestBackend::new(120, 40);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|f| app.draw(f)).unwrap();
+        }
+    }
+
+    #[test]
+    fn test_draw_with_help_overlay() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.show_help = true;
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_draw_with_settings_overlay() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.settings_state.open();
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_draw_narrow_terminal() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let backend = ratatui::backend::TestBackend::new(40, 15);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
     }
 }

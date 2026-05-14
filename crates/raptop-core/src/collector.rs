@@ -22,7 +22,7 @@ use crate::models::{
     CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry,
     MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
     NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
-    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot,
+    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -99,11 +99,25 @@ pub struct SystemCollector {
     /// Keys are `(major, minor)` device numbers from `/proc/diskstats`.
     prev_disk_io: std::collections::HashMap<(u32, u32), (u64, u64)>,
 
+    /// Previous package throttle event count for detecting active throttling.
+    prev_package_throttle_count: u64,
+
+    /// Cached container metadata (image, name) from Docker/Podman socket API.
+    /// Key is the full 64-char container ID.
+    container_meta_cache: std::collections::HashMap<String, ContainerMeta>,
+
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
 
     /// Maximum number of historical data points to retain.
     history_depth: usize,
+}
+
+/// Cached metadata for a container obtained from the Docker/Podman socket API.
+#[derive(Debug, Clone)]
+struct ContainerMeta {
+    name: String,
+    image: String,
 }
 
 /// Normalize a disk device name to its basename.
@@ -215,6 +229,8 @@ impl SystemCollector {
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
             prev_disk_io: std::collections::HashMap::new(),
+            prev_package_throttle_count: 0,
+            container_meta_cache: std::collections::HashMap::new(),
             last_refresh: std::time::Instant::now(),
             history_depth,
         }
@@ -244,7 +260,7 @@ impl SystemCollector {
         let cpu = self.collect_cpu();
         let memory = self.collect_memory();
         let disks = self.collect_disks(elapsed_secs);
-        let networks = self.collect_networks();
+        let networks = self.collect_networks(elapsed_secs);
         let processes = self.collect_processes();
         let sensors = self.collect_sensors();
         let connections = self.collect_connections();
@@ -648,6 +664,44 @@ impl SystemCollector {
             global_steal_percent: global_steal,
             cores,
             avg_frequency_mhz: avg_freq,
+            throttle: self.collect_throttle(),
+        }
+    }
+
+    /// Read thermal throttle statistics from sysfs.
+    ///
+    /// Reads `/sys/devices/system/cpu/cpu0/thermal_throttle/` counters and
+    /// detects active throttling by comparing the package event count to the
+    /// previous tick's value.
+    fn collect_throttle(&mut self) -> ThrottleSnapshot {
+        let base = std::path::Path::new("/sys/devices/system/cpu/cpu0/thermal_throttle");
+        if !base.exists() {
+            return ThrottleSnapshot::default();
+        }
+
+        let read_u64 = |name: &str| -> u64 {
+            std::fs::read_to_string(base.join(name))
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0)
+        };
+
+        let pkg_count = read_u64("package_throttle_count");
+        let core_count = read_u64("core_throttle_count");
+        let pkg_time = read_u64("package_throttle_total_time_ms");
+        let core_time = read_u64("core_throttle_total_time_ms");
+
+        let is_active = pkg_count > self.prev_package_throttle_count
+            && self.prev_package_throttle_count > 0;
+        self.prev_package_throttle_count = pkg_count;
+
+        ThrottleSnapshot {
+            is_active,
+            package_throttle_count: pkg_count,
+            core_throttle_count: core_count,
+            package_throttle_total_time_ms: pkg_time,
+            core_throttle_total_time_ms: core_time,
+            available: true,
         }
     }
 
@@ -669,53 +723,7 @@ impl SystemCollector {
     /// - **steal** = steal
     fn parse_proc_stat() -> (CpuTimes, Vec<CpuTimes>) {
         let content = std::fs::read_to_string("/proc/stat").unwrap_or_default();
-        let mut global = CpuTimes::default();
-        let mut per_core = Vec::new();
-
-        for line in content.lines() {
-            if !line.starts_with("cpu") {
-                continue;
-            }
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 8 {
-                continue;
-            }
-
-            let parse =
-                |idx: usize| -> u64 { fields.get(idx).and_then(|v| v.parse().ok()).unwrap_or(0) };
-
-            let user = parse(1);
-            let nice = parse(2);
-            let system = parse(3);
-            let idle_val = parse(4);
-            let iowait = parse(5);
-            let irq = parse(6);
-            let softirq = parse(7);
-            let steal = if fields.len() > 8 { parse(8) } else { 0 };
-
-            let usr = user + nice;
-            let sys = system + irq + softirq;
-            let total = usr + sys + idle_val + iowait + steal;
-
-            let times = CpuTimes {
-                user: usr,
-                system: sys,
-                idle: idle_val,
-                iowait,
-                steal,
-                total,
-            };
-
-            if fields[0] == "cpu" {
-                // Aggregate line (no core number)
-                global = times;
-            } else {
-                // Per-core line (cpu0, cpu1, ...)
-                per_core.push(times);
-            }
-        }
-
-        (global, per_core)
+        parse_proc_stat_from_str(&content)
     }
 
     /// Parse `/proc/meminfo` to extract detailed memory breakdown fields.
@@ -724,35 +732,60 @@ impl SystemCollector {
     /// Falls back to `(0, 0, 0, 0)` if the file is unreadable.
     fn parse_proc_meminfo() -> (u64, u64, u64, u64) {
         let content = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-        let mut mem_free: u64 = 0;
-        let mut cached: u64 = 0;
-        let mut buffers: u64 = 0;
-        let mut shmem: u64 = 0;
+        parse_proc_meminfo_from_str(&content)
+    }
 
-        for line in content.lines() {
-            let mut parts = line.split_whitespace();
-            let Some(key) = parts.next() else { continue };
-            let Some(val_str) = parts.next() else {
+    /// Parse `/proc/swaps` to separate zram swap from regular swap.
+    ///
+    /// Returns `(zram_total_bytes, zram_used_bytes)`.
+    /// Falls back to `(0, 0)` if the file is unreadable.
+    fn parse_proc_swaps() -> (u64, u64) {
+        let content = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+        parse_proc_swaps_from_str(&content)
+    }
+
+    /// Parse `/sys/block/zram*/mm_stat` to get the actual physical RAM used by zram.
+    ///
+    /// The third field in `mm_stat` is `mem_used_total` — the real memory
+    /// footprint including allocator overhead.  We sum across all zram devices.
+    /// Falls back to `0` if no zram devices exist or files are unreadable.
+    fn parse_zram_mm_stat() -> u64 {
+        let Ok(entries) = std::fs::read_dir("/sys/block") else {
+            return 0;
+        };
+        let mut total: u64 = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
                 continue;
             };
-            let Ok(val_kb) = val_str.parse::<u64>() else {
+            if !name_str.starts_with("zram") {
+                continue;
+            }
+            let path = entry.path().join("mm_stat");
+            let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            // /proc/meminfo values are in kB (1024 bytes)
-            match key {
-                "MemFree:" => mem_free = val_kb * 1024,
-                "Cached:" => cached = val_kb * 1024,
-                "Buffers:" => buffers = val_kb * 1024,
-                "Shmem:" => shmem = val_kb * 1024,
-                _ => {}
+            // mm_stat fields (space-separated):
+            // orig_data_size compr_data_size mem_used_total ...
+            if let Some(mem_used_total) = content.split_whitespace().nth(2) {
+                if let Ok(bytes) = mem_used_total.parse::<u64>() {
+                    total += bytes;
+                }
             }
         }
-
-        (mem_free, cached, buffers, shmem)
+        total
     }
 
     fn collect_memory(&self) -> MemorySnapshot {
         let (free_bytes, cached_bytes, buffers_bytes, shared_bytes) = Self::parse_proc_meminfo();
+        let (zram_total_bytes, zram_used_bytes) = Self::parse_proc_swaps();
+        let zram_mem_bytes = Self::parse_zram_mm_stat();
+
+        // Subtract zram from sysinfo's swap totals to get non-zram swap only.
+        let total_swap = self.sys.total_swap();
+        let used_swap = self.sys.used_swap();
+
         MemorySnapshot {
             total_bytes: self.sys.total_memory(),
             used_bytes: self.sys.used_memory(),
@@ -761,8 +794,11 @@ impl SystemCollector {
             cached_bytes,
             buffers_bytes,
             shared_bytes,
-            swap_total_bytes: self.sys.total_swap(),
-            swap_used_bytes: self.sys.used_swap(),
+            swap_total_bytes: total_swap.saturating_sub(zram_total_bytes),
+            swap_used_bytes: used_swap.saturating_sub(zram_used_bytes),
+            zram_total_bytes,
+            zram_used_bytes,
+            zram_mem_bytes,
         }
     }
 
@@ -835,20 +871,8 @@ impl SystemCollector {
     /// Each sector is 512 bytes. Keyed by device numbers so we can match
     /// against `/proc/self/mountinfo` regardless of device-mapper names.
     fn parse_proc_diskstats() -> std::collections::HashMap<(u32, u32), (u64, u64)> {
-        let mut map = std::collections::HashMap::new();
         let content = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
-        for line in content.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 10 {
-                continue;
-            }
-            let major: u32 = fields[0].parse().unwrap_or(0);
-            let minor: u32 = fields[1].parse().unwrap_or(0);
-            let sectors_read: u64 = fields[5].parse().unwrap_or(0);
-            let sectors_written: u64 = fields[9].parse().unwrap_or(0);
-            map.insert((major, minor), (sectors_read, sectors_written));
-        }
-        map
+        parse_proc_diskstats_from_str(&content)
     }
 
     /// Parse `/proc/self/mountinfo` to build a map of `mount_point → (major, minor)`.
@@ -859,21 +883,8 @@ impl SystemCollector {
     /// ```
     /// Field index 2 is `major:minor`, field index 4 is the mount point.
     fn parse_mountinfo() -> std::collections::HashMap<String, (u32, u32)> {
-        let mut map = std::collections::HashMap::new();
         let content = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        for line in content.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            if fields.len() < 5 {
-                continue;
-            }
-            let mount_point = fields[4].to_string();
-            if let Some((maj_str, min_str)) = fields[2].split_once(':') {
-                let major: u32 = maj_str.parse().unwrap_or(0);
-                let minor: u32 = min_str.parse().unwrap_or(0);
-                map.insert(mount_point, (major, minor));
-            }
-        }
-        map
+        parse_mountinfo_from_str(&content)
     }
 
     /// Collect inode statistics for a mount point via `libc::statvfs`.
@@ -902,35 +913,32 @@ impl SystemCollector {
     /// iface: rx_bytes rx_packets rx_errs rx_drop rx_fifo rx_frame rx_compressed rx_multicast tx_bytes tx_packets tx_errs tx_drop tx_fifo tx_colls tx_carrier tx_compressed
     /// ```
     fn parse_proc_net_dev() -> std::collections::HashMap<String, (u64, u64)> {
-        let mut map = std::collections::HashMap::new();
         let content = std::fs::read_to_string("/proc/net/dev").unwrap_or_default();
-        for line in content.lines().skip(2) {
-            let Some((iface, rest)) = line.split_once(':') else {
-                continue;
-            };
-            let iface = iface.trim().to_string();
-            let fields: Vec<u64> = rest
-                .split_whitespace()
-                .filter_map(|v| v.parse().ok())
-                .collect();
-            // rx_drop is field index 3, tx_drop is field index 11
-            if fields.len() >= 12 {
-                map.insert(iface, (fields[3], fields[11]));
-            }
-        }
-        map
+        parse_proc_net_dev_from_str(&content)
     }
 
-    fn collect_networks(&self) -> Vec<NetworkSnapshot> {
+    fn collect_networks(&self, elapsed_secs: f64) -> Vec<NetworkSnapshot> {
         let drop_map = Self::parse_proc_net_dev();
         self.networks
             .iter()
             .map(|(name, data)| {
                 let (rx_drops, tx_drops) = drop_map.get(name).copied().unwrap_or((0, 0));
+                // sysinfo's received()/transmitted() return bytes since last refresh,
+                // so divide by elapsed time to get a true per-second rate.
+                let rx_rate = if elapsed_secs > 0.0 {
+                    (data.received() as f64 / elapsed_secs) as u64
+                } else {
+                    data.received()
+                };
+                let tx_rate = if elapsed_secs > 0.0 {
+                    (data.transmitted() as f64 / elapsed_secs) as u64
+                } else {
+                    data.transmitted()
+                };
                 NetworkSnapshot {
                     interface_name: name.clone(),
-                    rx_bytes_per_sec: data.received() / 1024,
-                    tx_bytes_per_sec: data.transmitted() / 1024,
+                    rx_bytes_per_sec: rx_rate,
+                    tx_bytes_per_sec: tx_rate,
                     total_rx_bytes: data.total_received(),
                     total_tx_bytes: data.total_transmitted(),
                     rx_packets: data.total_packets_received(),
@@ -985,8 +993,8 @@ impl SystemCollector {
                     })
                     .unwrap_or_default();
 
-                // Read swap usage from /proc/<PID>/status (VmSwap line).
-                let swap_bytes = Self::read_proc_vm_swap(pid_u32);
+                // Read swap usage and thread count from /proc/<PID>/status.
+                let (swap_bytes, thread_count) = Self::read_proc_status(pid_u32);
 
                 ProcessSnapshot {
                     pid: pid_u32,
@@ -1010,7 +1018,7 @@ impl SystemCollector {
                     virtual_memory_bytes: proc_info.virtual_memory(),
                     swap_bytes,
                     state,
-                    thread_count: 0, // sysinfo doesn't expose thread count directly
+                    thread_count,
                     start_time_secs: proc_info.start_time(),
                     cpu_time_secs: proc_info.run_time(),
                     disk_read_bytes: disk_usage.read_bytes,
@@ -1021,25 +1029,29 @@ impl SystemCollector {
             .collect()
     }
 
-    /// Read `VmSwap` from `/proc/<PID>/status`.
+    /// Read `VmSwap` and `Threads` from `/proc/<PID>/status`.
     ///
-    /// Returns the swap usage in bytes, or 0 if unreadable.
-    fn read_proc_vm_swap(pid: u32) -> u64 {
+    /// Returns `(swap_bytes, thread_count)`. Falls back to `(0, 0)` if unreadable.
+    fn read_proc_status(pid: u32) -> (u64, u32) {
         let path = format!("/proc/{pid}/status");
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
-            Err(_) => return 0,
+            Err(_) => return (0, 0),
         };
+        let mut swap: u64 = 0;
+        let mut threads: u32 = 0;
         for line in content.lines() {
             if let Some(rest) = line.strip_prefix("VmSwap:") {
                 // Value is in kB: "VmSwap:       128 kB"
                 let trimmed = rest.trim();
                 if let Some(kb_str) = trimmed.strip_suffix(" kB") {
-                    return kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
+                    swap = kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
                 }
+            } else if let Some(rest) = line.strip_prefix("Threads:") {
+                threads = rest.trim().parse::<u32>().unwrap_or(0);
             }
         }
-        0
+        (swap, threads)
     }
 
     fn collect_sensors(&self) -> Vec<SensorSnapshot> {
@@ -1160,90 +1172,7 @@ impl SystemCollector {
         proto: NetProtocol,
         inode_map: &std::collections::HashMap<u64, (u32, String)>,
     ) -> Option<NetConnection> {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 10 {
-            return None;
-        }
-
-        let local = fields[1];
-        let remote = fields[2];
-        let state_hex = fields[3];
-        let queue = fields[4]; // tx_queue:rx_queue
-        let inode: u64 = fields[9].parse().unwrap_or(0);
-
-        let (local_addr, local_port) = Self::parse_hex_addr(local, proto);
-        let (remote_addr, remote_port) = Self::parse_hex_addr(remote, proto);
-
-        let state = match proto {
-            NetProtocol::Udp | NetProtocol::Udp6 => NetState::Stateless,
-            _ => NetState::from_hex(state_hex),
-        };
-
-        let (tx_queue, rx_queue) = if let Some((tx, rx)) = queue.split_once(':') {
-            (
-                u64::from_str_radix(tx, 16).unwrap_or(0),
-                u64::from_str_radix(rx, 16).unwrap_or(0),
-            )
-        } else {
-            (0, 0)
-        };
-
-        let (pid, process_name) = inode_map
-            .get(&inode)
-            .map(|(p, n)| (Some(*p), Some(n.clone())))
-            .unwrap_or((None, None));
-
-        Some(NetConnection {
-            protocol: proto,
-            local_addr,
-            local_port,
-            remote_addr,
-            remote_port,
-            state,
-            pid,
-            process_name,
-            inode,
-            rx_queue,
-            tx_queue,
-        })
-    }
-
-    /// Parse hex-encoded IP:port from `/proc/net/tcp` format.
-    fn parse_hex_addr(hex: &str, proto: NetProtocol) -> (String, u16) {
-        if let Some((addr_hex, port_hex)) = hex.split_once(':') {
-            let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
-            let addr = match proto {
-                NetProtocol::Tcp | NetProtocol::Udp => {
-                    // IPv4: 4 bytes in little-endian hex
-                    if let Ok(n) = u32::from_str_radix(addr_hex, 16) {
-                        let bytes = n.to_le_bytes();
-                        format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
-                    } else {
-                        addr_hex.to_string()
-                    }
-                }
-                NetProtocol::Tcp6 | NetProtocol::Udp6 => {
-                    // IPv6: 32 hex chars, 4 groups of 4 bytes each in little-endian
-                    if addr_hex.len() == 32 {
-                        let mut groups = Vec::with_capacity(8);
-                        for i in 0..4 {
-                            let group = &addr_hex[i * 8..(i + 1) * 8];
-                            if let Ok(n) = u32::from_str_radix(group, 16) {
-                                let bytes = n.to_le_bytes();
-                                groups.push(format!("{:02x}{:02x}", bytes[0], bytes[1]));
-                                groups.push(format!("{:02x}{:02x}", bytes[2], bytes[3]));
-                            }
-                        }
-                        groups.join(":")
-                    } else {
-                        addr_hex.to_string()
-                    }
-                }
-            };
-            (addr, port)
-        } else {
-            (hex.to_string(), 0)
-        }
+        parse_proc_net_line_from_str(line, proto, inode_map)
     }
 
     /// Build a map from socket inode → (PID, process name) by scanning `/proc/PID/fd/`.
@@ -1391,7 +1320,7 @@ impl SystemCollector {
     /// - `libpod_parent/libpod-<64-hex-chars>`
     ///
     /// Falls back gracefully if no container runtime is detected.
-    fn collect_containers(&self, processes: &[ProcessSnapshot]) -> Vec<Container> {
+    fn collect_containers(&mut self, processes: &[ProcessSnapshot]) -> Vec<Container> {
         let mut container_map: std::collections::HashMap<String, Container> =
             std::collections::HashMap::new();
 
@@ -1426,8 +1355,8 @@ impl SystemCollector {
 
                     Container {
                         id: id.clone(),
-                        short_id,
-                        name: Self::read_container_name(&id),
+                        short_id: short_id.clone(),
+                        name: short_id,
                         image: String::new(),
                         state: ContainerState::Running,
                         status: "Running".to_string(),
@@ -1444,7 +1373,32 @@ impl SystemCollector {
             }
         }
 
-        container_map.into_values().collect()
+        // Enrich with metadata from Docker/Podman socket API.
+        // Only query the socket if we have containers that are missing from the cache.
+        if !container_map.is_empty() {
+            let needs_refresh = container_map
+                .keys()
+                .any(|id| !self.container_meta_cache.contains_key(id));
+            if needs_refresh {
+                let fresh = query_container_metadata_from_socket();
+                self.container_meta_cache.extend(fresh);
+            }
+
+            for container in container_map.values_mut() {
+                if let Some(meta) = self.container_meta_cache.get(&container.id) {
+                    if !meta.name.is_empty() {
+                        container.name.clone_from(&meta.name);
+                    }
+                    if !meta.image.is_empty() {
+                        container.image.clone_from(&meta.image);
+                    }
+                }
+            }
+        }
+
+        let mut containers: Vec<Container> = container_map.into_values().collect();
+        containers.sort_by(|a, b| a.name.cmp(&b.name));
+        containers
     }
 
     /// Extract a container ID and runtime from a cgroup path.
@@ -1500,17 +1454,6 @@ impl SystemCollector {
         }
 
         None
-    }
-
-    /// Try to read a container's hostname as a proxy for the container name.
-    fn read_container_name(container_id: &str) -> String {
-        // Try reading from cgroup memory stats or docker config
-        let short = if container_id.len() >= 12 {
-            &container_id[..12]
-        } else {
-            container_id
-        };
-        short.to_string()
     }
 
     // ─── Neofetch-style system detection helpers ──────────────────────
@@ -2487,6 +2430,379 @@ impl Default for SystemCollector {
     }
 }
 
+// ─── Decoupled parsers (testable without filesystem) ───────────────────
+
+/// Parse `/proc/stat` content into global and per-core CPU times.
+fn parse_proc_stat_from_str(content: &str) -> (CpuTimes, Vec<CpuTimes>) {
+    let mut global = CpuTimes::default();
+    let mut per_core = Vec::new();
+
+    for line in content.lines() {
+        if !line.starts_with("cpu") {
+            continue;
+        }
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 8 {
+            continue;
+        }
+
+        let parse =
+            |idx: usize| -> u64 { fields.get(idx).and_then(|v| v.parse().ok()).unwrap_or(0) };
+
+        let user = parse(1);
+        let nice = parse(2);
+        let system = parse(3);
+        let idle_val = parse(4);
+        let iowait = parse(5);
+        let irq = parse(6);
+        let softirq = parse(7);
+        let steal = if fields.len() > 8 { parse(8) } else { 0 };
+
+        let usr = user + nice;
+        let sys = system + irq + softirq;
+        let total = usr + sys + idle_val + iowait + steal;
+
+        let times = CpuTimes {
+            user: usr,
+            system: sys,
+            idle: idle_val,
+            iowait,
+            steal,
+            total,
+        };
+
+        if fields[0] == "cpu" {
+            global = times;
+        } else {
+            per_core.push(times);
+        }
+    }
+
+    (global, per_core)
+}
+
+/// Parse `/proc/meminfo` content into `(free_bytes, cached_bytes, buffers_bytes, shared_bytes)`.
+fn parse_proc_meminfo_from_str(content: &str) -> (u64, u64, u64, u64) {
+    let mut mem_free: u64 = 0;
+    let mut cached: u64 = 0;
+    let mut buffers: u64 = 0;
+    let mut shmem: u64 = 0;
+
+    for line in content.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
+        let Ok(val_kb) = val_str.parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "MemFree:" => mem_free = val_kb * 1024,
+            "Cached:" => cached = val_kb * 1024,
+            "Buffers:" => buffers = val_kb * 1024,
+            "Shmem:" => shmem = val_kb * 1024,
+            _ => {}
+        }
+    }
+
+    (mem_free, cached, buffers, shmem)
+}
+
+/// Parse `/proc/swaps` content into `(zram_total_bytes, zram_used_bytes)`.
+fn parse_proc_swaps_from_str(content: &str) -> (u64, u64) {
+    let mut zram_total: u64 = 0;
+    let mut zram_used: u64 = 0;
+
+    for line in content.lines().skip(1) {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let filename = parts[0];
+        let Ok(size_kb) = parts[2].parse::<u64>() else {
+            continue;
+        };
+        let Ok(used_kb) = parts[3].parse::<u64>() else {
+            continue;
+        };
+        if filename.starts_with("/dev/zram") {
+            zram_total += size_kb * 1024;
+            zram_used += used_kb * 1024;
+        }
+    }
+
+    (zram_total, zram_used)
+}
+
+/// Parse `/proc/diskstats` content into `(major, minor) → (sectors_read, sectors_written)`.
+fn parse_proc_diskstats_from_str(
+    content: &str,
+) -> std::collections::HashMap<(u32, u32), (u64, u64)> {
+    let mut map = std::collections::HashMap::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 10 {
+            continue;
+        }
+        let major: u32 = fields[0].parse().unwrap_or(0);
+        let minor: u32 = fields[1].parse().unwrap_or(0);
+        let sectors_read: u64 = fields[5].parse().unwrap_or(0);
+        let sectors_written: u64 = fields[9].parse().unwrap_or(0);
+        map.insert((major, minor), (sectors_read, sectors_written));
+    }
+    map
+}
+
+/// Parse `/proc/self/mountinfo` content into `mount_point → (major, minor)`.
+fn parse_mountinfo_from_str(content: &str) -> std::collections::HashMap<String, (u32, u32)> {
+    let mut map = std::collections::HashMap::new();
+    for line in content.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let mount_point = fields[4].to_string();
+        if let Some((maj_str, min_str)) = fields[2].split_once(':') {
+            let major: u32 = maj_str.parse().unwrap_or(0);
+            let minor: u32 = min_str.parse().unwrap_or(0);
+            map.insert(mount_point, (major, minor));
+        }
+    }
+    map
+}
+
+/// Parse `/proc/net/dev` content into `interface → (rx_drops, tx_drops)`.
+fn parse_proc_net_dev_from_str(content: &str) -> std::collections::HashMap<String, (u64, u64)> {
+    let mut map = std::collections::HashMap::new();
+    for line in content.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let iface = iface.trim().to_string();
+        let fields: Vec<u64> = rest
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        if fields.len() >= 12 {
+            map.insert(iface, (fields[3], fields[11]));
+        }
+    }
+    map
+}
+
+/// Parse hex-encoded IP:port from `/proc/net/tcp` format.
+fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
+    if let Some((addr_hex, port_hex)) = hex.split_once(':') {
+        let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
+        let addr = match proto {
+            NetProtocol::Tcp | NetProtocol::Udp => {
+                if let Ok(n) = u32::from_str_radix(addr_hex, 16) {
+                    let bytes = n.to_le_bytes();
+                    format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
+                } else {
+                    addr_hex.to_string()
+                }
+            }
+            NetProtocol::Tcp6 | NetProtocol::Udp6 => {
+                if addr_hex.len() == 32 {
+                    let mut groups = Vec::with_capacity(8);
+                    for i in 0..4 {
+                        let group = &addr_hex[i * 8..(i + 1) * 8];
+                        if let Ok(n) = u32::from_str_radix(group, 16) {
+                            let bytes = n.to_le_bytes();
+                            groups.push(format!("{:02x}{:02x}", bytes[0], bytes[1]));
+                            groups.push(format!("{:02x}{:02x}", bytes[2], bytes[3]));
+                        }
+                    }
+                    groups.join(":")
+                } else {
+                    addr_hex.to_string()
+                }
+            }
+        };
+        (addr, port)
+    } else {
+        (hex.to_string(), 0)
+    }
+}
+
+/// Parse a single line from `/proc/net/tcp` or similar.
+fn parse_proc_net_line_from_str(
+    line: &str,
+    proto: NetProtocol,
+    inode_map: &std::collections::HashMap<u64, (u32, String)>,
+) -> Option<NetConnection> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.len() < 10 {
+        return None;
+    }
+
+    let local = fields[1];
+    let remote = fields[2];
+    let state_hex = fields[3];
+    let queue = fields[4];
+    let inode: u64 = fields[9].parse().unwrap_or(0);
+
+    let (local_addr, local_port) = parse_hex_addr_from_str(local, proto);
+    let (remote_addr, remote_port) = parse_hex_addr_from_str(remote, proto);
+
+    let state = match proto {
+        NetProtocol::Udp | NetProtocol::Udp6 => NetState::Stateless,
+        _ => NetState::from_hex(state_hex),
+    };
+
+    let (tx_queue, rx_queue) = if let Some((tx, rx)) = queue.split_once(':') {
+        (
+            u64::from_str_radix(tx, 16).unwrap_or(0),
+            u64::from_str_radix(rx, 16).unwrap_or(0),
+        )
+    } else {
+        (0, 0)
+    };
+
+    let (pid, process_name) = inode_map
+        .get(&inode)
+        .map(|(p, n)| (Some(*p), Some(n.clone())))
+        .unwrap_or((None, None));
+
+    Some(NetConnection {
+        protocol: proto,
+        local_addr,
+        local_port,
+        remote_addr,
+        remote_port,
+        state,
+        pid,
+        process_name,
+        inode,
+        rx_queue,
+        tx_queue,
+    })
+}
+
+// ─── Container socket API helpers ──────────────────────────────────────
+
+/// Query the Docker or Podman socket API for container metadata.
+///
+/// Tries Docker first (`/var/run/docker.sock`), then rootless Podman
+/// (`$XDG_RUNTIME_DIR/podman/podman.sock`), then root Podman. Returns a
+/// map of full container ID → metadata.
+fn query_container_metadata_from_socket() -> std::collections::HashMap<String, ContainerMeta> {
+    let sockets: Vec<std::path::PathBuf> = vec![
+        std::path::PathBuf::from("/var/run/docker.sock"),
+        // Rootless Podman
+        std::env::var("XDG_RUNTIME_DIR")
+            .map(|dir| std::path::PathBuf::from(dir).join("podman/podman.sock"))
+            .unwrap_or_default(),
+        // Root Podman
+        std::path::PathBuf::from("/run/podman/podman.sock"),
+    ];
+
+    for sock_path in &sockets {
+        if !sock_path.exists() {
+            continue;
+        }
+        if let Ok(result) = query_containers_via_socket(sock_path) {
+            if !result.is_empty() {
+                return result;
+            }
+        }
+    }
+    std::collections::HashMap::new()
+}
+
+/// Perform a raw HTTP GET over a Unix socket and parse the JSON response.
+fn query_containers_via_socket(
+    sock_path: &std::path::Path,
+) -> std::io::Result<std::collections::HashMap<String, ContainerMeta>> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(sock_path)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
+
+    // Send a minimal HTTP/1.0 request (HTTP/1.0 avoids chunked encoding).
+    let request = "GET /containers/json?all=true HTTP/1.0\r\nHost: localhost\r\n\r\n";
+    stream.write_all(request.as_bytes())?;
+
+    let mut reader = BufReader::new(&stream);
+
+    // Read status line
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line)?;
+    if !status_line.contains("200") {
+        return Ok(std::collections::HashMap::new());
+    }
+
+    // Skip headers until empty line
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line.trim().is_empty() {
+            break;
+        }
+    }
+
+    // Read body
+    let mut body = String::new();
+    reader.read_to_string(&mut body)?;
+
+    parse_container_json(&body)
+}
+
+/// Parse the JSON array from `/containers/json` into a metadata map.
+///
+/// Expected JSON structure (both Docker and Podman):
+/// ```json
+/// [{"Id": "abc123...", "Image": "nginx:latest", "Names": ["/mycontainer"]}]
+/// ```
+fn parse_container_json(
+    body: &str,
+) -> std::io::Result<std::collections::HashMap<String, ContainerMeta>> {
+    let mut map = std::collections::HashMap::new();
+
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Ok(map);
+    };
+
+    let Some(containers) = parsed.as_array() else {
+        return Ok(map);
+    };
+
+    for container in containers {
+        let id = container
+            .get("Id")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+
+        let image = container
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+
+        // Names is an array; Docker prefixes with "/", Podman does not.
+        let name = container
+            .get("Names")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim_start_matches('/')
+            .to_string();
+
+        map.insert(id, ContainerMeta { name, image });
+    }
+
+    Ok(map)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2896,5 +3212,321 @@ mod tests {
         assert!(!SystemCollector::is_shared_library("/usr/bin/bash"));
         assert!(!SystemCollector::is_shared_library("[heap]"));
         assert!(!SystemCollector::is_shared_library(""));
+    }
+
+    // ─── Decoupled parser tests ──────────────────────────────────────
+
+    #[test]
+    fn test_parse_proc_stat_basic() {
+        let input = "\
+cpu  10000 500 3000 80000 200 100 50 30 0 0
+cpu0 5000 250 1500 40000 100 50 25 15 0 0
+cpu1 5000 250 1500 40000 100 50 25 15 0 0
+intr 1234567
+";
+        let (global, per_core) = parse_proc_stat_from_str(input);
+        assert_eq!(per_core.len(), 2);
+        // global: user=10000+500=10500, system=3000+100+50=3150
+        assert_eq!(global.user, 10500);
+        assert_eq!(global.system, 3150);
+        assert_eq!(global.idle, 80000);
+        assert_eq!(global.iowait, 200);
+        assert_eq!(global.steal, 30);
+        assert_eq!(global.total, 10500 + 3150 + 80000 + 200 + 30);
+    }
+
+    #[test]
+    fn test_parse_proc_stat_no_steal_field() {
+        // Older kernels may only have 7 fields after "cpu"
+        let input = "cpu  1000 0 500 5000 10 20 30\n";
+        let (global, _) = parse_proc_stat_from_str(input);
+        assert_eq!(global.steal, 0);
+        assert_eq!(global.user, 1000);
+        assert_eq!(global.system, 550); // 500+20+30
+    }
+
+    #[test]
+    fn test_parse_proc_stat_empty() {
+        let (global, per_core) = parse_proc_stat_from_str("");
+        assert_eq!(global.total, 0);
+        assert!(per_core.is_empty());
+    }
+
+    #[test]
+    fn test_parse_proc_stat_skips_non_cpu_lines() {
+        let input = "\
+cpu  100 0 50 500 0 0 0 0 0 0
+processes 12345
+procs_running 2
+cpu0 50 0 25 250 0 0 0 0 0 0
+";
+        let (_, per_core) = parse_proc_stat_from_str(input);
+        assert_eq!(per_core.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_proc_meminfo_basic() {
+        let input = "\
+MemTotal:       16384000 kB
+MemFree:         2048000 kB
+MemAvailable:    8192000 kB
+Buffers:          512000 kB
+Cached:          4096000 kB
+SwapCached:            0 kB
+Shmem:            256000 kB
+";
+        let (free, cached, buffers, shmem) = parse_proc_meminfo_from_str(input);
+        assert_eq!(free, 2_048_000 * 1024);
+        assert_eq!(cached, 4_096_000 * 1024);
+        assert_eq!(buffers, 512_000 * 1024);
+        assert_eq!(shmem, 256_000 * 1024);
+    }
+
+    #[test]
+    fn test_parse_proc_meminfo_empty() {
+        let (free, cached, buffers, shmem) = parse_proc_meminfo_from_str("");
+        assert_eq!(free, 0);
+        assert_eq!(cached, 0);
+        assert_eq!(buffers, 0);
+        assert_eq!(shmem, 0);
+    }
+
+    #[test]
+    fn test_parse_proc_meminfo_partial() {
+        let input = "MemFree:  1024 kB\n";
+        let (free, cached, _, _) = parse_proc_meminfo_from_str(input);
+        assert_eq!(free, 1024 * 1024);
+        assert_eq!(cached, 0);
+    }
+
+    #[test]
+    fn test_parse_proc_swaps_zram() {
+        let input = "\
+Filename                Type        Size       Used    Priority
+/dev/zram0              partition   4194304    1048576 100
+/dev/sda5               partition   8388608    0       -2
+";
+        let (total, used) = parse_proc_swaps_from_str(input);
+        assert_eq!(total, 4_194_304 * 1024);
+        assert_eq!(used, 1_048_576 * 1024);
+    }
+
+    #[test]
+    fn test_parse_proc_swaps_multiple_zram() {
+        let input = "\
+Filename                Type        Size     Used    Priority
+/dev/zram0              partition   2097152  524288  100
+/dev/zram1              partition   2097152  262144  100
+";
+        let (total, used) = parse_proc_swaps_from_str(input);
+        assert_eq!(total, (2_097_152 + 2_097_152) * 1024);
+        assert_eq!(used, (524_288 + 262_144) * 1024);
+    }
+
+    #[test]
+    fn test_parse_proc_swaps_no_zram() {
+        let input = "\
+Filename                Type        Size       Used    Priority
+/dev/sda5               partition   8388608    512000  -2
+";
+        let (total, used) = parse_proc_swaps_from_str(input);
+        assert_eq!(total, 0);
+        assert_eq!(used, 0);
+    }
+
+    #[test]
+    fn test_parse_proc_swaps_empty() {
+        let (total, used) = parse_proc_swaps_from_str("");
+        assert_eq!(total, 0);
+        assert_eq!(used, 0);
+    }
+
+    #[test]
+    fn test_parse_proc_diskstats_basic() {
+        let input = "\
+   8       0 sda 1000 0 2000 100 500 0 3000 200 0 300 300 0 0 0 0 0 0
+   8       1 sda1 800 0 1600 80 400 0 2400 160 0 240 240 0 0 0 0 0 0
+";
+        let map = parse_proc_diskstats_from_str(input);
+        assert_eq!(map.get(&(8, 0)), Some(&(2000, 3000)));
+        assert_eq!(map.get(&(8, 1)), Some(&(1600, 2400)));
+    }
+
+    #[test]
+    fn test_parse_proc_diskstats_empty() {
+        let map = parse_proc_diskstats_from_str("");
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_proc_diskstats_short_line_skipped() {
+        let input = "   8       0 sda 1 2 3\n";
+        let map = parse_proc_diskstats_from_str(input);
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_mountinfo_basic() {
+        let input = "\
+22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+30 22 0:28 / /sys rw,nosuid - sysfs sysfs rw
+";
+        let map = parse_mountinfo_from_str(input);
+        assert_eq!(map.get("/"), Some(&(8, 1)));
+        assert_eq!(map.get("/sys"), Some(&(0, 28)));
+    }
+
+    #[test]
+    fn test_parse_mountinfo_empty() {
+        let map = parse_mountinfo_from_str("");
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_proc_net_dev_basic() {
+        let input = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop
+    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0
+  eth0: 500000 1000 5 3 0 0 0 0 200000 800 2 1 0 0 0 0
+";
+        let map = parse_proc_net_dev_from_str(input);
+        assert_eq!(map.get("lo"), Some(&(0, 0)));
+        assert_eq!(map.get("eth0"), Some(&(3, 1))); // rx_drop=3, tx_drop=1
+    }
+
+    #[test]
+    fn test_parse_proc_net_dev_empty() {
+        let map = parse_proc_net_dev_from_str("");
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv4() {
+        // 127.0.0.1:8080 = 0100007F:1F90
+        let (addr, port) = parse_hex_addr_from_str("0100007F:1F90", NetProtocol::Tcp);
+        assert_eq!(addr, "127.0.0.1");
+        assert_eq!(port, 8080);
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv4_any() {
+        // 0.0.0.0:22 = 00000000:0016
+        let (addr, port) = parse_hex_addr_from_str("00000000:0016", NetProtocol::Tcp);
+        assert_eq!(addr, "0.0.0.0");
+        assert_eq!(port, 22);
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv6_loopback() {
+        // ::1 in /proc/net/tcp6 format
+        let (addr, port) =
+            parse_hex_addr_from_str("00000000000000000000000001000000:0050", NetProtocol::Tcp6);
+        assert_eq!(port, 80);
+        // IPv6 loopback — format depends on byte ordering
+        assert!(addr.contains(':'));
+    }
+
+    #[test]
+    fn test_parse_hex_addr_no_colon() {
+        let (addr, port) = parse_hex_addr_from_str("malformed", NetProtocol::Tcp);
+        assert_eq!(addr, "malformed");
+        assert_eq!(port, 0);
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv6_short() {
+        // Non-standard length should fall back to raw string
+        let (addr, port) = parse_hex_addr_from_str("ABCD:1234", NetProtocol::Tcp6);
+        assert_eq!(addr, "ABCD");
+        assert_eq!(port, 0x1234);
+    }
+
+    #[test]
+    fn test_parse_proc_net_line_tcp() {
+        let line = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000   1000        0 12345 1 0000000000000000 100 0 0 10 0";
+        let inode_map = std::collections::HashMap::from([(12345u64, (42u32, "myapp".to_string()))]);
+        let conn =
+            parse_proc_net_line_from_str(line, NetProtocol::Tcp, &inode_map).expect("should parse");
+        assert_eq!(conn.local_addr, "127.0.0.1");
+        assert_eq!(conn.local_port, 8080);
+        assert_eq!(conn.remote_addr, "0.0.0.0");
+        assert_eq!(conn.remote_port, 0);
+        assert_eq!(conn.state, NetState::Listen);
+        assert_eq!(conn.pid, Some(42));
+        assert_eq!(conn.process_name, Some("myapp".to_string()));
+        assert_eq!(conn.inode, 12345);
+    }
+
+    #[test]
+    fn test_parse_proc_net_line_udp_stateless() {
+        let line = "   0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 99999 2 0000000000000000 0";
+        let inode_map = std::collections::HashMap::new();
+        let conn = parse_proc_net_line_from_str(line, NetProtocol::Udp, &inode_map)
+            .expect("should parse");
+        assert_eq!(conn.state, NetState::Stateless);
+        assert_eq!(conn.local_port, 53); // DNS
+    }
+
+    #[test]
+    fn test_parse_proc_net_line_too_short() {
+        let line = "  0: foo bar";
+        let inode_map = std::collections::HashMap::new();
+        assert!(parse_proc_net_line_from_str(line, NetProtocol::Tcp, &inode_map).is_none());
+    }
+
+    #[test]
+    fn test_parse_proc_net_line_queue_parsing() {
+        let line = "   0: 0100007F:0050 0100007F:C000 01 0000000A:00000014 00:00000000 00000000  1000        0 55555 1 0000000000000000 100 0 0 10 0";
+        let inode_map = std::collections::HashMap::new();
+        let conn =
+            parse_proc_net_line_from_str(line, NetProtocol::Tcp, &inode_map).expect("should parse");
+        assert_eq!(conn.tx_queue, 10); // 0x0A
+        assert_eq!(conn.rx_queue, 20); // 0x14
+    }
+
+    #[test]
+    fn test_parse_container_json_docker() {
+        let body = r#"[
+            {"Id": "abc123def456abc123def456abc123def456abc123def456abc123def456abcd", "Image": "nginx:latest", "Names": ["/my-nginx"]},
+            {"Id": "999888777666555444333222111000aaabbbcccdddeeefffaaabbbcccdddeee", "Image": "redis:7", "Names": ["/cache"]}
+        ]"#;
+        let map = parse_container_json(body).unwrap();
+        assert_eq!(map.len(), 2);
+        let nginx = map
+            .get("abc123def456abc123def456abc123def456abc123def456abc123def456abcd")
+            .unwrap();
+        assert_eq!(nginx.name, "my-nginx"); // Leading / stripped
+        assert_eq!(nginx.image, "nginx:latest");
+    }
+
+    #[test]
+    fn test_parse_container_json_podman_no_slash() {
+        let body = r#"[{"Id": "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344", "Image": "alpine:3.19", "Names": ["my-alpine"]}]"#;
+        let map = parse_container_json(body).unwrap();
+        let c = map
+            .get("aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344")
+            .unwrap();
+        assert_eq!(c.name, "my-alpine");
+        assert_eq!(c.image, "alpine:3.19");
+    }
+
+    #[test]
+    fn test_parse_container_json_empty() {
+        let map = parse_container_json("[]").unwrap();
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_container_json_invalid() {
+        let map = parse_container_json("not json").unwrap();
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_container_json_missing_fields() {
+        let body = r#"[{"Id": "", "Image": "test", "Names": []}]"#;
+        let map = parse_container_json(body).unwrap();
+        assert!(map.is_empty()); // Empty ID should be skipped
     }
 }

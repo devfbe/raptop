@@ -90,7 +90,7 @@ pub fn render_health(
 
     // Split into top (sensors + batteries/fans) and bottom (PSI)
     let vchunks =
-        Layout::vertical([Constraint::Min(6), Constraint::Length(6)]).split(inner);
+        Layout::vertical([Constraint::Min(6), Constraint::Length(5)]).split(inner);
 
     // Top: Split into left (sensors) and right (batteries + fans)
     let cols =
@@ -314,11 +314,18 @@ fn render_battery_section(
     ]));
     frame.render_widget(sub_header, header_area);
 
-    // Allocate rows for each battery
+    // Allocate rows for each battery — last one gets remaining space.
     let per_battery_height = body_area.height / batteries.len().max(1) as u16;
     let constraints: Vec<Constraint> = batteries
         .iter()
-        .map(|_| Constraint::Length(per_battery_height.max(4)))
+        .enumerate()
+        .map(|(i, _)| {
+            if i == batteries.len() - 1 {
+                Constraint::Min(per_battery_height.max(4))
+            } else {
+                Constraint::Length(per_battery_height.max(4))
+            }
+        })
         .collect();
     let chunks = Layout::vertical(constraints).split(body_area);
 
@@ -599,8 +606,17 @@ fn render_fan_section(
 
     if fits_horizontal && body_area.height >= 4 {
         // Horizontal layout: fans side by side
-        let constraints: Vec<Constraint> =
-            fans.iter().map(|_| Constraint::Length(fan_width)).collect();
+        let constraints: Vec<Constraint> = fans
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i == fans.len() - 1 {
+                    Constraint::Min(fan_width)
+                } else {
+                    Constraint::Length(fan_width)
+                }
+            })
+            .collect();
         let cols = Layout::horizontal(constraints).split(body_area);
 
         for (i, fan) in fans.iter().enumerate() {
@@ -611,7 +627,17 @@ fn render_fan_section(
         }
     } else {
         // Compact vertical layout: one line per fan
-        let constraints: Vec<Constraint> = fans.iter().map(|_| Constraint::Length(1)).collect();
+        let constraints: Vec<Constraint> = fans
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i == fans.len() - 1 {
+                    Constraint::Min(1)
+                } else {
+                    Constraint::Length(1)
+                }
+            })
+            .collect();
         let rows = Layout::vertical(constraints).split(body_area);
 
         for (i, fan) in fans.iter().enumerate() {

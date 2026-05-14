@@ -159,7 +159,7 @@ pub fn render_header(
     } else {
         0.0
     };
-    let mem_color = theme.cpu_color_for_percent(mem_pct); // reuse CPU color gradient
+    let mem_color = theme.mem_color_for_percent(mem_pct);
     let mem_bar_width = chunks[2].width.saturating_sub(11) as usize;
     let mem_filled = (mem_pct / 100.0 * mem_bar_width as f32) as usize;
     let mem_empty = mem_bar_width.saturating_sub(mem_filled);

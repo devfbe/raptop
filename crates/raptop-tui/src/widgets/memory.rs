@@ -14,8 +14,9 @@
 //! ╰──────────────────────────────────────────────────────────────╯
 //! ```
 //!
-//! The RAM bar is split into **four color-coded segments**:
+//! The RAM bar is split into **five color-coded segments**:
 //! - **used** (`theme.mem_used`) — Active memory consumed by applications
+//! - **zram** (`theme.zram_used`) — Physical RAM consumed by zram compression
 //! - **cached** (`theme.mem_cached`) — Page-cache (reclaimable by kernel)
 //! - **buffers** (`theme.mem_buffers`) — Kernel buffer memory
 //! - **free** (`theme.mem_free`) — Truly unallocated memory (dim `░`)
@@ -82,35 +83,31 @@ pub fn render_memory(frame: &mut Frame, area: Rect, theme: &Theme, memory: &Memo
         return; // Too small to render anything meaningful
     }
 
+    let has_zram = memory.zram_total_bytes > 0;
+    let has_swap = memory.swap_total_bytes > 0;
+
     // Adaptive layout: show legend + spacer only if we have enough height
     let show_legend = inner.height >= 6;
     let show_spacer = inner.height >= 5;
 
-    let constraints: Vec<Constraint> = if show_legend {
-        vec![
-            Constraint::Length(1), // RAM label
-            Constraint::Length(1), // RAM bar
-            Constraint::Length(1), // RAM legend
-            Constraint::Length(1), // spacer
-            Constraint::Length(1), // Swap label
-            Constraint::Length(1), // Swap bar
-        ]
-    } else if show_spacer {
-        vec![
-            Constraint::Length(1), // RAM label
-            Constraint::Length(1), // RAM bar
-            Constraint::Length(1), // spacer
-            Constraint::Length(1), // Swap label
-            Constraint::Length(1), // Swap bar
-        ]
-    } else {
-        vec![
-            Constraint::Length(1), // RAM label
-            Constraint::Length(1), // RAM bar
-            Constraint::Length(1), // Swap label
-            Constraint::Length(1), // Swap bar
-        ]
-    };
+    let mut constraints: Vec<Constraint> = vec![
+        Constraint::Length(1), // RAM label
+        Constraint::Length(1), // RAM bar
+    ];
+    if show_legend {
+        constraints.push(Constraint::Length(1)); // RAM legend
+    }
+    if show_spacer {
+        constraints.push(Constraint::Length(1)); // spacer
+    }
+    if has_swap {
+        constraints.push(Constraint::Length(1)); // Swap label
+        constraints.push(Constraint::Length(1)); // Swap bar
+    }
+    if has_zram {
+        constraints.push(Constraint::Length(1)); // Zram label
+        constraints.push(Constraint::Length(1)); // Zram bar
+    }
 
     let chunks = Layout::vertical(constraints).split(inner);
 
@@ -124,29 +121,40 @@ pub fn render_memory(frame: &mut Frame, area: Rect, theme: &Theme, memory: &Memo
     let ram_bar = build_multi_segment_bar(memory, inner.width, theme);
     frame.render_widget(Paragraph::new(ram_bar), chunks[1]);
 
-    // Determine swap row indices based on layout mode
-    let (swap_label_idx, swap_bar_idx) = if show_legend {
-        // chunks: 0=label, 1=bar, 2=legend, 3=spacer, 4=swap_label, 5=swap_bar
+    let mut idx = 2;
+    if show_legend {
         let legend = build_ram_legend(memory, theme);
-        frame.render_widget(Paragraph::new(legend), chunks[2]);
-        (4, 5)
-    } else if show_spacer {
-        // chunks: 0=label, 1=bar, 2=spacer, 3=swap_label, 4=swap_bar
-        (3, 4)
-    } else {
-        // chunks: 0=label, 1=bar, 2=swap_label, 3=swap_bar
-        (2, 3)
-    };
+        frame.render_widget(Paragraph::new(legend), chunks[idx]);
+        idx += 1;
+    }
+    if show_spacer {
+        idx += 1; // skip spacer
+    }
 
-    // ─── Swap ─────────────────────────────────────────────────────
-    let swap_percent = memory.swap_used_percent();
-    let swap_color = swap_alert_color(swap_percent, theme);
+    // ─── Swap (non-zram) ──────────────────────────────────────────
+    if has_swap {
+        let swap_percent = memory.swap_used_percent();
+        let swap_color = swap_alert_color(swap_percent, theme);
 
-    let swap_label = build_swap_label(memory, swap_percent, swap_color, theme);
-    frame.render_widget(Paragraph::new(swap_label), chunks[swap_label_idx]);
+        let swap_label = build_swap_label(memory, swap_percent, swap_color, theme);
+        frame.render_widget(Paragraph::new(swap_label), chunks[idx]);
 
-    let swap_bar = build_swap_bar(memory, inner.width, swap_color, theme);
-    frame.render_widget(Paragraph::new(swap_bar), chunks[swap_bar_idx]);
+        let swap_bar = build_swap_bar(memory, inner.width, swap_color, theme);
+        frame.render_widget(Paragraph::new(swap_bar), chunks[idx + 1]);
+        idx += 2;
+    }
+
+    // ─── Zram ─────────────────────────────────────────────────────
+    if has_zram {
+        let zram_percent = memory.zram_used_percent();
+        let zram_color = zram_alert_color(zram_percent, theme);
+
+        let zram_label = build_zram_label(memory, zram_percent, zram_color, theme);
+        frame.render_widget(Paragraph::new(zram_label), chunks[idx]);
+
+        let zram_bar = build_zram_bar(memory, inner.width, zram_color, theme);
+        frame.render_widget(Paragraph::new(zram_bar), chunks[idx + 1]);
+    }
 }
 
 // ─── Helper: RAM headline label ──────────────────────────────────
@@ -181,9 +189,10 @@ fn build_ram_label<'a>(
 ///
 /// Segments (left to right):
 /// 1. **used** — `█` in `theme.mem_used`
-/// 2. **cached** — `█` in `theme.mem_cached`
-/// 3. **buffers** — `█` in `theme.mem_buffers`
-/// 4. **free** — `░` in `theme.mem_free`
+/// 2. **zram** — `█` in `theme.zram_used` (physical RAM consumed by zram compression)
+/// 3. **cached** — `█` in `theme.mem_cached`
+/// 4. **buffers** — `█` in `theme.mem_buffers`
+/// 5. **free** — `░` in `theme.mem_free`
 fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &Theme) -> Line<'a> {
     let w = bar_width as usize;
     if w == 0 || memory.total_bytes == 0 {
@@ -200,20 +209,30 @@ fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &
         .saturating_sub(memory.cached_bytes)
         .saturating_sub(memory.buffers_bytes);
 
-    let used_frac = pure_used as f64 / total;
+    // zram_mem_bytes is already included in `pure_used` (the kernel counts it
+    // as allocated memory).  We carve it out so it gets its own color segment.
+    let app_used = pure_used.saturating_sub(memory.zram_mem_bytes);
+
+    let used_frac = app_used as f64 / total;
+    let zram_frac = memory.zram_mem_bytes as f64 / total;
     let cached_frac = memory.cached_bytes as f64 / total;
     let buffers_frac = memory.buffers_bytes as f64 / total;
 
     // Convert fractions to character widths (rounding down, assign
     // remainders to "free" so total always sums to bar_width).
     let used_blocks = (used_frac * w as f64).round() as usize;
+    let zram_blocks = (zram_frac * w as f64).round() as usize;
     let cached_blocks = (cached_frac * w as f64).round() as usize;
     let buffers_blocks = (buffers_frac * w as f64).round() as usize;
-    let filled = (used_blocks + cached_blocks + buffers_blocks).min(w);
+    let filled = (used_blocks + zram_blocks + cached_blocks + buffers_blocks).min(w);
     let free_blocks = w.saturating_sub(filled);
 
     Line::from(vec![
         Span::styled("█".repeat(used_blocks), Style::default().fg(theme.mem_used)),
+        Span::styled(
+            "█".repeat(zram_blocks),
+            Style::default().fg(theme.zram_used),
+        ),
         Span::styled(
             "█".repeat(cached_blocks),
             Style::default().fg(theme.mem_cached),
@@ -228,7 +247,7 @@ fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &
 
 // ─── Helper: RAM legend line ─────────────────────────────────────
 
-/// Build the legend: `■ used 12.3G  ■ cached 8.1G  ■ buffers 1.2G  ■ free 10.4G`
+/// Build the legend: `■ used 12.3G  ■ zram 0.5G  ■ cached 8.1G  ■ buffers 1.2G  ■ free 10.4G`
 fn build_ram_legend<'a>(memory: &MemorySnapshot, theme: &Theme) -> Line<'a> {
     // htop-style: used = total − free − cached − buffers
     let pure_used = memory
@@ -236,14 +255,28 @@ fn build_ram_legend<'a>(memory: &MemorySnapshot, theme: &Theme) -> Line<'a> {
         .saturating_sub(memory.free_bytes)
         .saturating_sub(memory.cached_bytes)
         .saturating_sub(memory.buffers_bytes);
+    // Carve out zram's physical footprint from "used"
+    let app_used = pure_used.saturating_sub(memory.zram_mem_bytes);
     let free = memory.free_bytes;
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled("■", Style::default().fg(theme.mem_used)),
         Span::styled(
-            format!(" used {}  ", format_bytes(pure_used)),
+            format!(" used {}  ", format_bytes(app_used)),
             Style::default().fg(theme.fg_dim),
         ),
+    ];
+
+    // Only show zram legend entry when zram is actually in use
+    if memory.zram_mem_bytes > 0 {
+        spans.push(Span::styled("■", Style::default().fg(theme.zram_used)));
+        spans.push(Span::styled(
+            format!(" zram {}  ", format_bytes(memory.zram_mem_bytes)),
+            Style::default().fg(theme.fg_dim),
+        ));
+    }
+
+    spans.extend([
         Span::styled("■", Style::default().fg(theme.mem_cached)),
         Span::styled(
             format!(" cached {}  ", format_bytes(memory.cached_bytes)),
@@ -259,7 +292,9 @@ fn build_ram_legend<'a>(memory: &MemorySnapshot, theme: &Theme) -> Line<'a> {
             format!(" free {}", format_bytes(free)),
             Style::default().fg(theme.fg_dim),
         ),
-    ])
+    ]);
+
+    Line::from(spans)
 }
 
 // ─── Helper: Swap label + bar ────────────────────────────────────
@@ -338,6 +373,62 @@ fn swap_alert_color(percent: f32, theme: &Theme) -> ratatui::style::Color {
     }
 }
 
+// ─── Zram label + bar ────────────────────────────────────────────
+
+/// Build the "Zram 1.2 GiB / 4.0 GiB  (30.0%)" headline.
+fn build_zram_label<'a>(
+    memory: &MemorySnapshot,
+    zram_percent: f32,
+    zram_color: ratatui::style::Color,
+    theme: &Theme,
+) -> Line<'a> {
+    Line::from(vec![
+        Span::styled("Zram ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!(
+                "{} / {}",
+                format_bytes(memory.zram_used_bytes),
+                format_bytes(memory.zram_total_bytes)
+            ),
+            Style::default().fg(theme.fg),
+        ),
+        Span::styled(
+            format!("  ({:.1}%)", zram_percent),
+            Style::default().fg(zram_color).add_modifier(Modifier::BOLD),
+        ),
+    ])
+}
+
+/// Build the zram bar: simple two-segment (used|free).
+fn build_zram_bar<'a>(
+    memory: &MemorySnapshot,
+    bar_width: u16,
+    zram_color: ratatui::style::Color,
+    theme: &Theme,
+) -> Line<'a> {
+    let w = bar_width as usize;
+    if w == 0 || memory.zram_total_bytes == 0 {
+        return Line::from(Span::styled(
+            "░".repeat(w),
+            Style::default().fg(theme.mem_free),
+        ));
+    }
+
+    let ratio = memory.zram_used_bytes as f64 / memory.zram_total_bytes as f64;
+    let used_blocks = (ratio * w as f64).round() as usize;
+    let free_blocks = w.saturating_sub(used_blocks);
+
+    Line::from(vec![
+        Span::styled("█".repeat(used_blocks), Style::default().fg(zram_color)),
+        Span::styled("░".repeat(free_blocks), Style::default().fg(theme.mem_free)),
+    ])
+}
+
+/// Zram uses a fixed color — a full zram is expected and not an alert condition.
+fn zram_alert_color(_percent: f32, theme: &Theme) -> ratatui::style::Color {
+    theme.zram_used
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +444,9 @@ mod tests {
             shared_bytes: 500_000_000,
             swap_total_bytes: 8_000_000_000,
             swap_used_bytes: 2_000_000_000,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         }
     }
 
@@ -372,8 +466,8 @@ mod tests {
         // Each █/░ is 3 bytes in UTF-8, so count graphemes
         let total_graphemes: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
         assert_eq!(total_graphemes, 60);
-        // Should have exactly 4 spans: used, cached, buffers, free
-        assert_eq!(line.spans.len(), 4);
+        // Should have exactly 5 spans: used, zram, cached, buffers, free
+        assert_eq!(line.spans.len(), 5);
     }
 
     #[test]

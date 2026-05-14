@@ -117,32 +117,58 @@ pub fn render_cpu(
     };
 
     let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " 🧠 CPU ",
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:.1}% ", cpu.global_usage_percent),
-                Style::default()
-                    .fg(theme.cpu_color_for_percent(cpu.global_usage_percent))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!(
-                    "(usr:{:.0}% sys:{:.0}% idle:{:.0}%) ",
-                    cpu.global_usr_percent, cpu.global_sys_percent, cpu.global_idle_percent
+        .title(Line::from({
+            let mut spans = vec![
+                Span::styled(
+                    " 🧠 CPU ",
+                    Style::default()
+                        .fg(theme.title)
+                        .add_modifier(Modifier::BOLD),
                 ),
-                Style::default().fg(theme.fg_dim),
-            ),
-            Span::styled(
-                format!("{}MHz ", cpu.avg_frequency_mhz),
-                Style::default().fg(theme.fg_dim),
-            ),
-            Span::styled(topo_info, Style::default().fg(theme.fg_dim)),
-        ]))
+                Span::styled(
+                    format!("{:.1}% ", cpu.global_usage_percent),
+                    Style::default()
+                        .fg(theme.cpu_color_for_percent(cpu.global_usage_percent))
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!(
+                        "(usr:{:.0}% sys:{:.0}% idle:{:.0}%) ",
+                        cpu.global_usr_percent, cpu.global_sys_percent, cpu.global_idle_percent
+                    ),
+                    Style::default().fg(theme.fg_dim),
+                ),
+                Span::styled(
+                    format!("{}MHz ", cpu.avg_frequency_mhz),
+                    Style::default().fg(theme.fg_dim),
+                ),
+                Span::styled(topo_info, Style::default().fg(theme.fg_dim)),
+            ];
+
+            // Throttle indicator
+            if cpu.throttle.available {
+                if cpu.throttle.is_active {
+                    spans.push(Span::styled(
+                        "🔥 THROTTLED ",
+                        Style::default()
+                            .fg(ratatui::style::Color::Rgb(247, 118, 142))
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                } else if cpu.throttle.package_throttle_count > 0 {
+                    spans.push(Span::styled(
+                        format!(
+                            "⚡ {}ev/{}",
+                            cpu.throttle.package_throttle_count,
+                            format_throttle_time(cpu.throttle.package_throttle_total_time_ms),
+                        ),
+                        Style::default().fg(ratatui::style::Color::Rgb(224, 175, 104)),
+                    ));
+                    spans.push(Span::raw(" "));
+                }
+            }
+
+            spans
+        }))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());
@@ -325,11 +351,11 @@ fn render_combined_chart(
 
     let mut datasets = Vec::with_capacity(5);
 
-    // Add datasets in back-to-front order so more important ones draw on top
+    // Add datasets in back-to-front order so more important ones draw on top.
+    // No `.name()` — the colored title labels already serve as the legend.
     if !stl_data.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("stl")
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::default().fg(STEAL_COLOR))
@@ -339,7 +365,6 @@ fn render_combined_chart(
     if !iow_data.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("iow")
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::default().fg(IOWAIT_COLOR))
@@ -349,7 +374,6 @@ fn render_combined_chart(
     if !idle_data.is_empty() && show_idle {
         datasets.push(
             Dataset::default()
-                .name("idle")
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::default().fg(IDLE_COLOR))
@@ -359,7 +383,6 @@ fn render_combined_chart(
     if !sys_data.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("sys")
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::default().fg(SYS_COLOR))
@@ -369,7 +392,6 @@ fn render_combined_chart(
     if !usr_data.is_empty() {
         datasets.push(
             Dataset::default()
-                .name("usr")
                 .marker(symbols::Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::default().fg(USR_COLOR))
@@ -460,7 +482,6 @@ fn render_single_chart(
     ]);
 
     let datasets = vec![Dataset::default()
-        .name(label)
         .marker(symbols::Marker::Braille)
         .graph_type(GraphType::Line)
         .style(Style::default().fg(color))
@@ -689,7 +710,7 @@ fn build_braille_bar_line(
     // Percentage suffix — just total usage, clean and minimal.
     // iowait/steal are visible as colored bar segments.
     let total_used = core.usr_percent + core.sys_percent + core.iowait_percent + core.steal_percent;
-    let pct_parts = format!(" {:.0}%", total_used);
+    let pct_parts = format!(" {:3.0}%", total_used);
     let pct_len = pct_parts.len();
 
     // Bar width in characters
@@ -708,6 +729,19 @@ fn build_braille_bar_line(
     let sys_slots = ((core.sys_percent as f64 / 100.0) * slots as f64).round() as usize;
     let iow_slots = ((core.iowait_percent as f64 / 100.0) * slots as f64).round() as usize;
     let stl_slots = ((core.steal_percent as f64 / 100.0) * slots as f64).round() as usize;
+
+    // Clamp total slots so rounding never exceeds the bar width.
+    let total_slots = (usr_slots + sys_slots + iow_slots + stl_slots).min(slots);
+    let scale = if (usr_slots + sys_slots + iow_slots + stl_slots) > slots {
+        total_slots as f64 / (usr_slots + sys_slots + iow_slots + stl_slots) as f64
+    } else {
+        1.0
+    };
+    let usr_slots = (usr_slots as f64 * scale).round() as usize;
+    let sys_slots = (sys_slots as f64 * scale).round() as usize;
+    let iow_slots = (iow_slots as f64 * scale).round() as usize;
+    // Give steal whatever remains to avoid further rounding drift.
+    let stl_slots = total_slots.saturating_sub(usr_slots + sys_slots + iow_slots);
 
     // Segments: (slots, color)
     let segments: &[(usize, ratatui::style::Color)] = &[
@@ -775,6 +809,20 @@ fn format_cache_size(kb: u32) -> String {
         }
     } else {
         format!("{kb}K")
+    }
+}
+
+/// Format a throttle duration in milliseconds to a human-readable string.
+fn format_throttle_time(ms: u64) -> String {
+    let s = ms / 1000;
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m{}s", s / 60, s % 60)
+    } else if s < 86400 {
+        format!("{}h{}m", s / 3600, (s % 3600) / 60)
+    } else {
+        format!("{}d{}h", s / 86400, (s % 86400) / 3600)
     }
 }
 

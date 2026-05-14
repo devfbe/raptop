@@ -58,6 +58,7 @@ pub struct Theme {
     pub mem_buffers: Color,
     pub mem_free: Color,
     pub swap_used: Color,
+    pub zram_used: Color,
 
     // ─── Network colors ───────────────────────────────────────────
     pub net_rx: Color,
@@ -216,6 +217,20 @@ impl Theme {
         }
     }
 
+    /// Map a memory usage percentage to a color.
+    ///
+    /// Uses higher thresholds than CPU because 60-70% memory usage
+    /// is perfectly normal (page cache, buffers).
+    pub fn mem_color_for_percent(&self, percent: f32) -> Color {
+        if percent >= 90.0 {
+            self.cpu_high
+        } else if percent >= 70.0 {
+            self.cpu_mid
+        } else {
+            self.cpu_low
+        }
+    }
+
     /// Map a temperature to a color based on thresholds.
     pub fn temp_color(&self, celsius: f32, critical: Option<f32>) -> Color {
         let crit = critical.unwrap_or(100.0);
@@ -252,6 +267,7 @@ impl Theme {
             mem_buffers: Color::Rgb(50, 220, 180),
             mem_free: Color::Rgb(60, 60, 100),
             swap_used: Color::Rgb(255, 100, 150),
+            zram_used: Color::Rgb(160, 110, 50),
             net_rx: Color::Rgb(0, 255, 200),
             net_tx: Color::Rgb(255, 80, 200),
             disk_read: Color::Rgb(0, 200, 255),
@@ -295,6 +311,7 @@ impl Theme {
             mem_buffers: Color::Rgb(80, 250, 123),
             mem_free: Color::Rgb(68, 71, 90),
             swap_used: Color::Rgb(255, 121, 198),
+            zram_used: Color::Rgb(170, 120, 60),
             net_rx: Color::Rgb(80, 250, 123),
             net_tx: Color::Rgb(255, 121, 198),
             disk_read: Color::Rgb(139, 233, 253),
@@ -338,6 +355,7 @@ impl Theme {
             mem_buffers: Color::Rgb(163, 190, 140),
             mem_free: Color::Rgb(67, 76, 94),
             swap_used: Color::Rgb(180, 142, 173),
+            zram_used: Color::Rgb(150, 100, 80),
             net_rx: Color::Rgb(163, 190, 140),
             net_tx: Color::Rgb(208, 135, 112),
             disk_read: Color::Rgb(136, 192, 208),
@@ -381,6 +399,7 @@ impl Theme {
             mem_buffers: Color::Rgb(184, 187, 38),
             mem_free: Color::Rgb(80, 73, 69),
             swap_used: Color::Rgb(254, 128, 25),
+            zram_used: Color::Rgb(165, 100, 30),
             net_rx: Color::Rgb(184, 187, 38),
             net_tx: Color::Rgb(254, 128, 25),
             disk_read: Color::Rgb(131, 165, 152),
@@ -424,6 +443,7 @@ impl Theme {
             mem_buffers: Color::Rgb(158, 206, 106),
             mem_free: Color::Rgb(41, 46, 66),
             swap_used: Color::Rgb(187, 154, 247),
+            zram_used: Color::Rgb(160, 110, 70),
             net_rx: Color::Rgb(115, 218, 202),
             net_tx: Color::Rgb(247, 118, 142),
             disk_read: Color::Rgb(125, 207, 255),
@@ -467,6 +487,7 @@ impl Theme {
             mem_buffers: Color::Rgb(166, 227, 161),
             mem_free: Color::Rgb(49, 50, 68),
             swap_used: Color::Rgb(245, 194, 231),
+            zram_used: Color::Rgb(170, 125, 95),
             net_rx: Color::Rgb(166, 227, 161),
             net_tx: Color::Rgb(245, 194, 231),
             disk_read: Color::Rgb(137, 220, 235),
@@ -510,6 +531,7 @@ impl Theme {
             mem_buffers: Color::Rgb(0, 200, 120),
             mem_free: Color::Rgb(0, 40, 0),
             swap_used: Color::Rgb(0, 180, 0),
+            zram_used: Color::Rgb(120, 110, 0),
             net_rx: Color::Rgb(0, 255, 0),
             net_tx: Color::Rgb(0, 180, 100),
             disk_read: Color::Rgb(0, 200, 0),

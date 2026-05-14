@@ -1,0 +1,24 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🏥  Hardware Health ──────────────────────────────────────────────────────────────────────────────╮
+│ 🌡️  Temperature Sensors (2)                       No batteries or fans detected (desktop?)        │
+│Sensor                    Temp   Max   Crit                                                       │
+│CPU Core 0                45.0°  60°   100°  OK                                                   │
+│NVMe SSD                  105.0° 105°  100°  CRIT                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ ⏱️  Pressure Stall Information (PSI)                                                              │
+│       some avg10  60s: avg   5m: avg   │ full avg10                                              │
+│ CPU   some   0.0%  60s:  0.0%  5m:  0.0%                                                         │
+│ Memorysome   0.0%  60s:  0.0%  5m:  0.0%  │ full   0.0%                                          │
+│ I/O   some   0.0%  60s:  0.0%  5m:  0.0%  │ full   0.0%                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

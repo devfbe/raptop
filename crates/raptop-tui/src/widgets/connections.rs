@@ -119,14 +119,14 @@ pub struct ConnectionsState {
 }
 
 impl ConnectionsState {
-    /// Select next row.
+    /// Select next row (wraps to first).
     pub fn select_next(&mut self) {
         if self.visible_count == 0 {
             return;
         }
         let i = self.table_state.selected().map_or(0, |i| {
             if i + 1 >= self.visible_count {
-                i
+                0
             } else {
                 i + 1
             }
@@ -134,12 +134,18 @@ impl ConnectionsState {
         self.table_state.select(Some(i));
     }
 
-    /// Select previous row.
+    /// Select previous row (wraps to last).
     pub fn select_prev(&mut self) {
-        let i = self
-            .table_state
-            .selected()
-            .map_or(0, |i| i.saturating_sub(1));
+        if self.visible_count == 0 {
+            return;
+        }
+        let i = self.table_state.selected().map_or(0, |i| {
+            if i == 0 {
+                self.visible_count.saturating_sub(1)
+            } else {
+                i - 1
+            }
+        });
         self.table_state.select(Some(i));
     }
 

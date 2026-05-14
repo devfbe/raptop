@@ -66,6 +66,33 @@ pub struct CpuTopology {
     pub sorted_indices: Vec<usize>,
 }
 
+// ─── Thermal Throttling ───────────────────────────────────────────────
+
+/// Thermal throttling snapshot from `/sys/devices/system/cpu/cpu0/thermal_throttle/`.
+///
+/// Tracks both current throttling state (by comparing event counts between
+/// ticks) and cumulative statistics since boot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThrottleSnapshot {
+    /// `true` when throttling is currently happening (event count increased since last tick).
+    pub is_active: bool,
+
+    /// Cumulative package-level thermal throttle event count since boot.
+    pub package_throttle_count: u64,
+
+    /// Cumulative core-level thermal throttle event count since boot.
+    pub core_throttle_count: u64,
+
+    /// Cumulative package-level throttle duration in milliseconds since boot.
+    pub package_throttle_total_time_ms: u64,
+
+    /// Cumulative core-level throttle duration in milliseconds since boot.
+    pub core_throttle_total_time_ms: u64,
+
+    /// `true` when the sysfs throttle interface is available.
+    pub available: bool,
+}
+
 // ─── CPU Snapshots ────────────────────────────────────────────────────
 
 /// 🧠 Complete CPU snapshot with global metrics and per-core breakdown.
@@ -104,6 +131,9 @@ pub struct CpuSnapshot {
 
     /// Average CPU frequency across all cores in MHz.
     pub avg_frequency_mhz: u64,
+
+    /// Thermal throttling state and cumulative statistics.
+    pub throttle: ThrottleSnapshot,
 }
 
 /// 🔲 Metrics for a single CPU core.
@@ -244,6 +274,7 @@ mod tests {
                     frequency_mhz: 3600,
                 },
             ],
+            ..Default::default()
         };
         assert_eq!(cpu.cores.len(), 2);
         assert_eq!(cpu.cores[0].usage_percent, 80.0);

@@ -51,11 +51,22 @@ pub struct MemorySnapshot {
     /// Shared memory (tmpfs / shmem) in bytes (`Shmem` from `/proc/meminfo`).
     pub shared_bytes: u64,
 
-    // — Swap —
-    /// Total swap space in bytes.
+    // — Swap (non-zram only) —
+    /// Total swap space in bytes (excluding zram devices).
     pub swap_total_bytes: u64,
-    /// Used swap space in bytes.
+    /// Used swap space in bytes (excluding zram devices).
     pub swap_used_bytes: u64,
+
+    // — Zram —
+    /// Total zram swap space in bytes.
+    pub zram_total_bytes: u64,
+    /// Used zram swap space in bytes.
+    pub zram_used_bytes: u64,
+    /// Actual physical RAM consumed by zram (from `/sys/block/zram*/mm_stat`).
+    ///
+    /// This is the `mem_used_total` field and represents the real memory
+    /// footprint of compressed pages, including allocator overhead.
+    pub zram_mem_bytes: u64,
 }
 
 impl MemorySnapshot {
@@ -87,9 +98,34 @@ impl MemorySnapshot {
         self.free_bytes
     }
 
-    /// Returns free swap in bytes.
+    /// Returns free swap in bytes (non-zram).
     pub fn swap_free_bytes(&self) -> u64 {
         self.swap_total_bytes.saturating_sub(self.swap_used_bytes)
+    }
+
+    /// Returns zram usage as a percentage (0.0 — 100.0).
+    ///
+    /// Returns 0.0 if total zram is zero.
+    pub fn zram_used_percent(&self) -> f32 {
+        if self.zram_total_bytes == 0 {
+            return 0.0;
+        }
+        (self.zram_used_bytes as f64 / self.zram_total_bytes as f64 * 100.0) as f32
+    }
+
+    /// Returns free zram swap in bytes.
+    pub fn zram_free_bytes(&self) -> u64 {
+        self.zram_total_bytes.saturating_sub(self.zram_used_bytes)
+    }
+
+    /// Returns the physical RAM consumed by zram as a percentage of total RAM (0.0 — 100.0).
+    ///
+    /// Returns 0.0 if total memory is zero.
+    pub fn zram_mem_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            return 0.0;
+        }
+        (self.zram_mem_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
     }
 
     /// Returns cached memory as a percentage of total (0.0 — 100.0).
@@ -141,6 +177,9 @@ mod tests {
             shared_bytes: 0,
             swap_total_bytes: 4_000_000_000,
             swap_used_bytes: 1_000_000_000,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         };
         assert!((mem.used_percent() - 50.0).abs() < 0.1);
         assert!((mem.swap_used_percent() - 25.0).abs() < 0.1);
@@ -158,6 +197,9 @@ mod tests {
             shared_bytes: 0,
             swap_total_bytes: 500,
             swap_used_bytes: 200,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         };
         assert_eq!(mem.free_bytes(), 200);
         assert_eq!(mem.swap_free_bytes(), 300);
@@ -175,6 +217,9 @@ mod tests {
             shared_bytes: 0,
             swap_total_bytes: 0,
             swap_used_bytes: 0,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         };
         assert_eq!(mem.used_percent(), 0.0);
         assert_eq!(mem.swap_used_percent(), 0.0);
@@ -193,6 +238,9 @@ mod tests {
             shared_bytes: 0,
             swap_total_bytes: 50,
             swap_used_bytes: 100,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         };
         assert_eq!(mem.free_bytes(), 0);
         assert_eq!(mem.swap_free_bytes(), 0);
@@ -210,6 +258,9 @@ mod tests {
             shared_bytes: 1_000_000_000,
             swap_total_bytes: 0,
             swap_used_bytes: 0,
+            zram_total_bytes: 0,
+            zram_used_bytes: 0,
+            zram_mem_bytes: 0,
         };
         assert!((mem.cached_percent() - 37.5).abs() < 0.1);
         assert!((mem.buffers_percent() - 12.5).abs() < 0.1);

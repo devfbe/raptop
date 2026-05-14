@@ -17,16 +17,15 @@ use ratatui::{backend::TestBackend, Terminal};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot,
-    LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection,
-    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState,
-    SensorSnapshot, SharedLibrary, SystemInfo,
+    FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry,
+    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot,
+    ProcessState, PsiLine, PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
     widgets::{
-        battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, help,
-        memory, network, process, process_detail, sensor, signal_dialog,
-        system_detail,
+        battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health,
+        help, memory, network, process, process_detail, sensor, signal_dialog, system_detail,
     },
 };
 
@@ -78,6 +77,9 @@ fn snapshot_memory_normal_usage() {
         cached_bytes: 0,
         buffers_bytes: 0,
         shared_bytes: 0,
+        zram_total_bytes: 0,
+        zram_used_bytes: 0,
+        zram_mem_bytes: 0,
     };
 
     let output = render_to_string(60, 8, |frame| {
@@ -100,6 +102,9 @@ fn snapshot_memory_high_usage() {
         cached_bytes: 0,
         buffers_bytes: 0,
         shared_bytes: 0,
+        zram_total_bytes: 0,
+        zram_used_bytes: 0,
+        zram_mem_bytes: 0,
     };
 
     let output = render_to_string(60, 8, |frame| {
@@ -402,6 +407,7 @@ fn snapshot_cpu_dual_core() {
             },
         ],
         avg_frequency_mhz: 4150,
+        ..Default::default()
     };
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
@@ -452,6 +458,7 @@ fn snapshot_cpu_eight_cores() {
         global_steal_percent: 0.0,
         cores,
         avg_frequency_mhz: 3700,
+        ..Default::default()
     };
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
@@ -499,6 +506,7 @@ fn snapshot_cpu_idle() {
             frequency_mhz: 800,
         }],
         avg_frequency_mhz: 800,
+        ..Default::default()
     };
     let usr_hist: VecDeque<f32> = VecDeque::new();
     let sys_hist: VecDeque<f32> = VecDeque::new();
@@ -1334,6 +1342,9 @@ fn snapshot_memory_all_themes() {
         cached_bytes: 0,
         buffers_bytes: 0,
         shared_bytes: 0,
+        zram_total_bytes: 0,
+        zram_used_bytes: 0,
+        zram_mem_bytes: 0,
     };
 
     let themes = [
@@ -1353,4 +1364,312 @@ fn snapshot_memory_all_themes() {
 
         insta::assert_snapshot!(format!("memory_theme_{name}"), output);
     }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Health Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_health_full() {
+    let theme = Theme::cyberpunk();
+    let sensors = vec![
+        SensorSnapshot {
+            label: "CPU Core 0".into(),
+            temperature_celsius: 52.0,
+            max_celsius: 65.0,
+            critical_celsius: Some(100.0),
+        },
+        SensorSnapshot {
+            label: "GPU".into(),
+            temperature_celsius: 78.0,
+            max_celsius: 85.0,
+            critical_celsius: Some(95.0),
+        },
+    ];
+    let sensor_history: Vec<(String, VecDeque<f32>)> = vec![];
+    let batteries = vec![BatterySnapshot {
+        name: "BAT0".into(),
+        charge_percent: 72.0,
+        state: BatteryState::Discharging,
+        power_watts: 12.5,
+        energy_wh: 43.2,
+        energy_full_wh: 60.0,
+        energy_design_wh: 62.0,
+        voltage_v: 11.4,
+        time_to_empty_secs: 12480,
+        health_percent: 96.8,
+        technology: "Li-ion".into(),
+        cycle_count: Some(200),
+    }];
+    let battery_history: Vec<(String, VecDeque<f32>)> = vec![];
+    let fans = vec![
+        FanSnapshot {
+            label: "cpu_fan".into(),
+            rpm: 1200,
+            min_rpm: Some(200),
+            max_rpm: Some(3000),
+        },
+        FanSnapshot {
+            label: "sys_fan1".into(),
+            rpm: 800,
+            min_rpm: None,
+            max_rpm: Some(2000),
+        },
+    ];
+    let pressure = PsiSnapshot {
+        cpu: PsiResource {
+            some: PsiLine { avg10: 2.5, avg60: 1.8, avg300: 0.9, total_us: 500_000 },
+            full: None,
+        },
+        memory: PsiResource {
+            some: PsiLine { avg10: 0.3, avg60: 0.1, avg300: 0.0, total_us: 100_000 },
+            full: Some(PsiLine { avg10: 0.0, avg60: 0.0, avg300: 0.0, total_us: 0 }),
+        },
+        io: PsiResource {
+            some: PsiLine { avg10: 5.2, avg60: 3.1, avg300: 1.5, total_us: 2_000_000 },
+            full: Some(PsiLine { avg10: 1.0, avg60: 0.5, avg300: 0.2, total_us: 500_000 }),
+        },
+    };
+
+    let output = render_to_string(100, 25, |frame| {
+        health::render_health(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &sensor_history,
+            &batteries,
+            &battery_history,
+            &fans,
+            &pressure,
+            42,
+        );
+    });
+
+    insta::assert_snapshot!("health_full", output);
+}
+
+#[test]
+fn snapshot_health_empty() {
+    let theme = Theme::cyberpunk();
+    let pressure = PsiSnapshot::default();
+
+    let output = render_to_string(100, 20, |frame| {
+        health::render_health(
+            frame,
+            frame.area(),
+            &theme,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &pressure,
+            0,
+        );
+    });
+
+    insta::assert_snapshot!("health_empty", output);
+}
+
+#[test]
+fn snapshot_health_sensors_only() {
+    let theme = Theme::cyberpunk();
+    let sensors = vec![
+        SensorSnapshot {
+            label: "CPU Core 0".into(),
+            temperature_celsius: 45.0,
+            max_celsius: 60.0,
+            critical_celsius: Some(100.0),
+        },
+        SensorSnapshot {
+            label: "NVMe SSD".into(),
+            temperature_celsius: 105.0,
+            max_celsius: 105.0,
+            critical_celsius: Some(100.0),
+        },
+    ];
+    let pressure = PsiSnapshot::default();
+
+    let output = render_to_string(100, 20, |frame| {
+        health::render_health(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &[],
+            &[],
+            &[],
+            &[],
+            &pressure,
+            0,
+        );
+    });
+
+    insta::assert_snapshot!("health_sensors_only", output);
+}
+
+#[test]
+fn snapshot_health_high_pressure() {
+    let theme = Theme::cyberpunk();
+    let sensors = vec![SensorSnapshot {
+        label: "CPU Package".into(),
+        temperature_celsius: 92.0,
+        max_celsius: 95.0,
+        critical_celsius: Some(100.0),
+    }];
+    let fans = vec![FanSnapshot {
+        label: "cpu_fan".into(),
+        rpm: 4500,
+        min_rpm: Some(200),
+        max_rpm: Some(5000),
+    }];
+    let pressure = PsiSnapshot {
+        cpu: PsiResource {
+            some: PsiLine { avg10: 35.0, avg60: 28.0, avg300: 15.0, total_us: 50_000_000 },
+            full: None,
+        },
+        memory: PsiResource {
+            some: PsiLine { avg10: 50.0, avg60: 40.0, avg300: 20.0, total_us: 80_000_000 },
+            full: Some(PsiLine { avg10: 30.0, avg60: 20.0, avg300: 10.0, total_us: 40_000_000 }),
+        },
+        io: PsiResource {
+            some: PsiLine { avg10: 80.0, avg60: 60.0, avg300: 30.0, total_us: 100_000_000 },
+            full: Some(PsiLine { avg10: 60.0, avg60: 45.0, avg300: 20.0, total_us: 70_000_000 }),
+        },
+    };
+
+    let output = render_to_string(100, 20, |frame| {
+        health::render_health(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &[],
+            &[],
+            &[],
+            &fans,
+            &pressure,
+            10,
+        );
+    });
+
+    insta::assert_snapshot!("health_high_pressure", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Disk I/O Chart + Focused Disk
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_disk_io_chart_with_history() {
+    let theme = Theme::cyberpunk();
+    let disks = vec![DiskSnapshot {
+        name: "nvme0n1p1".into(),
+        mount_point: "/".into(),
+        fs_type: "ext4".into(),
+        kind: DiskKind::Ssd,
+        total_bytes: 500_000_000_000,
+        available_bytes: 250_000_000_000,
+        read_bytes_per_sec: 100_000_000,
+        write_bytes_per_sec: 50_000_000,
+        ..Default::default()
+    }];
+    let read_hist: Vec<(String, VecDeque<u64>)> = vec![(
+        "nvme0n1p1".into(),
+        VecDeque::from(vec![50_000_000, 80_000_000, 120_000_000, 90_000_000, 100_000_000]),
+    )];
+    let write_hist: Vec<(String, VecDeque<u64>)> = vec![(
+        "nvme0n1p1".into(),
+        VecDeque::from(vec![20_000_000, 30_000_000, 60_000_000, 45_000_000, 50_000_000]),
+    )];
+    let mut state = disk::DiskTableState::default();
+    state.table_state.select(Some(0));
+    state.visible_count = 1;
+
+    let output = render_to_string(80, 12, |frame| {
+        disk::render_disk_io_chart(
+            frame,
+            frame.area(),
+            &theme,
+            &disks,
+            &read_hist,
+            &write_hist,
+            &state,
+        );
+    });
+
+    insta::assert_snapshot!("disk_io_chart_with_history", output);
+}
+
+#[test]
+fn snapshot_disk_io_chart_no_selection() {
+    let theme = Theme::cyberpunk();
+    let state = disk::DiskTableState::default();
+
+    let output = render_to_string(70, 8, |frame| {
+        disk::render_disk_io_chart(
+            frame, frame.area(), &theme, &[], &[], &[], &state,
+        );
+    });
+
+    insta::assert_snapshot!("disk_io_chart_no_selection", output);
+}
+
+#[test]
+fn snapshot_disk_focused() {
+    let theme = Theme::cyberpunk();
+    let disks = vec![DiskSnapshot {
+        name: "nvme0n1p1".into(),
+        mount_point: "/".into(),
+        fs_type: "ext4".into(),
+        kind: DiskKind::Ssd,
+        total_bytes: 500_000_000_000,
+        available_bytes: 50_000_000_000,
+        read_bytes_per_sec: 200_000_000,
+        write_bytes_per_sec: 100_000_000,
+        ..Default::default()
+    }];
+
+    let output = render_to_string(70, 8, |frame| {
+        let mut state = disk::DiskTableState::default();
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state, true);
+    });
+
+    insta::assert_snapshot!("disk_focused", output);
+}
+
+#[test]
+fn snapshot_disk_high_usage() {
+    let theme = Theme::cyberpunk();
+    let disks = vec![
+        DiskSnapshot {
+            name: "sda1".into(),
+            mount_point: "/".into(),
+            fs_type: "ext4".into(),
+            kind: DiskKind::Ssd,
+            total_bytes: 100_000_000_000,
+            available_bytes: 5_000_000_000,
+            ..Default::default()
+        },
+        DiskSnapshot {
+            name: "sdb1".into(),
+            mount_point: "/home".into(),
+            fs_type: "btrfs".into(),
+            kind: DiskKind::Hdd,
+            total_bytes: 2_000_000_000_000,
+            available_bytes: 1_800_000_000_000,
+            read_bytes_per_sec: 10_000_000,
+            write_bytes_per_sec: 5_000_000,
+            ..Default::default()
+        },
+    ];
+
+    let output = render_to_string(70, 10, |frame| {
+        let mut state = disk::DiskTableState::default();
+        disk::render_disks(frame, frame.area(), &theme, &disks, &mut state, false);
+    });
+
+    insta::assert_snapshot!("disk_high_usage", output);
 }

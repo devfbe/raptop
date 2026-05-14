@@ -1,5 +1,6 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 125
 expression: output
 ---
 ╭ 🧮  Memory ───────────────────────────────────────────────╮
@@ -7,6 +8,6 @@ expression: output
 │                                                          │
 │■ used 0 B  ■ cached 0 B  ■ buffers 0 B  ■ free 0 B       │
 │                                                          │
-│Swap 0 B / 0 B  (0.0%)                                    │
-│░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│
+│                                                          │
+│                                                          │
 ╰──────────────────────────────────────────────────────────╯

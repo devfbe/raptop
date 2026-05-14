@@ -1,10 +1,9 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
-assertion_line: 656
 expression: output
 ---
 ╭ 📋  Processes (0) Sort: CPU% ▼ ───────────────────────────────────────────────────────────────────╮
-│PID  User Stat CPU% MEM% MEM  VIRT THR  Time    Read   Write   Swap   Name    Command             │
+│PID  User Stat CPU% MEM% MEM  VIRT THR  Time    DskR   DskW    Swap   Name    Command             │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
