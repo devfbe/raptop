@@ -1364,32 +1364,68 @@ impl App {
         ])
         .split(body);
 
-        // ─── Row 1: CPU bars (left) + CPU line charts (right) ─
-        let cpu_cols = Layout::horizontal([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
-        .split(body_rows[0]);
+        // ─── Row 1: CPU panel (bars left + charts right) ────────
+        {
+            use ratatui::text::Line;
+            use ratatui::widgets::{Block, BorderType, Borders};
+            let cpu = &self.snapshot.cpu;
+            let block = Block::default()
+                .title(Line::from(vec![
+                    Span::styled(
+                        " 🧠 CPU ",
+                        Style::default()
+                            .fg(self.theme.title)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("{:.1}% ", cpu.global_usage_percent),
+                        Style::default()
+                            .fg(self.theme.cpu_color_for_percent(cpu.global_usage_percent))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(
+                            "(usr:{:.0}% sys:{:.0}% idle:{:.0}%) ",
+                            cpu.global_usr_percent, cpu.global_sys_percent, cpu.global_idle_percent
+                        ),
+                        Style::default().fg(self.theme.fg_dim),
+                    ),
+                ]))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(self.theme.border_style());
 
-        cpu::render_cpu_bars(
-            frame,
-            cpu_cols[0],
-            &self.theme,
-            &self.snapshot.cpu,
-            self.collector.cpu_topology(),
-        );
+            let inner = block.inner(body_rows[0]);
+            frame.render_widget(block, body_rows[0]);
 
-        cpu::render_cpu_charts(
-            frame,
-            cpu_cols[1],
-            &self.theme,
-            &self.collector.global_usr_history,
-            &self.collector.global_sys_history,
-            &self.collector.global_idle_history,
-            &self.collector.global_iowait_history,
-            &self.collector.global_steal_history,
-            self.show_cpu_idle,
-        );
+            if inner.width >= 16 && inner.height >= 2 {
+                let cpu_cols = Layout::horizontal([
+                    Constraint::Percentage(50),
+                    Constraint::Percentage(50),
+                ])
+                .split(inner);
+
+                cpu::render_cpu_bars_borderless(
+                    frame,
+                    cpu_cols[0],
+                    &self.theme,
+                    &self.snapshot.cpu,
+                    self.collector.cpu_topology(),
+                );
+
+                cpu::render_cpu_charts_borderless(
+                    frame,
+                    cpu_cols[1],
+                    &self.theme,
+                    &self.collector.global_usr_history,
+                    &self.collector.global_sys_history,
+                    &self.collector.global_idle_history,
+                    &self.collector.global_iowait_history,
+                    &self.collector.global_steal_history,
+                    self.show_cpu_idle,
+                );
+            }
+        }
 
         // ─── Row 2: Process table (full width) ───────────────
         self.process_area = body_rows[1];

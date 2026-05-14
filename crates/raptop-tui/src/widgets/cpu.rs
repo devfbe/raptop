@@ -274,6 +274,22 @@ pub fn render_cpu_bars(
     render_segmented_bar_chart(frame, inner, theme, cpu, topology);
 }
 
+/// Render per-core CPU bar chart without a border.
+///
+/// Use this when embedding inside a shared container block.
+pub fn render_cpu_bars_borderless(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) {
+    if area.width < 8 || area.height < 2 {
+        return;
+    }
+    render_segmented_bar_chart(frame, area, theme, cpu, topology);
+}
+
 /// Render only the CPU usage line charts (usr/sys/idle/iowait/steal) in a bordered panel.
 ///
 /// This is the chart portion of [`render_cpu`] without the per-core bar chart,
@@ -311,6 +327,37 @@ pub fn render_cpu_charts(
     render_breakdown_charts(
         frame,
         inner,
+        theme,
+        usr_history,
+        sys_history,
+        idle_history,
+        iowait_history,
+        steal_history,
+        show_idle,
+    );
+}
+
+/// Render CPU usage line charts without a border.
+///
+/// Use this when embedding inside a shared container block.
+#[allow(clippy::too_many_arguments)]
+pub fn render_cpu_charts_borderless(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    usr_history: &VecDeque<f32>,
+    sys_history: &VecDeque<f32>,
+    idle_history: &VecDeque<f32>,
+    iowait_history: &VecDeque<f32>,
+    steal_history: &VecDeque<f32>,
+    show_idle: bool,
+) {
+    if area.width < 8 || area.height < 3 {
+        return;
+    }
+    render_breakdown_charts(
+        frame,
+        area,
         theme,
         usr_history,
         sys_history,
