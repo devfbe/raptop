@@ -595,6 +595,30 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// 🧰 Utility: compact byte formatting using short suffixes (K/M/G/T).
+///
+/// Saves horizontal space compared to [`format_bytes`] — useful in
+/// tight table columns.
+pub fn format_bytes_short(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{:.1}T", b / TIB)
+    } else if b >= GIB {
+        format!("{:.1}G", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1}M", b / MIB)
+    } else if b >= KIB {
+        format!("{:.0}K", b / KIB)
+    } else {
+        format!("{bytes}B")
+    }
+}
+
 /// 🧰 Utility: format bytes per second into human-readable rate strings.
 pub fn format_bytes_rate(bytes_per_sec: u64) -> String {
     const KIB: f64 = 1024.0;

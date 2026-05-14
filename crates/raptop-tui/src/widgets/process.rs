@@ -46,7 +46,7 @@ use ratatui::{
 
 use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
 
-use crate::theme::{format_bytes, format_cpu_time, Theme};
+use crate::theme::{format_bytes, format_bytes_short, format_cpu_time, Theme};
 
 /// Total number of columns in the process table.
 const PROCESS_COLUMN_COUNT: usize = 13;
@@ -476,7 +476,7 @@ pub fn render_processes(
         Constraint::Length(9),  // Swap
         Constraint::Length(4),  // THR
         Constraint::Length(9),  // Time
-        Constraint::Length(12), // Disk (R/W combined)
+        Constraint::Length(10), // Disk (R/W combined, short format)
         Constraint::Min(20),   // Command
     ];
 
@@ -632,8 +632,8 @@ pub fn render_processes(
             // Disk I/O (combined R/W)
             Cell::from(format!(
                 "{}/{}",
-                format_bytes(proc.disk_read_bytes),
-                format_bytes(proc.disk_written_bytes)
+                format_bytes_short(proc.disk_read_bytes),
+                format_bytes_short(proc.disk_written_bytes)
             ))
             .style(
                 Style::default()
