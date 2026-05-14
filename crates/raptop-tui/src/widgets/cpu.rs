@@ -234,6 +234,55 @@ fn compute_bar_area_height(
 /// Otherwise, renders a single combined chart with all datasets overlaid as
 /// colored lines.
 ///
+/// Render only the CPU usage line charts (usr/sys/idle/iowait/steal) in a bordered panel.
+///
+/// This is the chart portion of [`render_cpu`] without the per-core bar chart,
+/// useful for layouts that render bars and charts in separate areas.
+#[allow(clippy::too_many_arguments)]
+pub fn render_cpu_charts(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    usr_history: &VecDeque<f32>,
+    sys_history: &VecDeque<f32>,
+    idle_history: &VecDeque<f32>,
+    iowait_history: &VecDeque<f32>,
+    steal_history: &VecDeque<f32>,
+    show_idle: bool,
+) {
+    let block = Block::default()
+        .title(Line::from(vec![Span::styled(
+            " 📈 CPU Usage ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        )]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width < 8 || inner.height < 3 {
+        return;
+    }
+
+    render_breakdown_charts(
+        frame,
+        inner,
+        theme,
+        usr_history,
+        sys_history,
+        idle_history,
+        iowait_history,
+        steal_history,
+        show_idle,
+    );
+}
+
+/// Render the per-core breakdown charts as side-by-side or combined line charts.
+///
 /// When `show_idle` is `false`, the idle chart is omitted entirely.
 #[allow(clippy::too_many_arguments)]
 fn render_breakdown_charts(

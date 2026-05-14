@@ -1318,19 +1318,12 @@ impl App {
     /// Layout:
     /// ```text
     /// ┌─ CPU bars ──────┬─ CPU line charts ─┐
-    /// │                 │                    │
     /// ├─ Process table (full width) ────────┤
-    /// │                                      │
-    /// ├─ Sensors ───────┬─ Disks + Network ─┤
-    /// │                 │                    │
-    /// └─────────────────┴────────────────────┘
+    /// ├─ Memory ────────┬─ Disks ──────────┤
+    /// ├─ Sensors ───────┬─ Network ────────┤
+    /// └─────────────────┴──────────────────┘
     /// ```
     fn draw_dashboard2(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        // Row 1: Header
-        // Row 2: CPU bars (left) + CPU line charts (right)
-        // Row 3: Process table (full width)
-        // Row 4: Sensors (left) + Disks/Network (right)
-
         let main_chunks = Layout::vertical([
             Constraint::Length(3),   // Header
             Constraint::Min(4),      // Body
@@ -1349,22 +1342,29 @@ impl App {
             self.snapshot.processes.len(),
         );
 
-        // Adaptive heights for bottom panels
+        let body = main_chunks[1];
+
+        // Adaptive bottom section heights
         let sensor_count = self.snapshot.sensors.len() as u16;
         let disk_count = self.snapshot.disks.len() as u16;
         let net_count = self.snapshot.networks.len() as u16;
-        let bottom_height = (sensor_count + 3)
-            .max(disk_count + net_count + 6)
-            .clamp(6, main_chunks[1].height / 3);
+        let mem_height = 8u16; // Memory bar panel
+        let disk_height = (disk_count + 3).clamp(4, body.height / 5);
+        let sensor_height = (sensor_count + 3).clamp(4, body.height / 5);
+        let net_height = (net_count + 3).clamp(4, body.height / 5);
+        // Memory+Sensors left, Disks+Network right — align rows
+        let top_bottom_height = mem_height.max(disk_height);
+        let bot_bottom_height = sensor_height.max(net_height);
 
         let body_rows = Layout::vertical([
-            Constraint::Length(8),             // CPU row
-            Constraint::Min(6),               // Process table
-            Constraint::Length(bottom_height), // Bottom row: sensors + disks/net
+            Constraint::Length(8),                  // CPU row
+            Constraint::Min(6),                    // Process table
+            Constraint::Length(top_bottom_height),  // Memory + Disks
+            Constraint::Length(bot_bottom_height),  // Sensors + Network
         ])
-        .split(main_chunks[1]);
+        .split(body);
 
-        // ─── Row 1: CPU bars (left) + CPU charts (right) ─────
+        // ─── Row 1: CPU bars (left) + CPU line charts (right) ─
         let cpu_cols = Layout::horizontal([
             Constraint::Percentage(50),
             Constraint::Percentage(50),
@@ -1385,7 +1385,17 @@ impl App {
             self.show_cpu_idle,
         );
 
-        memory::render_memory(frame, cpu_cols[1], &self.theme, &self.snapshot.memory);
+        cpu::render_cpu_charts(
+            frame,
+            cpu_cols[1],
+            &self.theme,
+            &self.collector.global_usr_history,
+            &self.collector.global_sys_history,
+            &self.collector.global_idle_history,
+            &self.collector.global_iowait_history,
+            &self.collector.global_steal_history,
+            self.show_cpu_idle,
+        );
 
         // ─── Row 2: Process table (full width) ───────────────
         self.process_area = body_rows[1];
@@ -1400,42 +1410,44 @@ impl App {
             self.focused_panel == DashboardPanel::Process,
         );
 
-        // ─── Row 3: Sensors (left) + Disks/Network (right) ──
-        let bottom_cols = Layout::horizontal([
+        // ─── Row 3: Memory (left) + Disks (right) ────────────
+        let row3_cols = Layout::horizontal([
             Constraint::Percentage(50),
             Constraint::Percentage(50),
         ])
         .split(body_rows[2]);
 
-        sensor::render_sensors(
-            frame,
-            bottom_cols[0],
-            &self.theme,
-            &self.snapshot.sensors,
-            &self.collector.sensor_temp_history,
-        );
+        memory::render_memory(frame, row3_cols[0], &self.theme, &self.snapshot.memory);
 
-        // Right: Disks on top, Network below
-        let right_bottom = Layout::vertical([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
-        .split(bottom_cols[1]);
-
-        self.disk_area = right_bottom[0];
+        self.disk_area = row3_cols[1];
         disk::render_disks(
             frame,
-            right_bottom[0],
+            row3_cols[1],
             &self.theme,
             &self.snapshot.disks,
             &mut self.disk_state,
             self.focused_panel == DashboardPanel::Disk,
         );
 
-        self.network_area = right_bottom[1];
+        // ─── Row 4: Sensors (left) + Network (right) ─────────
+        let row4_cols = Layout::horizontal([
+            Constraint::Percentage(50),
+            Constraint::Percentage(50),
+        ])
+        .split(body_rows[3]);
+
+        sensor::render_sensors(
+            frame,
+            row4_cols[0],
+            &self.theme,
+            &self.snapshot.sensors,
+            &self.collector.sensor_temp_history,
+        );
+
+        self.network_area = row4_cols[1];
         network::render_network(
             frame,
-            right_bottom[1],
+            row4_cols[1],
             &self.theme,
             &self.snapshot.networks,
             &self.collector.net_rx_history,
