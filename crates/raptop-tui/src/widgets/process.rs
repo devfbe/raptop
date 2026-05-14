@@ -8,7 +8,7 @@
 //! ## Columns
 //!
 //! PID | Name | User | State | CPU% | **MEM%** | MEM (bytes) | VIRT |
-//! Swap | THR | Time | DskR | DskW | Command
+//! Swap | THR | Time | Disk (R/W) | Command
 //!
 //! ## Data source
 //!
@@ -49,7 +49,7 @@ use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
 use crate::theme::{format_bytes, format_cpu_time, Theme};
 
 /// Total number of columns in the process table.
-const PROCESS_COLUMN_COUNT: usize = 14;
+const PROCESS_COLUMN_COUNT: usize = 13;
 
 /// 📋 State for the process table widget.
 ///
@@ -253,7 +253,7 @@ impl ProcessTableState {
     /// to columns 1..N. The maximum offset is `total_columns - 2` so at
     /// least the pinned column + one data column remain visible.
     pub fn scroll_right(&mut self) {
-        // 14 total columns, first is pinned → 13 scrollable, max offset = 12
+        // 13 total columns, first is pinned → 12 scrollable, max offset = 11
         let max = PROCESS_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
             self.column_offset += 1;
@@ -460,8 +460,7 @@ pub fn render_processes(
         ("Swap", ProcessSortField::Swap),
         ("THR", ProcessSortField::ThreadCount),
         ("Time", ProcessSortField::CpuTime),
-        ("DskR", ProcessSortField::DiskRead),
-        ("DskW", ProcessSortField::DiskWrite),
+        ("Disk", ProcessSortField::DiskRead),
         ("Command", ProcessSortField::Command),
     ];
 
@@ -477,8 +476,7 @@ pub fn render_processes(
         Constraint::Length(9),  // Swap
         Constraint::Length(4),  // THR
         Constraint::Length(9),  // Time
-        Constraint::Length(9),  // DskR
-        Constraint::Length(9),  // DskW
+        Constraint::Length(15), // Disk (R/W combined)
         Constraint::Min(20),   // Command
     ];
 
@@ -492,7 +490,21 @@ pub fn render_processes(
         .iter()
         .map(|&i| {
             let (label, sort_field) = all_columns[i];
-            let is_active = state.sort_field == sort_field;
+            // "Disk" column highlights for both DiskRead and DiskWrite sort.
+            let is_active = state.sort_field == sort_field
+                || (label == "Disk" && state.sort_field == ProcessSortField::DiskWrite);
+            let header_label = if label == "Disk"
+                && (state.sort_field == ProcessSortField::DiskRead
+                    || state.sort_field == ProcessSortField::DiskWrite)
+            {
+                if state.sort_field == ProcessSortField::DiskRead {
+                    "Disk↑R"
+                } else {
+                    "Disk↑W"
+                }
+            } else {
+                label
+            };
             let style = if is_active {
                 Style::default()
                     .fg(theme.fg_highlight)
@@ -502,7 +514,7 @@ pub fn render_processes(
                     .fg(theme.proc_header)
                     .add_modifier(Modifier::BOLD)
             };
-            Cell::from(label).style(style)
+            Cell::from(header_label).style(style)
         })
         .collect();
 
@@ -617,23 +629,20 @@ pub fn render_processes(
             // Time
             Cell::from(format_cpu_time(proc.cpu_time_secs))
                 .style(Style::default().fg(theme.fg).add_modifier(dim)),
-            // DskR
-            Cell::from(format_bytes(proc.disk_read_bytes)).style(
+            // Disk I/O (combined R/W)
+            Cell::from(format!(
+                "{}/{}",
+                format_bytes(proc.disk_read_bytes),
+                format_bytes(proc.disk_written_bytes)
+            ))
+            .style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
                         theme.fg_dim
-                    } else {
+                    } else if proc.disk_read_bytes > 0 || proc.disk_written_bytes > 0 {
                         theme.disk_read
-                    })
-                    .add_modifier(dim),
-            ),
-            // DskW
-            Cell::from(format_bytes(proc.disk_written_bytes)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
                     } else {
-                        theme.disk_write
+                        theme.fg_dim
                     })
                     .add_modifier(dim),
             ),
