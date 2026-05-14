@@ -287,7 +287,7 @@ pub fn render_cpu_bars_borderless(
     if area.width < 8 || area.height < 2 {
         return;
     }
-    render_segmented_bar_chart(frame, area, theme, cpu, topology);
+    render_segmented_bar_chart_inner(frame, area, theme, cpu, topology, false);
 }
 
 /// Render only the CPU usage line charts (usr/sys/idle/iowait/steal) in a bordered panel.
@@ -669,22 +669,31 @@ fn render_single_chart(
 /// Uses manual `Paragraph` rendering for full control over per-segment
 /// Braille coloring — ratatui's `BarChart` doesn't support this.
 fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot, topology: Option<&CpuTopology>) {
+    render_segmented_bar_chart_inner(frame, area, theme, cpu, topology, true);
+}
+
+fn render_segmented_bar_chart_inner(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot, topology: Option<&CpuTopology>, show_header: bool) {
     if cpu.cores.is_empty() {
         return;
     }
 
-    let block = Block::default()
-        .title(Span::styled(
-            " Cores ",
-            Style::default()
-                .fg(theme.title)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::TOP)
-        .border_style(theme.border_style());
+    let inner = if show_header {
+        let block = Block::default()
+            .title(Span::styled(
+                " Cores ",
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .borders(Borders::TOP)
+            .border_style(theme.border_style());
 
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        inner
+    } else {
+        area
+    };
 
     if inner.width < 10 || inner.height < 1 {
         return;
