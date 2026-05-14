@@ -7,8 +7,8 @@
 //!
 //! ## Columns
 //!
-//! PID | User | State | CPU% | **MEM%** | MEM (bytes) | VIRT | THR |
-//! Time | Read | Write | Name | Command
+//! PID | Name | User | State | CPU% | **MEM%** | MEM (bytes) | VIRT |
+//! Swap | THR | Time | DskR | DskW | Command
 //!
 //! ## Data source
 //!
@@ -450,36 +450,36 @@ pub fn render_processes(
     // --- Column definitions (all 14 columns) ---
     let all_columns: [(&str, ProcessSortField); PROCESS_COLUMN_COUNT] = [
         ("PID", ProcessSortField::Pid),
+        ("Name", ProcessSortField::Name),
         ("User", ProcessSortField::User),
         ("State", ProcessSortField::State),
         ("CPU%", ProcessSortField::CpuPercent),
         ("MEM%", ProcessSortField::MemPercent),
         ("MEM", ProcessSortField::MemoryBytes),
         ("VIRT", ProcessSortField::VirtualMemory),
+        ("Swap", ProcessSortField::Swap),
         ("THR", ProcessSortField::ThreadCount),
         ("Time", ProcessSortField::CpuTime),
         ("DskR", ProcessSortField::DiskRead),
         ("DskW", ProcessSortField::DiskWrite),
-        ("Swap", ProcessSortField::Swap),
-        ("Name", ProcessSortField::Name),
         ("Command", ProcessSortField::Command),
     ];
 
     let all_widths: [Constraint; PROCESS_COLUMN_COUNT] = [
         Constraint::Length(7),  // PID
+        Constraint::Length(15), // Name
         Constraint::Length(8),  // User
         Constraint::Length(5),  // State
         Constraint::Length(6),  // CPU%
         Constraint::Length(6),  // MEM%
         Constraint::Length(9),  // MEM
         Constraint::Length(9),  // VIRT
+        Constraint::Length(9),  // Swap
         Constraint::Length(4),  // THR
         Constraint::Length(9),  // Time
-        Constraint::Length(9),  // Read
-        Constraint::Length(9),  // Write
-        Constraint::Length(9),  // Swap
-        Constraint::Length(15), // Name
-        Constraint::Min(20),    // Command
+        Constraint::Length(9),  // DskR
+        Constraint::Length(9),  // DskW
+        Constraint::Min(20),   // Command
     ];
 
     // Apply horizontal scrolling: pin first column, skip `column_offset` from the rest
@@ -526,9 +526,22 @@ pub fn render_processes(
 
         // Build all 14 cells
         let all_cells: Vec<Cell> = vec![
+            // PID
             Cell::from(proc.pid.to_string())
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            // Name
+            Cell::from(name_display).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        theme.fg_highlight
+                    })
+                    .add_modifier(dim),
+            ),
+            // User
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg).add_modifier(dim)),
+            // State
             Cell::from(proc.state.to_string()).style(
                 Style::default()
                     .fg(match proc.state {
@@ -539,6 +552,7 @@ pub fn render_processes(
                     })
                     .add_modifier(dim),
             ),
+            // CPU%
             Cell::from(format!("{:.1}", proc.cpu_percent)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
@@ -552,7 +566,7 @@ pub fn render_processes(
                         dim
                     }),
             ),
-            // MEM% — color by threshold
+            // MEM%
             Cell::from(format!("{:.1}", proc.mem_percent)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
@@ -570,6 +584,7 @@ pub fn render_processes(
                         dim
                     }),
             ),
+            // MEM (absolute)
             Cell::from(format_bytes(proc.memory_bytes)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
@@ -581,30 +596,10 @@ pub fn render_processes(
                     })
                     .add_modifier(dim),
             ),
+            // VIRT
             Cell::from(format_bytes(proc.virtual_memory_bytes))
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-            Cell::from(proc.thread_count.to_string())
-                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-            Cell::from(format_cpu_time(proc.cpu_time_secs))
-                .style(Style::default().fg(theme.fg).add_modifier(dim)),
-            Cell::from(format_bytes(proc.disk_read_bytes)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else {
-                        theme.disk_read
-                    })
-                    .add_modifier(dim),
-            ),
-            Cell::from(format_bytes(proc.disk_written_bytes)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else {
-                        theme.disk_write
-                    })
-                    .add_modifier(dim),
-            ),
+            // Swap
             Cell::from(format_bytes(proc.swap_bytes)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
@@ -616,15 +611,33 @@ pub fn render_processes(
                     })
                     .add_modifier(dim),
             ),
-            Cell::from(name_display).style(
+            // THR
+            Cell::from(proc.thread_count.to_string())
+                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            // Time
+            Cell::from(format_cpu_time(proc.cpu_time_secs))
+                .style(Style::default().fg(theme.fg).add_modifier(dim)),
+            // DskR
+            Cell::from(format_bytes(proc.disk_read_bytes)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
                         theme.fg_dim
                     } else {
-                        theme.fg_highlight
+                        theme.disk_read
                     })
                     .add_modifier(dim),
             ),
+            // DskW
+            Cell::from(format_bytes(proc.disk_written_bytes)).style(
+                Style::default()
+                    .fg(if proc.is_kernel_thread {
+                        theme.fg_dim
+                    } else {
+                        theme.disk_write
+                    })
+                    .add_modifier(dim),
+            ),
+            // Command
             Cell::from(proc.command.as_str())
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
         ];
