@@ -1371,18 +1371,12 @@ impl App {
         ])
         .split(body_rows[0]);
 
-        cpu::render_cpu(
+        cpu::render_cpu_bars(
             frame,
             cpu_cols[0],
             &self.theme,
             &self.snapshot.cpu,
-            &self.collector.global_usr_history,
-            &self.collector.global_sys_history,
-            &self.collector.global_idle_history,
-            &self.collector.global_iowait_history,
-            &self.collector.global_steal_history,
             self.collector.cpu_topology(),
-            self.show_cpu_idle,
         );
 
         cpu::render_cpu_charts(

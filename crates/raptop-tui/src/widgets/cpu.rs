@@ -234,6 +234,46 @@ fn compute_bar_area_height(
 /// Otherwise, renders a single combined chart with all datasets overlaid as
 /// colored lines.
 ///
+/// Render only the per-core CPU bar chart in a bordered panel.
+///
+/// This is the bar chart portion of [`render_cpu`] without the line charts,
+/// useful for layouts that render bars and charts in separate areas.
+pub fn render_cpu_bars(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) {
+    let block = Block::default()
+        .title(Line::from(vec![
+            Span::styled(
+                " 🧠 CPU ",
+                Style::default()
+                    .fg(theme.title)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:.1}% ", cpu.global_usage_percent),
+                Style::default()
+                    .fg(theme.cpu_color_for_percent(cpu.global_usage_percent))
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]))
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_style());
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width < 8 || inner.height < 2 {
+        return;
+    }
+
+    render_segmented_bar_chart(frame, inner, theme, cpu, topology);
+}
+
 /// Render only the CPU usage line charts (usr/sys/idle/iowait/steal) in a bordered panel.
 ///
 /// This is the chart portion of [`render_cpu`] without the per-core bar chart,
