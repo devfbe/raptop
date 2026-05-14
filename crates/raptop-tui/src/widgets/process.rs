@@ -476,7 +476,7 @@ pub fn render_processes(
         Constraint::Length(9),  // Swap
         Constraint::Length(4),  // THR
         Constraint::Length(9),  // Time
-        Constraint::Length(15), // Disk (R/W combined)
+        Constraint::Length(12), // Disk (R/W combined)
         Constraint::Min(20),   // Command
     ];
 

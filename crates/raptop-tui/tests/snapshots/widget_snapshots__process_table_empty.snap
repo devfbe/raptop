@@ -3,7 +3,7 @@ source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
 ╭ 📋  Processes (0) Sort: CPU% ▼ ───────────────────────────────────────────────────────────────────╮
-│PID  Name User  Stat CPU% MEM% MEM   VIRT Swap THR  Time      Disk            Command             │
+│PID   Name User  Stat CPU%  MEM% MEM   VIRT Swap  THR  Time      Disk         Command             │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
