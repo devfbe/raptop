@@ -55,15 +55,33 @@ use raptop_core::models::MemorySnapshot;
 
 use crate::theme::{format_bytes, Theme};
 
+/// Total panel height (including the 2-row border) needed to render every
+/// section of [`render_memory`] for the given snapshot without clipping.
+///
+/// The panel grows with the machine's configuration: a host with both a swap
+/// partition and a zram device needs more rows than one with neither. Callers
+/// should size the memory panel with this value so that swap and zram are never
+/// squeezed out by a fixed height.
+///
+/// Rows: RAM label + bar (2), legend (1), spacer (1), swap label + bar (2 if
+/// present), zram label + bar (2 if present), plus the 2 border rows.
+pub fn panel_height(memory: &MemorySnapshot) -> u16 {
+    let swap_rows: u16 = if memory.swap_total_bytes > 0 { 2 } else { 0 };
+    let zram_rows: u16 = if memory.zram_total_bytes > 0 { 2 } else { 0 };
+    let data_rows = 2 + swap_rows + zram_rows;
+    data_rows + 2 /* legend + spacer */ + 2 /* border */
+}
+
 /// 🧮 Render the memory and swap panel with multi-segment bars.
 ///
-/// Layout (6 rows inside the border):
+/// Layout inside the border, in render order (cosmetic legend/spacer dropped
+/// first when height is constrained; sized via [`panel_height`]):
 /// 1. RAM headline label — total, used, percentage
 /// 2. RAM multi-segment bar — used│cached│buffers│free
 /// 3. RAM legend — colored squares with segment sizes
 /// 4. *(spacer)*
-/// 5. Swap headline label
-/// 6. Swap bar — used│free
+/// 5. Swap headline label + bar — *(only when a non-zram swap device exists)*
+/// 6. Zram headline label + bar — *(only when a zram device exists)*
 pub fn render_memory(frame: &mut Frame, area: Rect, theme: &Theme, memory: &MemorySnapshot) {
     let block = Block::default()
         .title(Line::from(vec![Span::styled(
@@ -86,9 +104,15 @@ pub fn render_memory(frame: &mut Frame, area: Rect, theme: &Theme, memory: &Memo
     let has_zram = memory.zram_total_bytes > 0;
     let has_swap = memory.swap_total_bytes > 0;
 
-    // Adaptive layout: show legend + spacer only if we have enough height
-    let show_legend = inner.height >= 6;
-    let show_spacer = inner.height >= 5;
+    // Mandatory data rows that must never be clipped: RAM bar (2) plus swap and
+    // zram sections when present. The legend and spacer are cosmetic and are
+    // dropped first when the available height is below the ideal (see
+    // [`panel_height`], which sizes the panel so both always fit).
+    let swap_rows: u16 = if has_swap { 2 } else { 0 };
+    let zram_rows: u16 = if has_zram { 2 } else { 0 };
+    let data_rows = 2 + swap_rows + zram_rows;
+    let show_legend = inner.height > data_rows; // ≥ 1 spare row beyond data
+    let show_spacer = inner.height > data_rows + 1; // ≥ 2 spare rows (legend + spacer)
 
     let mut constraints: Vec<Constraint> = vec![
         Constraint::Length(1), // RAM label

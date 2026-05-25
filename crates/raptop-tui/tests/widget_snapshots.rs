@@ -126,6 +126,42 @@ fn snapshot_memory_zero() {
     insta::assert_snapshot!("memory_zero", output);
 }
 
+/// Regression: on a host with *both* a swap partition and a zram device, a
+/// fixed 8-row panel rendered RAM + swap and clipped the zram rows entirely.
+/// Sizing the panel via [`memory::panel_height`] must keep zram visible.
+#[test]
+fn memory_panel_shows_zram_alongside_swap() {
+    let theme = Theme::cyberpunk();
+    let mem = MemorySnapshot {
+        total_bytes: 32_000_000_000,
+        used_bytes: 8_000_000_000,
+        available_bytes: 24_000_000_000,
+        free_bytes: 20_000_000_000,
+        swap_total_bytes: 20_000_000_000,
+        swap_used_bytes: 0,
+        cached_bytes: 0,
+        buffers_bytes: 0,
+        shared_bytes: 0,
+        zram_total_bytes: 16_000_000_000,
+        zram_used_bytes: 1_600_000,
+        zram_mem_bytes: 800_000,
+    };
+
+    let height = memory::panel_height(&mem);
+    // RAM(2) + legend(1) + spacer(1) + swap(2) + zram(2) + border(2) = 10.
+    assert_eq!(height, 10, "panel must grow to fit both swap and zram");
+
+    let output = render_to_string(60, height, |frame| {
+        memory::render_memory(frame, frame.area(), &theme, &mem);
+    });
+
+    assert!(
+        output.contains("Zram"),
+        "zram section must be rendered, got:\n{output}"
+    );
+    assert!(output.contains("Swap"), "swap section must remain visible");
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  Sensor Widget
 // ═══════════════════════════════════════════════════════════════════════

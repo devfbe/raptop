@@ -1230,7 +1230,7 @@ impl App {
         };
         let left_rows = Layout::vertical([
             Constraint::Min(6),                  // CPU — takes remaining space
-            Constraint::Length(8),               // Memory — fixed: 6 content rows + 2 border
+            Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
             Constraint::Length(sensor_height),   // Sensors — adaptive to sensor count
         ])
         .split(body_cols[0]);
@@ -1348,7 +1348,7 @@ impl App {
         let sensor_count = self.snapshot.sensors.len() as u16;
         let disk_count = self.snapshot.disks.len() as u16;
         let net_count = self.snapshot.networks.len() as u16;
-        let mem_height = 8u16; // Memory bar panel
+        let mem_height = memory::panel_height(&self.snapshot.memory); // grows with swap/zram
         let disk_height = (disk_count + 3).clamp(4, body.height / 5);
         let sensor_height = (sensor_count + 3).clamp(4, body.height / 5);
         let net_height = (net_count + 3).clamp(4, body.height / 5);
@@ -1522,7 +1522,7 @@ impl App {
     fn draw_memory_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([
             Constraint::Length(3),  // Header
-            Constraint::Length(8),  // Memory bars
+            Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
             Constraint::Min(4),    // Top memory consumers
         ])
         .split(area);
