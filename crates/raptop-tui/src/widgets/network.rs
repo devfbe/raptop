@@ -52,7 +52,8 @@ use raptop_core::models::NetworkSnapshot;
 use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::table_layout::{
-        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
+        TABLE_COLUMN_SPACING,
     },
 };
 
@@ -111,6 +112,10 @@ pub struct NetworkTableState {
     /// Horizontal scroll offset — number of columns to skip from the left.
     /// The first column (Interface) is always pinned.
     pub column_offset: usize,
+
+    /// Where each visible header cell sits, recorded during the last render,
+    /// so a click on a header can be mapped back to the field it sorts by.
+    pub header_hits: Vec<(u16, u16, NetworkSortField)>,
 }
 
 impl NetworkTableState {
@@ -154,6 +159,19 @@ impl NetworkTableState {
     /// Toggle sort direction.
     pub fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
+    }
+
+    /// Sort by `field`, or flip the direction when it is already active.
+    ///
+    /// This is what clicking a column header does.
+    pub fn set_sort_field(&mut self, field: NetworkSortField) {
+        if self.sort_field == field {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_field = field;
+            // Interface names read best A→Z, traffic figures biggest-first.
+            self.sort_ascending = field == NetworkSortField::Interface;
+        }
     }
 
     /// Scroll the table one column to the right.
@@ -408,6 +426,18 @@ pub fn render_network(
                 Constraint::Length(COLUMN_FITS[i].min_width)
             }
         })
+        .collect();
+
+    // The table is rendered inside the block, so its header sits on the first
+    // row of `chunks[0]` — there is no border of its own to skip here.
+    let header_area = Rect {
+        height: 1,
+        ..chunks[0]
+    };
+    state.header_hits = header_hit_zones(header_area, &widths, TABLE_COLUMN_SPACING)
+        .into_iter()
+        .zip(visible_columns.iter())
+        .map(|((start, end), &i)| (start, end, column_defs[i].1))
         .collect();
 
     let table = Table::new(rows, widths)

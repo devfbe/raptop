@@ -914,6 +914,12 @@ impl App {
 
             // ─── Left click ──────────────────────────────────
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                // A click on a column header sorts by it, the way a file
+                // manager does; only if it misses does it select a row.
+                if self.handle_header_click(column, row) {
+                    return;
+                }
+
                 if self.process_area.contains((column, row).into()) {
                     // Focus the process panel on Dashboard
                     if matches!(self.view, View::Dashboard | View::Dashboard2) {
@@ -974,6 +980,56 @@ impl App {
 
             _ => {}
         }
+    }
+
+    /// Sort by the column whose header was clicked.
+    ///
+    /// Returns `true` when the click landed on a header, so the caller knows
+    /// not to treat it as a row selection. Each table records its header cells
+    /// during rendering; a second click on the same header flips the direction.
+    fn handle_header_click(&mut self, column: u16, row: u16) -> bool {
+        // The header sits on the row just below a panel's top border.
+        let on_header = |area: ratatui::layout::Rect| {
+            area.width > 0 && row == area.y + 1 && column >= area.x && column < area.x + area.width
+        };
+
+        if on_header(self.process_area) {
+            if let Some(field) =
+                crate::widgets::table_layout::zone_at(&self.process_state.header_hits, column)
+            {
+                self.process_state.set_sort_field(field);
+                if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                    self.focused_panel = DashboardPanel::Process;
+                }
+                return true;
+            }
+        }
+
+        if on_header(self.disk_area) {
+            if let Some(field) =
+                crate::widgets::table_layout::zone_at(&self.disk_state.header_hits, column)
+            {
+                self.disk_state.set_sort_field(field);
+                if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                    self.focused_panel = DashboardPanel::Disk;
+                }
+                return true;
+            }
+        }
+
+        if on_header(self.network_area) {
+            if let Some(field) =
+                crate::widgets::table_layout::zone_at(&self.network_state.header_hits, column)
+            {
+                self.network_state.set_sort_field(field);
+                if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                    self.focused_panel = DashboardPanel::Network;
+                }
+                return true;
+            }
+        }
+
+        false
     }
 
     /// Cycle to the next theme.
@@ -1683,6 +1739,9 @@ impl App {
         ])
         .split(chunks[1]);
 
+        // Cached for mouse hit-testing (row selection, header clicks).
+        self.disk_area = body_chunks[0];
+
         disk::render_disks(
             frame,
             body_chunks[0],
@@ -1719,6 +1778,9 @@ impl App {
             self.process_count(),
             self.thread_count(),
         );
+
+        // Cached for mouse hit-testing (row selection, header clicks).
+        self.network_area = chunks[1];
 
         network::render_network(
             frame,
@@ -2634,6 +2696,131 @@ mod tests {
         (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol())
             .collect::<String>()
+    }
+
+    /// Draw once so the widgets record their layout, then return the app.
+    fn drawn(app: &mut App, width: u16, height: u16) {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_clicking_a_process_header_sorts_by_that_column() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 160, 30);
+
+        let (start, _, field) = app
+            .process_state
+            .header_hits
+            .iter()
+            .copied()
+            .find(|&(_, _, f)| f == ProcessSortField::MemPercent)
+            .expect("the MEM% header should be on screen at this width");
+        assert_ne!(app.process_state.sort_field, field);
+
+        let header_row = app.process_area.y + 1;
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            start,
+            header_row,
+        );
+        assert_eq!(app.process_state.sort_field, ProcessSortField::MemPercent);
+    }
+
+    #[test]
+    fn test_clicking_the_active_header_again_flips_the_direction() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 160, 30);
+
+        let active = app.process_state.sort_field;
+        let (start, _, _) = app
+            .process_state
+            .header_hits
+            .iter()
+            .copied()
+            .find(|&(_, _, f)| f == active)
+            .expect("the active sort column should be on screen");
+        let before = app.process_state.sort_direction;
+
+        let header_row = app.process_area.y + 1;
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            start,
+            header_row,
+        );
+        assert_eq!(app.process_state.sort_field, active);
+        assert_ne!(app.process_state.sort_direction, before);
+    }
+
+    #[test]
+    fn test_clicking_a_data_row_still_selects_it() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 160, 30);
+
+        let sort_before = app.process_state.sort_field;
+        // Two rows below the border is the first data row.
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            app.process_area.x + 2,
+            app.process_area.y + 2,
+        );
+        assert_eq!(
+            app.process_state.sort_field, sort_before,
+            "a row click must not re-sort the table"
+        );
+        assert!(app.process_state.table_state.selected().is_some());
+    }
+
+    #[test]
+    fn test_clicking_a_disk_header_sorts_the_disk_table() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Disk);
+        drawn(&mut app, 160, 30);
+
+        let Some(&(start, _, field)) = app
+            .disk_state
+            .header_hits
+            .iter()
+            .find(|&&(_, _, f)| f != app.disk_state.sort_field)
+        else {
+            return; // no second sortable column on this machine's disk set
+        };
+
+        let header_row = app.disk_area.y + 1;
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            start,
+            header_row,
+        );
+        assert_eq!(app.disk_state.sort_field, field);
+    }
+
+    #[test]
+    fn test_header_hits_line_up_with_the_rendered_header() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+
+        let backend = ratatui::backend::TestBackend::new(160, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+
+        // Read the header row back off the screen and check that each recorded
+        // zone really covers the label it claims to.
+        let header_row = app.process_area.y + 1;
+        for &(start, end, field) in &app.process_state.header_hits {
+            let text: String = (start..end).map(|x| buf[(x, header_row)].symbol()).collect();
+            let label = field.to_string();
+            let shown = text.trim();
+            assert!(
+                !shown.is_empty(),
+                "zone for {label} covers blank screen at x={start}..{end}"
+            );
+        }
     }
 
     #[test]

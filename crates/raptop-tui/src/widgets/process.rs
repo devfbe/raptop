@@ -49,7 +49,8 @@ use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
 use crate::{
     theme::{format_bytes, format_bytes_short, format_cpu_time, Theme},
     widgets::table_layout::{
-        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
+        TABLE_COLUMN_SPACING,
     },
 };
 
@@ -87,6 +88,12 @@ pub struct ProcessTableState {
     /// Horizontal scroll offset — number of columns to skip from the left.
     /// The first column (PID) is always pinned.
     pub column_offset: usize,
+
+    /// Where each visible header cell sits, recorded during the last render.
+    ///
+    /// Lets a click on a column header be mapped back to the field it sorts
+    /// by, without the click handler having to re-derive the layout.
+    pub header_hits: Vec<(u16, u16, ProcessSortField)>,
 }
 
 impl Default for ProcessTableState {
@@ -100,6 +107,7 @@ impl Default for ProcessTableState {
             visible_count: 0,
             tracked_pid: None,
             column_offset: 0,
+            header_hits: Vec::new(),
         }
     }
 }
@@ -714,6 +722,20 @@ pub fn render_processes(
                 Constraint::Length(COLUMN_FITS[i].min_width)
             }
         })
+        .collect();
+
+    // Remember where the headers ended up so a click can find them again.
+    // The header sits one row below the block's top border.
+    let header_area = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: 1,
+    };
+    state.header_hits = header_hit_zones(header_area, &widths, TABLE_COLUMN_SPACING)
+        .into_iter()
+        .zip(visible_columns.iter())
+        .map(|((start, end), &i)| (start, end, all_columns[i].1))
         .collect();
 
     let table = Table::new(rows, widths)

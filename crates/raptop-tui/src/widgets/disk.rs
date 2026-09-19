@@ -54,7 +54,8 @@ use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::key_hints::hint_line,
     widgets::table_layout::{
-        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
+        TABLE_COLUMN_SPACING,
     },
 };
 
@@ -113,6 +114,10 @@ pub struct DiskTableState {
     /// Horizontal scroll offset — number of columns to skip from the left.
     /// The first column (Device) is always pinned.
     pub column_offset: usize,
+
+    /// Where each visible header cell sits, recorded during the last render,
+    /// so a click on a header can be mapped back to the field it sorts by.
+    pub header_hits: Vec<(u16, u16, DiskSortField)>,
 }
 
 impl DiskTableState {
@@ -156,6 +161,20 @@ impl DiskTableState {
     /// Toggle sort direction.
     pub fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
+    }
+
+    /// Sort by `field`, or flip the direction when it is already active.
+    ///
+    /// This is what clicking a column header does — the same gesture a
+    /// spreadsheet or a file manager uses.
+    pub fn set_sort_field(&mut self, field: DiskSortField) {
+        if self.sort_field == field {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_field = field;
+            // Names read best A→Z, usage and throughput biggest-first.
+            self.sort_ascending = matches!(field, DiskSortField::Device | DiskSortField::Mount);
+        }
     }
 
     /// Scroll the table one column to the right.
@@ -298,6 +317,23 @@ fn render_disk_table(
         } else {
             theme.border_style()
         });
+
+    // Not every column is sortable — `Bar` is a drawing of `Use%`, and inode
+    // usage has no sort field — so a click there does nothing.
+    const COLUMN_SORT_FIELDS: [Option<DiskSortField>; DISK_COLUMN_COUNT] = [
+        Some(DiskSortField::Device),
+        Some(DiskSortField::Mount),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(DiskSortField::UsePercent),
+        Some(DiskSortField::UsePercent),
+        Some(DiskSortField::ReadRate),
+        Some(DiskSortField::WriteRate),
+        None,
+    ];
 
     let all_header_labels = [
         "Device", "Mount", "FS", "Kind", "Size", "Used", "Avail", "Use%", "Bar", "Read", "Write",
@@ -496,6 +532,21 @@ fn render_disk_table(
             } else {
                 Constraint::Length(COLUMN_FITS[i].min_width)
             }
+        })
+        .collect();
+
+    // Remember where the headers ended up, one row below the top border.
+    let header_area = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: 1,
+    };
+    state.header_hits = header_hit_zones(header_area, &widths, TABLE_COLUMN_SPACING)
+        .into_iter()
+        .zip(visible_columns.iter())
+        .filter_map(|((start, end), &i)| {
+            COLUMN_SORT_FIELDS[i].map(|field| (start, end, field))
         })
         .collect();
 

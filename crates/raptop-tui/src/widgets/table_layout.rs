@@ -140,6 +140,42 @@ pub(crate) fn fit_columns_from(
     chosen
 }
 
+/// Work out where each column lands, so a click can be mapped back to it.
+///
+/// Returns `(x_start, x_end)` per column, with `x_end` exclusive, using the
+/// same layout ratatui's `Table` applies to the same constraints. A table that
+/// wants clickable headers records these once per frame; the alternative is
+/// guessing at column positions in the click handler, which drifts the moment
+/// a column is added or the width changes.
+pub(crate) fn header_hit_zones(
+    area: ratatui::layout::Rect,
+    widths: &[ratatui::layout::Constraint],
+    spacing: u16,
+) -> Vec<(u16, u16)> {
+    if widths.is_empty() || area.width == 0 {
+        return Vec::new();
+    }
+
+    ratatui::layout::Layout::horizontal(widths.to_vec())
+        .spacing(spacing)
+        .split(area)
+        .iter()
+        .map(|rect| (rect.x, rect.x + rect.width))
+        .collect()
+}
+
+/// Find what a click at `x` landed on, given zones tagged with a payload.
+///
+/// Tables record their header zones as `(x_start, x_end, sort_field)`; this
+/// hands back the field whose zone contains `x`, or `None` for a click in the
+/// spacing between two columns.
+pub(crate) fn zone_at<T: Copy>(zones: &[(u16, u16, T)], x: u16) -> Option<T> {
+    zones
+        .iter()
+        .find(|&&(start, end, _)| x >= start && x < end)
+        .map(|&(_, _, payload)| payload)
+}
+
 /// Shorten `text` to `max_chars` display cells, marking the cut with `…`.
 ///
 /// Counts characters, never bytes: slicing a `String` at a byte offset that
@@ -217,6 +253,47 @@ mod tests {
     #[test]
     fn test_fit_columns_empty_input() {
         assert!(fit_columns(80, 1, &[]).is_empty());
+    }
+
+    #[test]
+    fn test_header_hit_zones_follow_the_columns() {
+        use ratatui::layout::{Constraint, Rect};
+
+        let area = Rect::new(10, 3, 30, 1);
+        let zones = header_hit_zones(
+            area,
+            &[Constraint::Length(7), Constraint::Length(6), Constraint::Min(5)],
+            1,
+        );
+        assert_eq!(zones.len(), 3);
+        assert_eq!(zones[0], (10, 17));
+        assert_eq!(zones[1], (18, 24));
+        // The last column runs to the end of the area.
+        assert_eq!(zones[2].1, 40);
+    }
+
+    #[test]
+    fn test_header_hit_zones_empty_inputs() {
+        use ratatui::layout::Rect;
+
+        assert!(header_hit_zones(Rect::new(0, 0, 20, 1), &[], 1).is_empty());
+    }
+
+    #[test]
+    fn test_zone_at_maps_a_click_to_its_column() {
+        let zones = vec![(10, 17, "pid"), (18, 24, "cpu"), (25, 40, "command")];
+        assert_eq!(zone_at(&zones, 10), Some("pid"));
+        assert_eq!(zone_at(&zones, 16), Some("pid"));
+        assert_eq!(zone_at(&zones, 18), Some("cpu"));
+        assert_eq!(zone_at(&zones, 39), Some("command"));
+    }
+
+    #[test]
+    fn test_zone_at_returns_none_in_the_gaps_and_outside() {
+        let zones = vec![(10, 17, "pid"), (18, 24, "cpu")];
+        assert_eq!(zone_at(&zones, 17), None, "the spacing between columns");
+        assert_eq!(zone_at(&zones, 9), None);
+        assert_eq!(zone_at(&zones, 99), None);
     }
 
     #[test]
