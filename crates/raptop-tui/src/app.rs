@@ -382,15 +382,32 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') => self.signal_dialog_state.select_next(),
                 KeyCode::Enter => {
                     let sig = self.signal_dialog_state.selected_signal();
-                    let pid = self.signal_dialog_state.target_pid;
-                    let result = send_signal(pid, sig);
-                    self.signal_dialog_state.result_message = Some(if result.success {
-                        (true, format!("{sig} sent to PID {pid}"))
-                    } else {
-                        (
+                    let targets = self.signal_dialog_state.targets();
+                    let mut sent = 0usize;
+                    let mut first_error = None;
+                    for pid in &targets {
+                        let result = send_signal(*pid, sig);
+                        if result.success {
+                            sent += 1;
+                            // A signalled process is no longer worth tagging.
+                            self.process_state.tagged_pids.remove(pid);
+                        } else if first_error.is_none() {
+                            first_error = result.error;
+                        }
+                    }
+
+                    self.signal_dialog_state.result_message = Some(match first_error {
+                        None if targets.len() == 1 => {
+                            (true, format!("{sig} sent to PID {}", targets[0]))
+                        }
+                        None => (true, format!("{sig} sent to {sent} processes")),
+                        Some(error) if sent == 0 => (false, error),
+                        // Partial failure is worth saying out loud: some of the
+                        // tagged processes were signalled and some were not.
+                        Some(error) => (
                             false,
-                            result.error.unwrap_or_else(|| "Unknown error".into()),
-                        )
+                            format!("{sent}/{} sent — {error}", targets.len()),
+                        ),
                     });
                 }
                 KeyCode::Char('q') => self.signal_dialog_state.close(),
@@ -532,9 +549,20 @@ impl App {
             // htop's key for the same switch.
             KeyCode::F(5) => self.tree_mode = !self.tree_mode,
 
+            // Tagging: `v` marks the selected process and steps on, `V` clears.
+            // htop uses Space for this, which here already means pause.
+            KeyCode::Char('v') if self.is_process_view() => {
+                let procs = self.filter_and_sort_processes();
+                self.process_state.toggle_tag(&procs);
+            }
+            KeyCode::Char('V') if self.is_process_view() => self.process_state.clear_tags(),
+
             KeyCode::F(9) | KeyCode::Char('x') if self.is_process_view() => {
                 let sorted_procs = self.filter_and_sort_processes();
-                if let Some(pid) = self.selected_process_pid(&sorted_procs) {
+                let tagged = self.process_state.live_tagged_pids(&sorted_procs);
+                if tagged.len() > 1 {
+                    self.signal_dialog_state.open_many(&tagged);
+                } else if let Some(pid) = self.selected_process_pid(&sorted_procs) {
                     let name = sorted_procs
                         .iter()
                         .find(|p| p.pid == pid)
@@ -2888,6 +2916,58 @@ mod tests {
                 "zone for {label} covers blank screen at x={start}..{end}"
             );
         }
+    }
+
+    #[test]
+    fn test_tagging_several_processes_targets_them_all_with_one_signal() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.snapshot.processes = vec![
+            ProcessSnapshot { pid: 11, tgid: 11, name: "a".into(), ..Default::default() },
+            ProcessSnapshot { pid: 22, tgid: 22, name: "b".into(), ..Default::default() },
+            ProcessSnapshot { pid: 33, tgid: 33, name: "c".into(), ..Default::default() },
+        ];
+        app.process_state.visible_count = 3;
+        app.process_state.table_state.select(Some(0));
+
+        app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.tagged_pids.len(), 2);
+
+        app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
+        assert!(app.signal_dialog_state.visible);
+        let mut targets = app.signal_dialog_state.targets();
+        targets.sort_unstable();
+        assert_eq!(targets, vec![11, 22]);
+    }
+
+    #[test]
+    fn test_capital_v_clears_the_tags() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.process_state.tagged_pids.extend([1, 2, 3]);
+
+        app.handle_key(KeyCode::Char('V'), KeyModifiers::NONE);
+        assert!(app.process_state.tagged_pids.is_empty());
+    }
+
+    #[test]
+    fn test_a_single_tag_still_opens_the_plain_dialog() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.snapshot.processes = vec![ProcessSnapshot {
+            pid: 11,
+            tgid: 11,
+            name: "only".into(),
+            ..Default::default()
+        }];
+        app.process_state.visible_count = 1;
+        app.process_state.table_state.select(Some(0));
+
+        app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
+        assert_eq!(app.signal_dialog_state.targets(), vec![11]);
+        assert_eq!(app.signal_dialog_state.target_name, "only");
     }
 
     #[test]

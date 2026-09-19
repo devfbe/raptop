@@ -25,7 +25,7 @@
 - **Process tree** — `F5` shows the parent-child hierarchy with expand/collapse
 - **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes, threads folded into their process (`H` to unfold)
 - **Process & container drill-down** — Enter any process or Docker/Podman container for detailed /proc info
-- **Signal dialog** — Send any Unix signal to a selected process (F9)
+- **Signal dialog** — Send any Unix signal to the selected process, or to every tagged one at once (F9)
 - **Docker & Podman** — Container grouping via cgroup detection with runtime identification
 - **Container detail** — Cgroup v2 resource limits, process list, namespace info
 - **Network connections** — ss/netstat-style view with listen-only filter
@@ -164,7 +164,9 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `i` | Sort by CPU Time |
 | `S` | Sort by Swap |
 | `<` / `>` | Previous / next sort field |
-| `F9` / `x` | Open signal dialog for selected process |
+| `v` | Tag / untag the selected process |
+| `V` | Clear all tags |
+| `F9` / `x` | Open signal dialog (targets all tagged processes, if any) |
 
 ### Process Tree & Cgroup Explorer
 

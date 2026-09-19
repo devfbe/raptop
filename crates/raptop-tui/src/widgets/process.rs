@@ -89,6 +89,12 @@ pub struct ProcessTableState {
     /// The first column (PID) is always pinned.
     pub column_offset: usize,
 
+    /// PIDs the user has tagged, to act on several processes at once.
+    ///
+    /// Tags survive re-sorting and refreshes because they are PIDs, not row
+    /// indices — the row a process sits on changes every second.
+    pub tagged_pids: std::collections::HashSet<u32>,
+
     /// Divisor applied to CPU percentages before they are shown.
     ///
     /// `1.0` is htop's "Irix mode": a process pinned to two cores reads 200%.
@@ -115,6 +121,7 @@ impl Default for ProcessTableState {
             visible_count: 0,
             tracked_pid: None,
             column_offset: 0,
+            tagged_pids: std::collections::HashSet::new(),
             cpu_divisor: 1.0,
             header_hits: Vec::new(),
         }
@@ -250,6 +257,38 @@ impl ProcessTableState {
             .map(|p| p.pid);
     }
 
+    /// Tag or untag the selected process, then move to the next row.
+    ///
+    /// Advancing afterwards is what makes tagging a run of processes a matter
+    /// of pressing one key repeatedly, the way htop does it.
+    pub fn toggle_tag(&mut self, processes: &[ProcessSnapshot]) {
+        let Some(pid) = self.selected_pid(processes) else {
+            return;
+        };
+        if !self.tagged_pids.remove(&pid) {
+            self.tagged_pids.insert(pid);
+        }
+        self.select_next();
+    }
+
+    /// Drop every tag.
+    pub fn clear_tags(&mut self) {
+        self.tagged_pids.clear();
+    }
+
+    /// Tagged PIDs that still exist, in the order they are listed.
+    ///
+    /// A tagged process can exit between tagging and acting, so the stale PIDs
+    /// are dropped rather than signalled — by then the number may belong to
+    /// something else entirely.
+    pub fn live_tagged_pids(&self, processes: &[ProcessSnapshot]) -> Vec<u32> {
+        processes
+            .iter()
+            .map(|p| p.pid)
+            .filter(|pid| self.tagged_pids.contains(pid))
+            .collect()
+    }
+
     /// Set sort field directly (used for keyboard shortcuts).
     ///
     /// If the field is already active, toggles the sort direction instead.
@@ -339,6 +378,15 @@ pub fn render_processes(
             Style::default().fg(theme.fg_highlight),
         ),
     ];
+
+    if !state.tagged_pids.is_empty() {
+        title_spans.push(Span::styled(
+            format!("{} tagged ", state.tagged_pids.len()),
+            Style::default()
+                .fg(theme.alert_careful)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
 
     // Say when CPU% is a share of the whole machine rather than of one core,
     // otherwise the numbers look like the process simply went quiet.
@@ -507,7 +555,7 @@ pub fn render_processes(
     // opened for, and Command says what the process actually is; the rest is
     // detail a narrow panel can do without.
     const COLUMN_FITS: [ColumnFit; PROCESS_COLUMN_COUNT] = [
-        ColumnFit::new(7, 0),  // PID
+        ColumnFit::new(8, 0),  // PID (plus room for the tag bullet)
         ColumnFit::new(15, 2), // Name
         ColumnFit::new(8, 7),  // User
         ColumnFit::new(5, 8),  // State
@@ -612,11 +660,24 @@ pub fn render_processes(
             name_width,
         );
 
+        let tagged = state.tagged_pids.contains(&proc.pid);
+
         // Build all 14 cells
         let all_cells: Vec<Cell> = vec![
-            // PID
-            Cell::from(proc.pid.to_string())
-                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
+            // PID — tagged rows carry a bullet, which reads at a glance
+            // without spending a column on it.
+            Cell::from(if tagged {
+                format!("•{}", proc.pid)
+            } else {
+                proc.pid.to_string()
+            })
+            .style(if tagged {
+                Style::default()
+                    .fg(theme.alert_careful)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.fg_dim).add_modifier(dim)
+            }),
             // Name
             Cell::from(name_display).style(
                 Style::default()
@@ -799,6 +860,87 @@ mod tests {
             .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
             .map(|(x, y)| buf[(x, y)].symbol())
             .collect()
+    }
+
+    fn procs(pids: &[u32]) -> Vec<ProcessSnapshot> {
+        pids.iter()
+            .map(|&pid| ProcessSnapshot {
+                pid,
+                tgid: pid,
+                name: format!("proc{pid}"),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_toggle_tag_marks_the_selection_and_steps_on() {
+        let list = procs(&[1, 2, 3]);
+        let mut state = ProcessTableState {
+            visible_count: list.len(),
+            ..Default::default()
+        };
+        state.table_state.select(Some(0));
+
+        state.toggle_tag(&list);
+        assert!(state.tagged_pids.contains(&1));
+        assert_eq!(
+            state.table_state.selected(),
+            Some(1),
+            "tagging should advance so a run can be tagged by repeating the key"
+        );
+
+        state.toggle_tag(&list);
+        assert!(state.tagged_pids.contains(&2));
+        assert_eq!(state.tagged_pids.len(), 2);
+    }
+
+    #[test]
+    fn test_toggle_tag_untags_a_tagged_process() {
+        let list = procs(&[1, 2]);
+        let mut state = ProcessTableState {
+            visible_count: list.len(),
+            ..Default::default()
+        };
+        state.table_state.select(Some(0));
+        state.toggle_tag(&list);
+        state.table_state.select(Some(0));
+        state.toggle_tag(&list);
+        assert!(state.tagged_pids.is_empty());
+    }
+
+    #[test]
+    fn test_clear_tags() {
+        let list = procs(&[1, 2]);
+        let mut state = ProcessTableState {
+            visible_count: list.len(),
+            ..Default::default()
+        };
+        state.table_state.select(Some(0));
+        state.toggle_tag(&list);
+        state.clear_tags();
+        assert!(state.tagged_pids.is_empty());
+    }
+
+    #[test]
+    fn test_live_tagged_pids_drops_processes_that_have_exited() {
+        let mut state = ProcessTableState::default();
+        state.tagged_pids.extend([1, 2, 999]);
+
+        let still_running = procs(&[1, 2, 3]);
+        assert_eq!(state.live_tagged_pids(&still_running), vec![1, 2]);
+    }
+
+    #[test]
+    fn test_tagged_rows_are_marked_in_the_table() {
+        let mut state = ProcessTableState {
+            visible_count: 1,
+            ..Default::default()
+        };
+        state.tagged_pids.insert(42);
+        let text = render_table(&mut state);
+        assert!(text.contains("•42"), "a tagged row should carry a bullet");
+        assert!(text.contains("1 tagged"), "the title should count the tags");
     }
 
     #[test]

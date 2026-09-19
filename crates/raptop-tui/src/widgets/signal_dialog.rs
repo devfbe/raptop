@@ -21,8 +21,13 @@ pub struct SignalDialogState {
     /// Whether the dialog is currently visible.
     pub visible: bool,
     /// The PID of the target process.
+    ///
+    /// When several processes are tagged this is the first of them; the full
+    /// list lives in [`Self::extra_pids`].
     pub target_pid: u32,
-    /// The name of the target process.
+    /// Further PIDs the signal goes to, when the user tagged more than one.
+    pub extra_pids: Vec<u32>,
+    /// The name of the target process, or how many are being signalled.
     pub target_name: String,
     /// Currently selected signal index.
     pub selected: usize,
@@ -35,9 +40,33 @@ impl SignalDialogState {
     pub fn open(&mut self, pid: u32, name: &str) {
         self.visible = true;
         self.target_pid = pid;
+        self.extra_pids.clear();
         self.target_name = name.to_string();
         self.selected = 0; // Default to SIGTERM
         self.result_message = None;
+    }
+
+    /// Open the dialog for several tagged processes at once.
+    ///
+    /// Does nothing when the list is empty — there would be nothing to signal.
+    pub fn open_many(&mut self, pids: &[u32]) {
+        let Some((&first, rest)) = pids.split_first() else {
+            return;
+        };
+        self.visible = true;
+        self.target_pid = first;
+        self.extra_pids = rest.to_vec();
+        self.target_name = format!("{} tagged processes", pids.len());
+        self.selected = 0;
+        self.result_message = None;
+    }
+
+    /// Every PID this dialog will signal.
+    pub fn targets(&self) -> Vec<u32> {
+        let mut pids = Vec::with_capacity(1 + self.extra_pids.len());
+        pids.push(self.target_pid);
+        pids.extend_from_slice(&self.extra_pids);
+        pids
     }
 
     /// Close the dialog.
@@ -82,7 +111,11 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
         .title(Line::from(vec![
             Span::styled(" 🔫 ", Style::default().fg(theme.alert_warning)),
             Span::styled(
-                format!("Send Signal to PID {} ", state.target_pid),
+                if state.extra_pids.is_empty() {
+                    format!("Send Signal to PID {} ", state.target_pid)
+                } else {
+                    format!("Send Signal to {} PIDs ", state.extra_pids.len() + 1)
+                },
                 Style::default()
                     .fg(theme.title)
                     .add_modifier(Modifier::BOLD),
@@ -115,7 +148,13 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" (PID {})", state.target_pid),
+            if state.extra_pids.is_empty() {
+                format!(" (PID {})", state.target_pid)
+            } else {
+                // Naming every PID would overflow the popup; the count is the
+                // thing the user needs to confirm before pulling the trigger.
+                format!(" (PID {} and {} more)", state.target_pid, state.extra_pids.len())
+            },
             Style::default().fg(theme.fg_dim),
         ),
     ]));
@@ -190,6 +229,32 @@ fn centered_rect(percent_x: u16, percent_y: u16, outer: Rect) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_open_many_targets_every_tagged_pid() {
+        let mut state = SignalDialogState::default();
+        state.open_many(&[10, 20, 30]);
+        assert!(state.visible);
+        assert_eq!(state.targets(), vec![10, 20, 30]);
+        assert!(state.target_name.contains('3'));
+    }
+
+    #[test]
+    fn test_open_many_with_no_targets_does_nothing() {
+        let mut state = SignalDialogState::default();
+        state.open_many(&[]);
+        assert!(!state.visible, "there is nothing to signal");
+    }
+
+    #[test]
+    fn test_open_single_clears_a_previous_multi_selection() {
+        let mut state = SignalDialogState::default();
+        state.open_many(&[10, 20]);
+        state.open(42, "nginx");
+        assert_eq!(state.targets(), vec![42]);
+        assert_eq!(state.target_name, "nginx");
+    }
+
 
     #[test]
     fn test_signal_dialog_state_default() {
