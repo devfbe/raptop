@@ -14,7 +14,7 @@ use ratatui::{
 
 use raptop_core::models::Container;
 
-use crate::theme::{format_bytes, Theme};
+use crate::{theme::{format_bytes, Theme}, widgets::key_hints::hint_line};
 
 /// Total number of columns in the containers table.
 const DOCKER_COLUMN_COUNT: usize = 9;
@@ -118,6 +118,10 @@ pub fn render_docker(
                 Style::default().fg(theme.fg_dim),
             ),
         ]))
+        .title_bottom(hint_line(
+            theme,
+            &[("Enter", "details"), ("↑↓", "select"), ("Esc", "back")],
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());

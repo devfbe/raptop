@@ -5,28 +5,28 @@ expression: output
 
 
             ╔ ❓  Keyboard Shortcuts ═══════════════════════════════╗
-            ║  🦖  RAPTOP — System Monitor  Themes: cyberpunk · drac║
+            ║🦖  RAPTOP — System Monitor  Themes: cyberpunk ·       ║
+            ║dracula · nord · gruvbox · tokyo-night · catppuccin · ║
+            ║  ── General ──                                       ║
+            ║      ?/F1  │  Toggle this help overlay               ║
+            ║        F2  │  Open settings                          ║
+            ║        F3  │  Cycle theme forward                    ║
+            ║     q/Esc  │  Quit raptop                            ║
+            ║     Space  │  Pause/resume auto-refresh              ║
+            ║       t/T  │  Cycle themes forward / backward        ║
+            ║       +/-  │  Increase / decrease refresh rate       ║
+            ║         E  │  Export snapshot to JSON file           ║
             ║                                                      ║
-            ║  ── General ──────────────────────────────────────── ║
-            ║          ?/F1  │  Toggle this help overlay           ║
-            ║            F2  │  Open settings                      ║
-            ║            F3  │  Cycle theme forward                ║
-            ║         q/Esc  │  Quit raptop                        ║
-            ║         Space  │  Pause/resume auto-refresh          ║
-            ║           t/T  │  Cycle themes forward / backward    ║
-            ║           +/-  │  Increase / decrease refresh rate   ║
-            ║             E  │  Export snapshot to JSON file       ║
-            ║                                                      ║
-            ║  ── Views ────────────────────────────────────────   ║
-            ║             1  │  Dashboard (all panels)             ║
-            ║             !  │  Dashboard 2 (alternative layout)   ║
-            ║             2  │  CPU detailed view                  ║
-            ║             3  │  Memory detailed view               ║
-            ║             4  │  Disk detailed view                 ║
-            ║             5  │  Network detailed view              ║
-            ║             6  │  Process table view                 ║
-            ║             7  │  Hardware health (sensors/battery/fa║
-            ║             8  │  System information (neofetch-style)║
-            ║             9  │  Cgroup v2 tree explorer            ║
-            ║             0  │  Network connections (ss/netstat)   ║
+            ║  ── Views ──                                         ║
+            ║         1  │  Dashboard (all panels)                 ║
+            ║         !  │  Dashboard 2 (alternative layout)       ║
+            ║         2  │  CPU detailed view                      ║
+            ║         3  │  Memory detailed view                   ║
+            ║         4  │  Disk detailed view                     ║
+            ║         5  │  Network detailed view                  ║
+            ║         6  │  Process table view                     ║
+            ║         7  │  Hardware health (sensors/battery/fans) ║
+            ║         8  │  System information (neofetch-style)    ║
+            ║         9  │  Cgroup v2 tree explorer                ║
+            ║         0  │  Network connections (ss/netstat)       ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

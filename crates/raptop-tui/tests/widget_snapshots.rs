@@ -742,6 +742,19 @@ fn snapshot_help_dialog() {
     insta::assert_snapshot!("help_dialog", output);
 }
 
+#[test]
+fn snapshot_help_dialog_two_columns() {
+    let theme = Theme::cyberpunk();
+
+    // A wide terminal lays the bindings out side by side, so the whole
+    // reference is visible without scrolling.
+    let output = render_to_string(160, 34, |frame| {
+        help::render_help(frame, &theme, 0);
+    });
+
+    insta::assert_snapshot!("help_dialog_two_columns", output);
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 //  Battery Widget
 // ═══════════════════════════════════════════════════════════════════════

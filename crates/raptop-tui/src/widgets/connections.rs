@@ -47,7 +47,7 @@ use ratatui::{
 
 use raptop_core::models::{NetConnection, NetState};
 
-use crate::theme::Theme;
+use crate::{theme::Theme, widgets::key_hints::hint_line};
 
 /// Total number of columns in the connections table.
 const CONNECTIONS_COLUMN_COUNT: usize = 10;
@@ -295,6 +295,16 @@ pub fn render_connections(
                 Span::styled("", Style::default())
             },
         ]))
+        .title_bottom(hint_line(
+            theme,
+            &[
+                ("l", "listen-only"),
+                ("s", "sort"),
+                ("r", "reverse"),
+                ("/", "filter"),
+                ("◀▶", "scroll"),
+            ],
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());

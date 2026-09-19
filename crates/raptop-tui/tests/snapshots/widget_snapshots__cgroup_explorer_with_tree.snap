@@ -2,7 +2,7 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╔ 🌳  Cgroup Explorer (cgroup v2) [Space=expand/collapse  e=expand all  c=collapse all  Esc=back] ══╗
+╔ 🌳  Cgroup Explorer (cgroup v2) ══════════════════════════════════════════════════════════════════╗
 ║╭ Tree ────────────────────────────────────────────────────────╮╭ Details ───────────────────────╮║
 ║│▼ 🌐  cgroup [3.7 GiB] (150 procs)                             ││        Name │ cgroup           │║
 ║│  ▼ 📁  user.slice [1.9 GiB] (80 procs)                        ││        Path │ /                │║
@@ -16,4 +16,4 @@ expression: output
 ║│                                                              ││                                │║
 ║│                                                              ││    CPU Time │ 13:53:20         │║
 ║╰──────────────────────────────────────────────────────────────╯╰────────────────────────────────╯║
-╚══════════════════════════════════════════════════════════════════════════════════════════════════╝
+╚ Space:expand/collapse  e:expand all  c:collapse all  Esc:back ═══════════════════════════════════╝

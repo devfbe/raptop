@@ -211,6 +211,10 @@ pub struct App {
 
     /// Monotonically increasing tick counter for animations (fan spin, etc.).
     tick: u64,
+
+    /// Width of the last frame drawn, so key handlers can reason about layout
+    /// (the help overlay scrolls differently once it lays out in two columns).
+    last_frame_width: u16,
 }
 
 impl App {
@@ -256,6 +260,7 @@ impl App {
             network_area: ratatui::layout::Rect::default(),
             status_area: ratatui::layout::Rect::default(),
             tick: 0,
+            last_frame_width: 80,
         }
     }
 
@@ -389,7 +394,8 @@ impl App {
                     self.help_scroll = 0;
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    let max = help::help_line_count().saturating_sub(5);
+                    let max = help::help_line_count_for_width(self.last_frame_width)
+                        .saturating_sub(5);
                     if self.help_scroll < max {
                         self.help_scroll += 1;
                     }
@@ -401,7 +407,8 @@ impl App {
                     self.help_scroll = 0;
                 }
                 KeyCode::End | KeyCode::Char('G') => {
-                    self.help_scroll = help::help_line_count().saturating_sub(5);
+                    self.help_scroll =
+                        help::help_line_count_for_width(self.last_frame_width).saturating_sub(5);
                 }
                 _ => {}
             }
@@ -1174,6 +1181,7 @@ impl App {
     fn draw(&mut self, frame: &mut Frame) {
         // Clear with theme background
         let area = frame.area();
+        self.last_frame_width = area.width;
         frame.render_widget(
             ratatui::widgets::Block::default().style(self.theme.base_style()),
             area,
@@ -2033,10 +2041,28 @@ impl App {
 
         if self.paused {
             spans.push(Span::styled(
-                " ⏸",
+                " ⏸ PAUSED",
                 Style::default()
                     .fg(self.theme.alert_warning)
                     .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        // An active filter hides rows, so say so where the user is looking.
+        if !self.process_state.filter.is_empty() {
+            spans.push(Span::styled(
+                format!(" /{}", self.process_state.filter),
+                Style::default()
+                    .fg(self.theme.fg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        // Threads are hidden by default; only flag the unusual state.
+        if self.show_threads {
+            spans.push(Span::styled(
+                " thr",
+                Style::default().fg(self.theme.fg_highlight),
             ));
         }
 
@@ -2069,6 +2095,16 @@ impl App {
         self.render_panel_indicator(&mut spans);
 
         spans.push(Span::styled(" ?", Style::default().fg(self.theme.fg_dim)));
+
+        // The clock is the first thing to give up its place on a narrow terminal.
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        const CLOCK_WIDTH: usize = 9; // " 12:34:56"
+        if area.width as usize >= used + CLOCK_WIDTH {
+            spans.push(Span::styled(
+                format!(" {}", chrono::Local::now().format("%H:%M:%S")),
+                Style::default().fg(self.theme.fg_dim),
+            ));
+        }
 
         let bar = Paragraph::new(Line::from(spans)).style(self.theme.base_style());
         frame.render_widget(bar, area);
@@ -2588,6 +2624,60 @@ mod tests {
         assert!(app.show_kernel_threads);
     }
 
+    /// Render the app and return the status bar (the bottom line) as text.
+    fn status_bar_text(app: &mut App, width: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let y = buf.area.height - 1;
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol())
+            .collect::<String>()
+    }
+
+    #[test]
+    fn test_status_bar_announces_pause() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert!(!status_bar_text(&mut app, 140).contains("PAUSED"));
+
+        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(status_bar_text(&mut app, 140).contains("PAUSED"));
+    }
+
+    #[test]
+    fn test_status_bar_shows_active_filter() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.process_state.filter = "nginx".to_string();
+        assert!(status_bar_text(&mut app, 140).contains("/nginx"));
+    }
+
+    #[test]
+    fn test_status_bar_flags_visible_threads() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert!(!status_bar_text(&mut app, 140).contains(" thr"));
+
+        app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
+        assert!(status_bar_text(&mut app, 140).contains("thr"));
+    }
+
+    #[test]
+    fn test_status_bar_drops_the_clock_when_cramped() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        // A clock reads as "12:34:56" — two colons between digits.
+        let has_clock = |text: &str| {
+            text.as_bytes().windows(8).any(|w| {
+                w[2] == b':'
+                    && w[5] == b':'
+                    && w.iter()
+                        .enumerate()
+                        .all(|(i, c)| if i == 2 || i == 5 { true } else { c.is_ascii_digit() })
+            })
+        };
+        assert!(has_clock(&status_bar_text(&mut app, 160)));
+        assert!(!has_clock(&status_bar_text(&mut app, 60)));
+    }
+
     #[test]
     fn test_cgroup_tree_loads_when_entered_via_tab() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
@@ -2904,6 +2994,7 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
+
 
 
 

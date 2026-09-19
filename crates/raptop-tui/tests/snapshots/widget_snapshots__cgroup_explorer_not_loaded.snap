@@ -2,7 +2,7 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╔ 🌳  Cgroup Explorer (cgroup v2) [Space=expand/collapse  e=expand all  c=collap╗
+╔ 🌳  Cgroup Explorer (cgroup v2) ══════════════════════════════════════════════╗
 ║Loading cgroup tree...                                                        ║
 ║                                                                              ║
 ║                                                                              ║
@@ -11,4 +11,4 @@ expression: output
 ║                                                                              ║
 ║                                                                              ║
 ║                                                                              ║
-╚══════════════════════════════════════════════════════════════════════════════╝
+╚ Space:expand/collapse  e:expand all  c:collapse all  Esc:back ═══════════════╝

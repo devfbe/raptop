@@ -16,7 +16,7 @@ use ratatui::{
     Frame,
 };
 
-use crate::theme::{format_bytes, Theme};
+use crate::{theme::{format_bytes, Theme}, widgets::key_hints::hint_line};
 
 // ─── Cgroup Tree Data Model ──────────────────────────────────────────
 
@@ -287,11 +287,17 @@ pub fn render_cgroup_explorer(
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("(cgroup v2) ", Style::default().fg(theme.fg_dim)),
-            Span::styled(
-                "[Space=expand/collapse  e=expand all  c=collapse all  Esc=back] ",
-                Style::default().fg(theme.fg_dim),
-            ),
         ]))
+        // Same place every other view puts its keys: the bottom border.
+        .title_bottom(hint_line(
+            theme,
+            &[
+                ("Space", "expand/collapse"),
+                ("e", "expand all"),
+                ("c", "collapse all"),
+                ("Esc", "back"),
+            ],
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
         .border_style(Style::default().fg(theme.border_focused));

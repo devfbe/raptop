@@ -63,6 +63,7 @@ pub mod docker;
 pub mod header;
 pub mod health;
 pub mod help;
+pub mod key_hints;
 pub mod memory;
 pub mod network;
 pub mod process;

@@ -52,6 +52,7 @@ use raptop_core::models::DiskSnapshot;
 
 use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
+    widgets::key_hints::hint_line,
     widgets::table_layout::{
         fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
     },
@@ -269,6 +270,15 @@ fn render_disk_table(
 
     let block = Block::default()
         .title(Line::from(title_spans))
+        .title_bottom(hint_line(
+            theme,
+            &[
+                ("s", "sort"),
+                ("r", "reverse"),
+                ("◀▶", "scroll"),
+                ("⇧Tab", "focus"),
+            ],
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(if is_focused {

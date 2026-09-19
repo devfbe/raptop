@@ -28,13 +28,17 @@ use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
     Frame,
 };
 
 use crate::theme::Theme;
 
+/// Share of the screen width the popup takes.
+const POPUP_WIDTH_PERCENT: u16 = 70;
+
 /// Section entry: either a section header or a keybinding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelpEntry {
     /// A colored section header.
     Section(&'static str),
@@ -112,14 +116,58 @@ fn help_entries() -> Vec<HelpEntry> {
     ]
 }
 
+/// Group the flat entry list into blocks, one per section.
+///
+/// A block is a section header plus everything up to the next header, so
+/// splitting the help across columns never tears a section in half.
+fn section_blocks(entries: Vec<HelpEntry>) -> Vec<Vec<HelpEntry>> {
+    let mut blocks: Vec<Vec<HelpEntry>> = Vec::new();
+    for entry in entries {
+        match entry {
+            HelpEntry::Section(_) => blocks.push(vec![entry]),
+            // A trailing blank belongs to the block it follows, not the next one.
+            _ => match blocks.last_mut() {
+                Some(block) => block.push(entry),
+                None => blocks.push(vec![entry]),
+            },
+        }
+    }
+    blocks
+}
+
+/// Deal the section blocks into `columns` columns of roughly equal height.
+///
+/// Blocks keep their order: reading down the first column and then the second
+/// gives the same sequence as the single-column layout.
+fn balance_columns(blocks: Vec<Vec<HelpEntry>>, columns: usize) -> Vec<Vec<HelpEntry>> {
+    let columns = columns.max(1);
+    if columns == 1 {
+        return vec![blocks.into_iter().flatten().collect()];
+    }
+
+    let total: usize = blocks.iter().map(Vec::len).sum();
+    let target = total.div_ceil(columns);
+
+    let mut out: Vec<Vec<HelpEntry>> = vec![Vec::new(); columns];
+    let mut current = 0;
+    for block in blocks {
+        // Move on once this column is full, but never leave the last one empty.
+        if current + 1 < columns && !out[current].is_empty() && out[current].len() >= target {
+            current += 1;
+        }
+        out[current].extend(block);
+    }
+    out
+}
+
 /// ❓ Render the help overlay as a centered popup with scroll support.
 ///
 /// `scroll_offset` controls how many lines are scrolled from the top.
 pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
     let area = frame.area();
 
-    // Calculate centered popup area (70% width, 85% height)
-    let popup_area = centered_rect(70, 85, area);
+    // Calculate centered popup area
+    let popup_area = centered_rect(POPUP_WIDTH_PERCENT, 85, area);
 
     // Clear the area behind the popup
     frame.render_widget(Clear, popup_area);
@@ -150,12 +198,10 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
 
-    // Build lines from entries
-    let entries = help_entries();
-    let mut lines: Vec<Line> = Vec::with_capacity(entries.len() + 4);
+    // A banner across the top, then the bindings below it.
+    let chunks = Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).split(inner);
 
-    // Title
-    lines.push(Line::from(vec![
+    let banner = Paragraph::new(Line::from(vec![
         Span::styled(
             "  🦖 RAPTOP ",
             Style::default()
@@ -167,10 +213,47 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
             "Themes: cyberpunk · dracula · nord · gruvbox · tokyo-night · catppuccin · matrix",
             Style::default().fg(theme.fg_dim),
         ),
-    ]));
-    lines.push(Line::from(""));
+    ]))
+    // The theme list is longer than a narrow popup; wrap it instead of cutting it.
+    .wrap(Wrap { trim: true });
+    frame.render_widget(banner, chunks[0]);
 
-    for entry in &entries {
+    // Two columns when there is room for them — the full list then fits without
+    // scrolling, which is the point of a keybinding reference.
+    let column_count = column_count_for_width(chunks[1].width);
+    let columns = balance_columns(section_blocks(help_entries()), column_count);
+    let column_areas = Layout::horizontal(vec![
+        Constraint::Ratio(1, column_count as u32);
+        column_count
+    ])
+    .split(chunks[1]);
+
+    for (entries, area) in columns.iter().zip(column_areas.iter()) {
+        let lines = entry_lines(theme, entries);
+        frame.render_widget(
+            Paragraph::new(lines).scroll((scroll_offset, 0)),
+            *area,
+        );
+    }
+}
+
+/// How many columns the binding list should use at this width.
+///
+/// One column needs about 50 cells to show a key and its description; below
+/// twice that, a second column would just squeeze both.
+fn column_count_for_width(width: u16) -> usize {
+    if width >= 100 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Render one column's worth of entries.
+fn entry_lines<'a>(theme: &Theme, entries: &[HelpEntry]) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line> = Vec::with_capacity(entries.len());
+
+    for entry in entries {
         match entry {
             HelpEntry::Section(title) => {
                 lines.push(Line::from(vec![
@@ -181,17 +264,16 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
                             .fg(theme.sparkline_primary)
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(
-                        format!(" {}", "─".repeat(40)),
-                        Style::default().fg(theme.border),
-                    ),
+                    // No trailing rule: in a two-column layout it would run
+                    // straight into the column beside it.
+                    Span::styled(" ──", Style::default().fg(theme.border)),
                 ]));
             }
             HelpEntry::Binding(key, desc) => {
                 lines.push(Line::from(vec![
                     Span::styled("  ", Style::default()),
                     Span::styled(
-                        format!("{key:>12}"),
+                        format!("{key:>8}"),
                         Style::default()
                             .fg(theme.fg_highlight)
                             .add_modifier(Modifier::BOLD),
@@ -206,14 +288,24 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
         }
     }
 
-    let help_text = Paragraph::new(lines).scroll((scroll_offset, 0));
-    frame.render_widget(help_text, inner);
+    lines
 }
 
-/// Total number of lines in the help content (for scroll bounds).
-pub fn help_line_count() -> u16 {
-    // 2 for title + blank, then each entry is 1 line
-    (2 + help_entries().len()) as u16
+/// Number of lines the help occupies on a terminal `width` cells wide.
+///
+/// With two columns the content is roughly half as tall, so the scroll limit
+/// has to follow the layout or the user can scroll into empty space. Takes the
+/// terminal width and applies the same popup geometry as [`render_help`].
+pub fn help_line_count_for_width(width: u16) -> u16 {
+    let popup_width = width * POPUP_WIDTH_PERCENT / 100;
+    let column_count = column_count_for_width(popup_width.saturating_sub(2));
+    let tallest = balance_columns(section_blocks(help_entries()), column_count)
+        .iter()
+        .map(Vec::len)
+        .max()
+        .unwrap_or(0);
+    // Plus the two-line banner above the columns.
+    (2 + tallest) as u16
 }
 
 /// Calculate a centered rectangle within `outer` at the given percentage size.
@@ -239,8 +331,87 @@ mod tests {
 
     #[test]
     fn test_help_line_count_matches_entries() {
-        let count = help_line_count();
-        assert!(count > 20);
+        // One narrow column holds every entry; two columns roughly halve it.
+        let narrow = help_line_count_for_width(80);
+        let wide = help_line_count_for_width(200);
+        assert!(narrow > 20);
+        assert!(
+            wide < narrow,
+            "two columns should be shorter: {wide} vs {narrow}"
+        );
+    }
+
+    #[test]
+    fn test_two_columns_only_when_the_popup_is_wide_enough() {
+        assert_eq!(column_count_for_width(60), 1);
+        assert_eq!(column_count_for_width(99), 1);
+        assert_eq!(column_count_for_width(100), 2);
+    }
+
+    #[test]
+    fn test_section_blocks_start_at_each_header() {
+        let blocks = section_blocks(vec![
+            HelpEntry::Section("General"),
+            HelpEntry::Binding("q", "quit"),
+            HelpEntry::Blank,
+            HelpEntry::Section("Views"),
+            HelpEntry::Binding("1", "dashboard"),
+        ]);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].len(), 3);
+        assert_eq!(blocks[1][0], HelpEntry::Section("Views"));
+    }
+
+    #[test]
+    fn test_balance_columns_keeps_reading_order() {
+        let blocks = vec![
+            vec![HelpEntry::Section("A"), HelpEntry::Binding("a", "1")],
+            vec![HelpEntry::Section("B"), HelpEntry::Binding("b", "2")],
+            vec![HelpEntry::Section("C"), HelpEntry::Binding("c", "3")],
+            vec![HelpEntry::Section("D"), HelpEntry::Binding("d", "4")],
+        ];
+        let columns = balance_columns(blocks, 2);
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0][0], HelpEntry::Section("A"));
+        assert_eq!(columns[1][0], HelpEntry::Section("C"));
+    }
+
+    #[test]
+    fn test_balance_columns_never_splits_a_section() {
+        let columns = balance_columns(section_blocks(help_entries()), 2);
+        for column in &columns {
+            // Every binding must be preceded by its section header.
+            let mut seen_section = false;
+            for entry in column {
+                match entry {
+                    HelpEntry::Section(_) => seen_section = true,
+                    HelpEntry::Binding(key, _) => assert!(
+                        seen_section,
+                        "binding '{key}' ended up without its section header"
+                    ),
+                    HelpEntry::Blank => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_balance_columns_splits_the_work_roughly_evenly() {
+        let columns = balance_columns(section_blocks(help_entries()), 2);
+        let first = columns[0].len() as i32;
+        let second = columns[1].len() as i32;
+        assert!(
+            (first - second).abs() <= 12,
+            "columns are lopsided: {first} vs {second}"
+        );
+    }
+
+    #[test]
+    fn test_balance_columns_single_column_is_the_flat_list() {
+        let entries = help_entries();
+        let flat = balance_columns(section_blocks(entries.clone()), 1);
+        assert_eq!(flat.len(), 1);
+        assert_eq!(flat[0].len(), entries.len());
     }
 
     #[test]

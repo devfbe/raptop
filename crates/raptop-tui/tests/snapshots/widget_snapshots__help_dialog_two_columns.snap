@@ -1,0 +1,35 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+
+
+
+                        ╔ ❓  Keyboard Shortcuts ═══════════════════════════════════════════════════════════════════════════════════════╗
+                        ║🦖  RAPTOP — System Monitor  Themes: cyberpunk · dracula · nord · gruvbox · tokyo-night · catppuccin · matrix  ║
+                        ║                                                                                                              ║
+                        ║  ── General ──                                          ── Process Sorting ──                                ║
+                        ║      ?/F1  │  Toggle this help overlay                       </>  │  Change sort field                       ║
+                        ║        F2  │  Open settings                                    r  │  Reverse sort direction                  ║
+                        ║        F3  │  Cycle theme forward                          p/n/u  │  Sort by PID / Name / User               ║
+                        ║     q/Esc  │  Quit raptop                                  s/c/m  │  Sort by State / CPU% / MEM%             ║
+                        ║     Space  │  Pause/resume auto-refresh                  d/w/S/i  │  Sort by DiskR / DiskW / Swap / CPUtime  ║
+                        ║       t/T  │  Cycle themes forward / backward                                                                ║
+                        ║       +/-  │  Increase / decrease refresh rate          ── Table Sorting (views with s/r) ──                 ║
+                        ║         E  │  Export snapshot to JSON file                     s  │  Cycle sort field (Net/Disk/Conn)        ║
+                        ║                                                                r  │  Toggle sort direction (Net/Disk/Conn)   ║
+                        ║  ── Views ──                                                                                                 ║
+                        ║         1  │  Dashboard (all panels)                    ── Filtering & Signals ──                            ║
+                        ║         !  │  Dashboard 2 (alternative layout)                 /  │  Enter filter mode (processes)           ║
+                        ║         2  │  CPU detailed view                                H  │  Show/hide a process's own threads       ║
+                        ║         3  │  Memory detailed view                           l/L  │  Toggle listen-only (connections)        ║
+                        ║         4  │  Disk detailed view                            F9/x  │  Send signal to selected process         ║
+                        ║         5  │  Network detailed view                                                                          ║
+                        ║         6  │  Process table view                        ── Tree Views (Cgroup Explorer) ──                   ║
+                        ║         7  │  Hardware health (sensors/battery/fans)       Space  │  Expand/collapse selected node           ║
+                        ║         8  │  System information (neofetch-style)              e  │  Expand all nodes                        ║
+                        ║         9  │  Cgroup v2 tree explorer                          c  │  Collapse all nodes                      ║
+                        ║         0  │  Network connections (ss/netstat)                                                               ║
+                        ║         B  │  Hardware health (alt shortcut)            ── Mouse ──                                          ║
+                        ║         D  │  Docker / Podman container view               Wheel  │  Scroll the focused table                ║
+                        ╚══════════════════════════════════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════════════════════════════════╝
