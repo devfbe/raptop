@@ -64,23 +64,43 @@ pub(crate) enum SettingsField {
 impl SettingsField {
     /// All fields in display order.
     const ALL: &'static [Self] = &[
+        // Grouped in display order — see `group()`.
         Self::Theme,
-        Self::RefreshMs,
         Self::DefaultView,
+        Self::ShowHeader,
+        Self::ShowCpuIdle,
         Self::ShowKernelThreads,
         Self::ShowThreads,
-        Self::MouseEnabled,
-        Self::ShowHeader,
         Self::ProcessSortField,
         Self::SortDirection,
-        Self::ShowCpuIdle,
+        Self::RefreshMs,
+        Self::MouseEnabled,
+        Self::HiddenInterfaces,
+        Self::HiddenMounts,
         Self::ExportFormat,
         Self::ExportDir,
         Self::DockerSocket,
         Self::DockerGrouping,
-        Self::HiddenInterfaces,
-        Self::HiddenMounts,
     ];
+
+    /// Section this field belongs to, so related settings sit together.
+    ///
+    /// Sixteen flat rows are a list to be read end to end; grouped, the one
+    /// being looked for is found by heading.
+    fn group(self) -> &'static str {
+        match self {
+            Self::Theme | Self::DefaultView | Self::ShowHeader | Self::ShowCpuIdle => "Appearance",
+            Self::ShowKernelThreads
+            | Self::ShowThreads
+            | Self::ProcessSortField
+            | Self::SortDirection => "Process list",
+            Self::RefreshMs | Self::MouseEnabled | Self::HiddenInterfaces | Self::HiddenMounts => {
+                "Data"
+            }
+            Self::ExportFormat | Self::ExportDir => "Export",
+            Self::DockerSocket | Self::DockerGrouping => "Docker",
+        }
+    }
 
     /// Human-readable label for this field.
     fn label(self) -> &'static str {
@@ -142,6 +162,8 @@ pub(crate) struct SettingsState {
     pub(crate) status_message: Option<(String, bool)>,
     /// Working copy of config (changes are staged here until saved).
     pub(crate) config: AppConfig,
+    /// The config as it was loaded, to tell changed fields from untouched ones.
+    pub(crate) saved_config: AppConfig,
 }
 
 impl SettingsState {
@@ -154,6 +176,19 @@ impl SettingsState {
         self.edit_buffer.clear();
         self.status_message = None;
         self.config = AppConfig::load();
+        self.saved_config = self.config.clone();
+    }
+
+    /// Whether `field` differs from what is on disk.
+    pub(crate) fn is_modified(&self, field: SettingsField) -> bool {
+        Self::value_of(&self.config, field) != Self::value_of(&self.saved_config, field)
+    }
+
+    /// Whether anything at all is waiting to be saved.
+    pub(crate) fn has_unsaved_changes(&self) -> bool {
+        SettingsField::ALL
+            .iter()
+            .any(|&field| self.is_modified(field))
     }
 
     /// Close the settings overlay.
@@ -186,33 +221,39 @@ impl SettingsState {
 
     /// Get the current value of the selected field as a display string.
     fn field_value(&self, field: SettingsField) -> String {
+        Self::value_of(&self.config, field)
+    }
+
+    /// Read a field out of any config, so the working copy and the saved one
+    /// can be compared field by field.
+    fn value_of(config: &AppConfig, field: SettingsField) -> String {
         match field {
-            SettingsField::Theme => self.config.theme.clone(),
-            SettingsField::RefreshMs => self.config.refresh_ms.to_string(),
-            SettingsField::DefaultView => view_label(self.config.default_view),
-            SettingsField::ShowKernelThreads => bool_label(self.config.show_kernel_threads),
-            SettingsField::ShowThreads => bool_label(self.config.show_threads),
-            SettingsField::MouseEnabled => bool_label(self.config.mouse_enabled),
-            SettingsField::ShowHeader => bool_label(self.config.show_header),
-            SettingsField::ProcessSortField => self.config.process_sort_field.clone(),
-            SettingsField::SortDirection => self.config.sort_direction.clone(),
-            SettingsField::ShowCpuIdle => bool_label(self.config.show_cpu_idle),
-            SettingsField::ExportFormat => self.config.export_format.clone(),
-            SettingsField::ExportDir => self.config.export_dir.clone(),
-            SettingsField::DockerSocket => self.config.docker_socket.clone(),
-            SettingsField::DockerGrouping => bool_label(self.config.docker_grouping),
+            SettingsField::Theme => config.theme.clone(),
+            SettingsField::RefreshMs => config.refresh_ms.to_string(),
+            SettingsField::DefaultView => view_label(config.default_view),
+            SettingsField::ShowKernelThreads => bool_label(config.show_kernel_threads),
+            SettingsField::ShowThreads => bool_label(config.show_threads),
+            SettingsField::MouseEnabled => bool_label(config.mouse_enabled),
+            SettingsField::ShowHeader => bool_label(config.show_header),
+            SettingsField::ProcessSortField => config.process_sort_field.clone(),
+            SettingsField::SortDirection => config.sort_direction.clone(),
+            SettingsField::ShowCpuIdle => bool_label(config.show_cpu_idle),
+            SettingsField::ExportFormat => config.export_format.clone(),
+            SettingsField::ExportDir => config.export_dir.clone(),
+            SettingsField::DockerSocket => config.docker_socket.clone(),
+            SettingsField::DockerGrouping => bool_label(config.docker_grouping),
             SettingsField::HiddenInterfaces => {
-                if self.config.hidden_interfaces.is_empty() {
+                if config.hidden_interfaces.is_empty() {
                     "(none)".to_string()
                 } else {
-                    self.config.hidden_interfaces.join(", ")
+                    config.hidden_interfaces.join(", ")
                 }
             }
             SettingsField::HiddenMounts => {
-                if self.config.hidden_mounts.is_empty() {
+                if config.hidden_mounts.is_empty() {
                     "(none)".to_string()
                 } else {
-                    self.config.hidden_mounts.join(", ")
+                    config.hidden_mounts.join(", ")
                 }
             }
         }
@@ -378,6 +419,7 @@ impl SettingsState {
     pub(crate) fn save(&mut self) -> bool {
         match self.config.save() {
             Ok(()) => {
+                self.saved_config = self.config.clone();
                 self.status_message = Some(("Settings saved!".to_string(), true));
                 true
             }
@@ -414,10 +456,19 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
 
     // Show unsaved indicator
     if state.status_message.is_none() {
-        title_spans.push(Span::styled(
-            "(Ctrl+S to save) ",
-            Style::default().fg(theme.fg_dim),
-        ));
+        if state.has_unsaved_changes() {
+            title_spans.push(Span::styled(
+                "• unsaved — Ctrl+S to save ",
+                Style::default()
+                    .fg(theme.alert_careful)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            title_spans.push(Span::styled(
+                "(Ctrl+S to save) ",
+                Style::default().fg(theme.fg_dim),
+            ));
+        }
     }
 
     let block = Block::default()
@@ -440,13 +491,11 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
     let visible_height = inner.height as usize;
     let fields = SettingsField::ALL;
 
-    // Calculate scroll offset to keep selected item visible
-    // We need 2 lines per field (label + value) plus section headers
-    let lines_per_field = 2usize;
-    let total_lines = fields.len() * lines_per_field + 4; // +4 for header/footer
-    let _ = total_lines; // used for bounds
-
-    let mut lines: Vec<Line> = Vec::with_capacity(fields.len() * 2 + 8);
+    let mut lines: Vec<Line> = Vec::with_capacity(fields.len() + 12);
+    // Line the selected field ends up on, for the scroll calculation below.
+    let mut selected_line = 0usize;
+    // Label column: wide enough for the longest label plus its type hint.
+    let label_width = 30usize;
 
     // Status message at top if present
     if let Some((ref msg, is_success)) = state.status_message {
@@ -462,11 +511,31 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
         lines.push(Line::from(""));
     }
 
+    let mut current_group = "";
     for (i, field) in fields.iter().enumerate() {
-        let is_selected = i == state.selected;
-        let value = state.field_value(*field);
+        // Section heading whenever the group changes.
+        if field.group() != current_group {
+            current_group = field.group();
+            if i > 0 {
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(vec![
+                Span::styled("  ── ", Style::default().fg(theme.border)),
+                Span::styled(
+                    current_group,
+                    Style::default()
+                        .fg(theme.sparkline_primary)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ──", Style::default().fg(theme.border)),
+            ]));
+        }
 
-        // Field label line
+        let is_selected = i == state.selected;
+        if is_selected {
+            selected_line = lines.len();
+        }
+
         let marker = if is_selected { " > " } else { "   " };
         let label_style = if is_selected {
             Style::default()
@@ -485,44 +554,49 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
             ""
         };
 
-        lines.push(Line::from(vec![
-            Span::styled(marker, Style::default().fg(theme.border_focused)),
-            Span::styled(field.label(), label_style),
-            Span::styled(hint, Style::default().fg(theme.fg_dim)),
-        ]));
+        // Label and value share one line: half the height, and the value is
+        // read next to the name it belongs to instead of below it.
+        let label = format!("{}{}", field.label(), hint);
+        let padding = label_width.saturating_sub(label.chars().count());
 
-        // Value line
+        let mut spans = vec![
+            Span::styled(marker, Style::default().fg(theme.border_focused)),
+            Span::styled(field.label().to_string(), label_style),
+            Span::styled(hint, Style::default().fg(theme.fg_dim)),
+            Span::styled(" ".repeat(padding + 1), Style::default()),
+        ];
+
         if state.editing && is_selected {
-            // Show edit buffer with blinking cursor
-            lines.push(Line::from(vec![
-                Span::styled("     ", Style::default()),
-                Span::styled(
-                    format!("{}_", state.edit_buffer),
-                    Style::default()
-                        .fg(theme.fg_highlight)
-                        .bg(theme.bg_highlight)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
+            spans.push(Span::styled(
+                format!("{}_", state.edit_buffer),
+                Style::default()
+                    .fg(theme.fg_highlight)
+                    .bg(theme.bg_highlight)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
             let value_style = if is_selected {
                 Style::default().fg(theme.sparkline_primary)
             } else {
                 Style::default().fg(theme.fg_dim)
             };
-            lines.push(Line::from(vec![
-                Span::styled("     ", Style::default()),
-                Span::styled(value, value_style),
-            ]));
+            spans.push(Span::styled(state.field_value(*field), value_style));
         }
+
+        // A dot marks what is staged but not yet written to disk.
+        if state.is_modified(*field) {
+            spans.push(Span::styled(
+                " •",
+                Style::default()
+                    .fg(theme.alert_careful)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+
+        lines.push(Line::from(spans));
     }
 
-    // Calculate scroll to keep selection visible
-    let selected_line = if state.status_message.is_some() {
-        state.selected * lines_per_field + 2
-    } else {
-        state.selected * lines_per_field
-    };
+    // Scroll so the selected line stays on screen.
     let scroll = if selected_line >= visible_height.saturating_sub(2) {
         (selected_line + 2).saturating_sub(visible_height) as u16
     } else {
@@ -586,6 +660,49 @@ mod tests {
             .iter()
             .position(|&f| f == field)
             .expect("field should be listed in SettingsField::ALL")
+    }
+
+    #[test]
+    fn test_every_field_belongs_to_a_group() {
+        for field in SettingsField::ALL {
+            assert!(!field.group().is_empty(), "{:?} has no group", field);
+        }
+    }
+
+    #[test]
+    fn test_fields_are_listed_grouped_together() {
+        // A group must not be interrupted and picked up again later, or the
+        // headings would repeat.
+        let mut seen: Vec<&str> = Vec::new();
+        let mut current = "";
+        for field in SettingsField::ALL {
+            if field.group() != current {
+                assert!(
+                    !seen.contains(&field.group()),
+                    "group '{}' appears twice",
+                    field.group()
+                );
+                current = field.group();
+                seen.push(current);
+            }
+        }
+        assert!(seen.len() >= 4, "expected several groups, got {seen:?}");
+    }
+
+    #[test]
+    fn test_modified_fields_are_tracked_until_saved() {
+        let mut state = SettingsState::default();
+        state.open();
+        assert!(!state.has_unsaved_changes());
+
+        state.selected = index_of(SettingsField::ShowThreads);
+        state.toggle_boolean();
+        assert!(state.is_modified(SettingsField::ShowThreads));
+        assert!(state.has_unsaved_changes());
+        assert!(
+            !state.is_modified(SettingsField::Theme),
+            "an untouched field must not be flagged"
+        );
     }
 
     #[test]
