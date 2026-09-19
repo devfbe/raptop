@@ -1,7 +1,11 @@
 //! # 🌡️ Sensor / Temperature Widget
 //!
 //! Renders hardware temperature sensors as a color-coded table
-//! with current, max, and critical threshold values.
+//! with current, max, CPU clock, and critical threshold values.
+//!
+//! This is the condensed dashboard panel: it usually shows only a handful of
+//! the available sensors, so rows are ordered hottest-first. The full-screen
+//! [`crate::widgets::health`] panel lists every sensor and stays alphabetical.
 
 use std::collections::VecDeque;
 
@@ -13,7 +17,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::SensorSnapshot;
+use raptop_core::models::{CpuSnapshot, CpuTopology, SensorSnapshot};
 
 use crate::theme::Theme;
 
@@ -26,6 +30,8 @@ pub fn render_sensors(
     theme: &Theme,
     sensors: &[SensorSnapshot],
     _sensor_temp_history: &[(String, VecDeque<f32>)],
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
 ) {
     if sensors.is_empty() {
         let block = Block::default()
@@ -49,16 +55,50 @@ pub fn render_sensors(
         return;
     }
 
-    // Sort sensors alphabetically by label
+    // Hottest first — the panel rarely has room for every sensor.
     let mut sorted_sensors: Vec<&SensorSnapshot> = sensors.iter().collect();
-    sorted_sensors.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    sort_by_heat(&mut sorted_sensors);
 
     // ─── Sensor table ────────────────────────────────────
-    render_sensor_table(frame, area, theme, &sorted_sensors);
+    render_sensor_table(frame, area, theme, &sorted_sensors, cpu, topology);
+}
+
+/// Order sensors so the ones worth looking at come first.
+///
+/// Critical sensors lead, then warnings, then everything else; within a
+/// severity band the hotter sensor wins, and equal readings fall back to the
+/// label so the order stays stable between refreshes.
+fn sort_by_heat(sensors: &mut [&SensorSnapshot]) {
+    sensors.sort_by(|a, b| {
+        let severity = |s: &SensorSnapshot| {
+            if s.is_critical() {
+                0
+            } else if s.is_warning() {
+                1
+            } else {
+                2
+            }
+        };
+        severity(a)
+            .cmp(&severity(b))
+            .then_with(|| {
+                b.temperature_celsius
+                    .partial_cmp(&a.temperature_celsius)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
 }
 
 /// Render the sensor table without sparklines.
-fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[&SensorSnapshot]) {
+fn render_sensor_table(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    sensors: &[&SensorSnapshot],
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) {
     let block = Block::default()
         .title(Line::from(vec![Span::styled(
             " 🌡️ Sensors ",
@@ -70,7 +110,7 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
         .border_type(BorderType::Rounded)
         .border_style(theme.border_style());
 
-    let header_cells = ["Sensor", "Temp", "Max", "Critical", "Status"]
+    let header_cells = ["Sensor", "Temp", "MHz", "Max", "Critical", "Status"]
         .iter()
         .map(|h| {
             Cell::from(*h).style(
@@ -102,10 +142,15 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
             .map(|c| format!("{c:.0}°C"))
             .unwrap_or_else(|| "—".to_string());
 
+        let clock_text = crate::widgets::cpu_clock::sensor_clock_mhz(&sensor.label, cpu, topology)
+            .map(|mhz| mhz.to_string())
+            .unwrap_or_else(|| "—".to_string());
+
         Row::new(vec![
             Cell::from(sensor.label.as_str()).style(Style::default().fg(theme.fg)),
             Cell::from(format!("{:.1}°C", sensor.temperature_celsius))
                 .style(Style::default().fg(temp_color).add_modifier(Modifier::BOLD)),
+            Cell::from(clock_text).style(Style::default().fg(theme.cpu_mid)),
             Cell::from(format!("{:.1}°C", sensor.max_celsius))
                 .style(Style::default().fg(theme.fg_dim)),
             Cell::from(crit_text).style(Style::default().fg(theme.fg_dim)),
@@ -116,6 +161,7 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
     let widths = [
         Constraint::Min(15),    // Sensor
         Constraint::Length(8),  // Temp
+        Constraint::Length(5),  // Clock (MHz)
         Constraint::Length(8),  // Max
         Constraint::Length(10), // Critical
         Constraint::Length(6),  // Status

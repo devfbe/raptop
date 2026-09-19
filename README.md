@@ -21,9 +21,8 @@
 
 - **Real-time monitoring** — CPU (per-core usr/sys/idle breakdown), memory, swap, disks, network, processes, and temperatures
 - **7 stunning themes** — Cyberpunk, Dracula, Nord, Gruvbox, Tokyo Night, Catppuccin Mocha, Matrix
-- **13 dedicated views** — Dashboard overview + 12 detail views for every subsystem
+- **13 dedicated views** — Two dashboard layouts + 11 detail views for every subsystem
 - **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes
-- **Process tree** — Parent-child hierarchy with expand/collapse and kernel thread filtering
 - **Process & container drill-down** — Enter any process or Docker/Podman container for detailed /proc info
 - **Signal dialog** — Send any Unix signal to a selected process (F9)
 - **Docker & Podman** — Container grouping via cgroup detection with runtime identification
@@ -113,6 +112,8 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `Ctrl+C` | Force quit |
 | `Esc` | Close overlay / exit detail view / quit |
 | `?` / `F1` | Toggle help overlay |
+| `F2` | Open settings overlay |
+| `F3` | Cycle theme forward |
 | `Space` | Pause / resume auto-refresh |
 | `+` / `=` | Increase refresh rate (faster, min 200ms) |
 | `-` | Decrease refresh rate (slower, max 10s) |
@@ -123,19 +124,19 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | Key | View |
 |-----|------|
 | `1` | Dashboard (all panels) |
+| `!` | Dashboard 2 (alternative layout) |
 | `2` | CPU detail |
 | `3` | Memory detail |
 | `4` | Disk detail |
 | `5` | Network detail |
 | `6` | Process table |
-| `7` | Sensor / temperature |
+| `7` / `B` | Hardware health (sensors, battery, fans, PSI) |
 | `8` | System info (neofetch-style) |
 | `9` | Cgroup explorer |
 | `0` | Network connections |
-| `P` | Process tree |
-| `B` | Battery |
 | `D` | Docker / containers |
 | `Tab` | Cycle to next view |
+| `⇧Tab` | Cycle panel focus within the dashboard |
 | `Enter` | Drill into selected process or container |
 
 ### Process Table
@@ -157,10 +158,11 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `d` | Sort by Disk Read |
 | `w` | Sort by Disk Write |
 | `i` | Sort by CPU Time |
-| `F2`-`F6` | Sort by PID / Name / CPU% / Memory / User |
+| `S` | Sort by Swap |
+| `<` / `>` | Previous / next sort field |
 | `F9` / `x` | Open signal dialog for selected process |
 
-### Process Tree & Cgroup Explorer
+### Cgroup Explorer
 
 | Key | Action |
 |-----|--------|
@@ -232,7 +234,7 @@ raptop/
             ├── lib.rs
             ├── app.rs      # App struct, event loop, keyboard + mouse handling
             ├── theme.rs    # 7 themes with 35 color fields + helpers
-            └── widgets/    # 17 widget modules
+            └── widgets/    # 19 widget modules
                 ├── header          # System info bar with alerts
                 ├── cpu             # Per-core segmented bars + history chart
                 ├── memory          # RAM/swap usage bars
@@ -240,8 +242,8 @@ raptop/
                 ├── network         # Interface table + RX/TX sparklines
                 ├── process         # Interactive sortable/filterable table
                 ├── process_detail  # /proc deep-dive (cgroups, namespaces, maps, fds)
-                ├── process_tree    # Parent-child hierarchy with expand/collapse
                 ├── sensor          # Temperature readings with severity colors
+                ├── cpu_clock       # Maps sensor labels to the matching CPU clock
                 ├── help            # Keybinding reference popup
                 ├── system_detail   # Neofetch-style system overview
                 ├── connections     # TCP/UDP connections (ss/netstat style)

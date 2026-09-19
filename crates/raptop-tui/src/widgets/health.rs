@@ -7,7 +7,7 @@
 //!
 //! The panel is split into **two columns** (50/50):
 //!
-//! - **Left column**: Temperature sensor table (Label | Temp | Max | Crit | Status).
+//! - **Left column**: Temperature sensor table (Label | Temp | MHz | Max | Crit | Status).
 //!
 //! - **Right column**: Battery section (ASCII art battery with fill level, state
 //!   indicator, charge gauge, and key stats) on top, fan section (animated ASCII
@@ -26,6 +26,8 @@
 //! | `batteries`          | `SystemSnapshot::batteries` → `Vec<BatterySnapshot>`|
 //! | `battery_history`    | `SystemCollector::battery_history`                 |
 //! | `fans`               | `SystemSnapshot::fans` → `Vec<FanSnapshot>`        |
+//! | `cpu`                | `SystemSnapshot::cpu` → per-core / average MHz      |
+//! | `topology`           | `SystemCollector::cpu_topology()`                   |
 //!
 //! ## ⌨️ Interactions
 //!
@@ -48,7 +50,9 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{BatterySnapshot, BatteryState, FanSnapshot, PsiSnapshot, SensorSnapshot};
+use raptop_core::models::{
+    BatterySnapshot, BatteryState, CpuSnapshot, CpuTopology, FanSnapshot, PsiSnapshot, SensorSnapshot,
+};
 
 use crate::theme::Theme;
 
@@ -64,6 +68,8 @@ pub fn render_health(
     theme: &Theme,
     sensors: &[SensorSnapshot],
     sensor_temp_history: &[(String, VecDeque<f32>)],
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
     batteries: &[BatterySnapshot],
     battery_history: &[(String, VecDeque<f32>)],
     fans: &[FanSnapshot],
@@ -97,7 +103,7 @@ pub fn render_health(
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).split(vchunks[0]);
 
     // ─── Left: Temperature sensors ───────────────────────────
-    render_sensor_section(frame, cols[0], theme, sensors, sensor_temp_history);
+    render_sensor_section(frame, cols[0], theme, sensors, sensor_temp_history, cpu, topology);
 
     // ─── Right: Batteries + Fans ─────────────────────────────
     render_power_section(
@@ -125,6 +131,8 @@ fn render_sensor_section(
     theme: &Theme,
     sensors: &[SensorSnapshot],
     _sensor_temp_history: &[(String, VecDeque<f32>)],
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
 ) {
     if sensors.is_empty() {
         let msg = Paragraph::new(Line::from(Span::styled(
@@ -161,12 +169,19 @@ fn render_sensor_section(
     frame.render_widget(sub_header, chunks[0]);
 
     // Sensor table
-    render_sensor_table(frame, chunks[1], theme, &sorted);
+    render_sensor_table(frame, chunks[1], theme, &sorted, cpu, topology);
 }
 
 /// Render the sensor table rows.
-fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[&SensorSnapshot]) {
-    let header_cells = ["Sensor", "Temp", "Max", "Crit", ""].iter().map(|h| {
+fn render_sensor_table(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    sensors: &[&SensorSnapshot],
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) {
+    let header_cells = ["Sensor", "Temp", "MHz", "Max", "Crit", ""].iter().map(|h| {
         Cell::from(*h).style(
             Style::default()
                 .fg(theme.proc_header)
@@ -196,10 +211,15 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
             .map(|c| format!("{c:.0}°"))
             .unwrap_or_else(|| "—".to_string());
 
+        let clock_text = crate::widgets::cpu_clock::sensor_clock_mhz(&sensor.label, cpu, topology)
+            .map(|mhz| mhz.to_string())
+            .unwrap_or_else(|| "—".to_string());
+
         Row::new(vec![
             Cell::from(sensor.label.as_str()).style(Style::default().fg(theme.fg)),
             Cell::from(format!("{:.1}°", sensor.temperature_celsius))
                 .style(Style::default().fg(temp_color).add_modifier(Modifier::BOLD)),
+            Cell::from(clock_text).style(Style::default().fg(theme.cpu_mid)),
             Cell::from(format!("{:.0}°", sensor.max_celsius))
                 .style(Style::default().fg(theme.fg_dim)),
             Cell::from(crit_text).style(Style::default().fg(theme.fg_dim)),
@@ -210,6 +230,7 @@ fn render_sensor_table(frame: &mut Frame, area: Rect, theme: &Theme, sensors: &[
     let widths = [
         Constraint::Min(10),   // Sensor
         Constraint::Length(6), // Temp
+        Constraint::Length(5), // Clock (MHz)
         Constraint::Length(5), // Max
         Constraint::Length(5), // Critical
         Constraint::Length(4), // Status
@@ -425,7 +446,7 @@ fn render_single_battery_art(
     };
 
     let power_line = Line::from(vec![
-        Span::styled(" {:.1}W", Style::default().fg(theme.fg_dim)),
+        Span::styled(" ⚡ ", Style::default().fg(theme.fg_dim)),
         Span::styled(
             format!("{:.1}W", bat.power_watts),
             Style::default().fg(theme.fg),

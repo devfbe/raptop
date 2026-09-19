@@ -99,7 +99,7 @@ impl ConnectionsSortField {
 }
 
 /// 🔌 State for the network connections view.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ConnectionsState {
     /// Table scroll state.
     pub table_state: TableState,
@@ -116,6 +116,22 @@ pub struct ConnectionsState {
     /// Horizontal scroll offset — number of columns to skip from the left.
     /// The first column (Proto) is always pinned.
     pub column_offset: usize,
+}
+
+impl Default for ConnectionsState {
+    /// Sorted by state, ascending — so listeners and established sockets sit
+    /// at the top and `TIME_WAIT` churn stays out of the way.
+    fn default() -> Self {
+        Self {
+            table_state: TableState::default(),
+            visible_count: 0,
+            filter_listen_only: false,
+            filter: String::new(),
+            sort_field: ConnectionsSortField::default(),
+            sort_ascending: true,
+            column_offset: 0,
+        }
+    }
 }
 
 impl ConnectionsState {
@@ -180,7 +196,13 @@ fn sort_connections(conns: &mut [NetConnection], field: ConnectionsSortField, as
     conns.sort_by(|a, b| {
         let ord = match field {
             ConnectionsSortField::Proto => a.protocol.to_string().cmp(&b.protocol.to_string()),
-            ConnectionsSortField::State => a.state.to_string().cmp(&b.state.to_string()),
+            // Rank by usefulness (listeners, then live sockets), not alphabet —
+            // otherwise TIME_WAIT churn sits at the top of the list.
+            ConnectionsSortField::State => a
+                .state
+                .sort_rank()
+                .cmp(&b.state.sort_rank())
+                .then_with(|| a.state.to_string().cmp(&b.state.to_string())),
             ConnectionsSortField::LocalPort => a.local_port.cmp(&b.local_port),
             ConnectionsSortField::RemotePort => a.remote_port.cmp(&b.remote_port),
             ConnectionsSortField::RxQueue => a.rx_queue.cmp(&b.rx_queue),
@@ -425,7 +447,8 @@ mod tests {
         assert_eq!(state.visible_count, 0);
         assert!(!state.filter_listen_only);
         assert_eq!(state.sort_field, ConnectionsSortField::State);
-        assert!(!state.sort_ascending);
+        // Ascending by default: the state ranking reads best top-down.
+        assert!(state.sort_ascending);
     }
 
     #[test]
@@ -465,6 +488,31 @@ mod tests {
         // Wrap
         state.next_sort_field();
         assert_eq!(state.sort_field, ConnectionsSortField::Proto);
+    }
+
+    #[test]
+    fn test_connections_sort_by_state_puts_listeners_first() {
+        let conn = |state: NetState| NetConnection {
+            state,
+            ..Default::default()
+        };
+        let mut conns = vec![
+            conn(NetState::TimeWait),
+            conn(NetState::Established),
+            conn(NetState::Listen),
+            conn(NetState::CloseWait),
+        ];
+        sort_connections(&mut conns, ConnectionsSortField::State, true);
+        let order: Vec<NetState> = conns.iter().map(|c| c.state).collect();
+        assert_eq!(
+            order,
+            vec![
+                NetState::Listen,
+                NetState::Established,
+                NetState::CloseWait,
+                NetState::TimeWait,
+            ]
+        );
     }
 
     #[test]
@@ -526,12 +574,12 @@ mod tests {
     #[test]
     fn test_connections_toggle_sort_direction() {
         let mut state = ConnectionsState::default();
-        assert!(!state.sort_ascending);
-
-        state.toggle_sort_direction();
         assert!(state.sort_ascending);
 
         state.toggle_sort_direction();
         assert!(!state.sort_ascending);
+
+        state.toggle_sort_direction();
+        assert!(state.sort_ascending);
     }
 }

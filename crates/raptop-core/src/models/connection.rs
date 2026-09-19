@@ -123,6 +123,35 @@ impl NetState {
     }
 }
 
+impl NetState {
+    /// Rank for "interesting first" sorting.
+    ///
+    /// Sockets a user actually looks for — listeners and live connections —
+    /// rank before the churn of half-closed and `TIME_WAIT` sockets, which
+    /// otherwise bury the list on a busy machine.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::NetState;
+    ///
+    /// assert!(NetState::Listen.sort_rank() < NetState::TimeWait.sort_rank());
+    /// assert!(NetState::Established.sort_rank() < NetState::Close.sort_rank());
+    /// ```
+    pub fn sort_rank(self) -> u8 {
+        match self {
+            Self::Listen => 0,
+            Self::Established => 1,
+            // Sockets mid-handshake or mid-teardown: still live, less common.
+            Self::SynSent | Self::SynRecv | Self::FinWait1 | Self::FinWait2 | Self::Closing => 2,
+            Self::Stateless => 3,
+            // Residue: nothing flows through these any more.
+            Self::TimeWait | Self::Close | Self::CloseWait | Self::LastAck => 4,
+            Self::Unknown => 5,
+        }
+    }
+}
+
 impl std::fmt::Display for NetState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

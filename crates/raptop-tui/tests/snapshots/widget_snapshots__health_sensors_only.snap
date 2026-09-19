@@ -4,9 +4,9 @@ expression: output
 ---
 ╭ 🏥  Hardware Health ──────────────────────────────────────────────────────────────────────────────╮
 │ 🌡️  Temperature Sensors (2)                       No batteries or fans detected (desktop?)        │
-│Sensor                    Temp   Max   Crit                                                       │
-│CPU Core 0                45.0°  60°   100°  OK                                                   │
-│NVMe SSD                  105.0° 105°  100°  CRIT                                                 │
+│Sensor              Temp   MHz   Max   Crit                                                       │
+│CPU Core 0          45.0°  —     60°   100°  OK                                                   │
+│NVMe SSD            105.0° —     105°  100°  CRIT                                                 │
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │

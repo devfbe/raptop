@@ -3,10 +3,10 @@ source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
 ╭ 🌡️  Sensors ────────────────────────────────────────────────────────╮
-│Sensor                           Temp     Max      Critical   Status│
-│CPU Core 0                       45.0°C   60.0°C   100°C      OK    │
-│GPU                              82.0°C   90.0°C   100°C      WARN  │
-│NVMe SSD                         105.0°C  105.0°C  100°C      CRIT  │
+│Sensor                     Temp     MHz   Max      Critical   Status│
+│NVMe SSD                   105.0°C  —     105.0°C  100°C      CRIT  │
+│GPU                        82.0°C   —     90.0°C   100°C      WARN  │
+│CPU Core 0                 45.0°C   —     60.0°C   100°C      OK    │
 │                                                                    │
 │                                                                    │
 │                                                                    │

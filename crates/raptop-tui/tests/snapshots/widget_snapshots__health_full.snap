@@ -4,9 +4,9 @@ expression: output
 ---
 ╭ 🏥  Hardware Health ──────────────────────────────────────────────────────────────────────────────╮
 │ 🌡️  Temperature Sensors (2)                       🔋  Battery (1)                                  │
-│Sensor                    Temp   Max   Crit       ╭──────────────╮     🔋  BAT0 — Discharging      │
-│CPU Core 0                52.0°  65°   100°  OK   │▓▓▓▓▓▓▓▓▓▓░░░░├╮    ████████████72% ███        │
-│GPU                       78.0°  85°   95°   WARN │▓▓▓▓▓▓▓▓▓▓░░░░├╯     {:.1}W12.5W  11.40V ~3h28m│
+│Sensor              Temp   MHz   Max   Crit       ╭──────────────╮     🔋  BAT0 — Discharging      │
+│CPU Core 0          52.0°  4200  65°   100°  OK   │▓▓▓▓▓▓▓▓▓▓░░░░├╮    ████████████72% ███        │
+│GPU                 78.0°  —     85°   95°   WARN │▓▓▓▓▓▓▓▓▓▓░░░░├╯     ⚡  12.5W  11.40V ~3h28m   │
 │                                                  ╰──────────────╯      HP:97%  Li-ion  cyc:200   │
 │                                                    🔋  72%              ⏱ 3h 28m remaining        │
 │                                                                                                  │

@@ -4,8 +4,8 @@ expression: output
 ---
 ╭ 🏥  Hardware Health ──────────────────────────────────────────────────────────────────────────────╮
 │ 🌡️  Temperature Sensors (1)                       🌀  Fans (1)                                     │
-│Sensor                    Temp   Max   Crit        ──┼──                                          │
-│CPU Package               92.0°  95°   100°  WARN    │                                            │
+│Sensor              Temp   MHz   Max   Crit        ──┼──                                          │
+│CPU Package         92.0°  —     95°   100°  WARN    │                                            │
 │                                                   ──┼──                                          │
 │                                                 cpu_fan 4500rpm [high]                           │
 │                                                                                                  │

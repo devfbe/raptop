@@ -192,7 +192,15 @@ fn snapshot_sensors_mixed_status() {
     let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(70, 10, |frame| {
-        sensor::render_sensors(frame, frame.area(), &theme, &sensors, &history);
+        sensor::render_sensors(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &history,
+            &CpuSnapshot::default(),
+            None,
+        );
     });
 
     insta::assert_snapshot!("sensors_mixed_status", output);
@@ -205,14 +213,22 @@ fn snapshot_sensors_empty() {
     let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(60, 6, |frame| {
-        sensor::render_sensors(frame, frame.area(), &theme, &sensors, &history);
+        sensor::render_sensors(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &history,
+            &CpuSnapshot::default(),
+            None,
+        );
     });
 
     insta::assert_snapshot!("sensors_empty", output);
 }
 
 #[test]
-fn snapshot_sensors_alphabetical_order() {
+fn snapshot_sensors_hottest_first() {
     let theme = Theme::cyberpunk();
     let sensors = vec![
         SensorSnapshot {
@@ -237,10 +253,18 @@ fn snapshot_sensors_alphabetical_order() {
     let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(70, 10, |frame| {
-        sensor::render_sensors(frame, frame.area(), &theme, &sensors, &history);
+        sensor::render_sensors(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &history,
+            &CpuSnapshot::default(),
+            None,
+        );
     });
 
-    insta::assert_snapshot!("sensors_alphabetical_order", output);
+    insta::assert_snapshot!("sensors_hottest_first", output);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1424,6 +1448,22 @@ fn snapshot_health_full() {
         },
     ];
     let sensor_history: Vec<(String, VecDeque<f32>)> = vec![];
+    let cpu = CpuSnapshot {
+        cores: vec![
+            CpuCoreSnapshot {
+                name: "cpu0".into(),
+                frequency_mhz: 4200,
+                ..Default::default()
+            },
+            CpuCoreSnapshot {
+                name: "cpu1".into(),
+                frequency_mhz: 3800,
+                ..Default::default()
+            },
+        ],
+        avg_frequency_mhz: 4000,
+        ..Default::default()
+    };
     let batteries = vec![BatterySnapshot {
         name: "BAT0".into(),
         charge_percent: 72.0,
@@ -1475,6 +1515,8 @@ fn snapshot_health_full() {
             &theme,
             &sensors,
             &sensor_history,
+            &cpu,
+            None,
             &batteries,
             &battery_history,
             &fans,
@@ -1498,6 +1540,8 @@ fn snapshot_health_empty() {
             &theme,
             &[],
             &[],
+            &CpuSnapshot::default(),
+            None,
             &[],
             &[],
             &[],
@@ -1535,6 +1579,8 @@ fn snapshot_health_sensors_only() {
             &theme,
             &sensors,
             &[],
+            &CpuSnapshot::default(),
+            None,
             &[],
             &[],
             &[],
@@ -1583,6 +1629,8 @@ fn snapshot_health_high_pressure() {
             &theme,
             &sensors,
             &[],
+            &CpuSnapshot::default(),
+            None,
             &[],
             &[],
             &fans,

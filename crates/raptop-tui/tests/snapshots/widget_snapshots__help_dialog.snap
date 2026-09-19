@@ -1,6 +1,5 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
-assertion_line: 671
 expression: output
 ---
 
@@ -20,6 +19,7 @@ expression: output
             ║                                                      ║
             ║  ── Views ────────────────────────────────────────   ║
             ║             1  │  Dashboard (all panels)             ║
+            ║             !  │  Dashboard 2 (alternative layout)   ║
             ║             2  │  CPU detailed view                  ║
             ║             3  │  Memory detailed view               ║
             ║             4  │  Disk detailed view                 ║
@@ -29,5 +29,4 @@ expression: output
             ║             8  │  System information (neofetch-style)║
             ║             9  │  Cgroup v2 tree explorer            ║
             ║             0  │  Network connections (ss/netstat)   ║
-            ║             B  │  Hardware health (alt shortcut)     ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

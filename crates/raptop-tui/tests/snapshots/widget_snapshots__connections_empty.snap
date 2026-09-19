@@ -2,7 +2,7 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
-╭ 🔌  Connections (0) [▼State] ─────────────────────────────────────────────────────────────────────╮
+╭ 🔌  Connections (0) [▲State] ─────────────────────────────────────────────────────────────────────╮
 │No connections found                                                                              │
 │                                                                                                  │
 │                                                                                                  │

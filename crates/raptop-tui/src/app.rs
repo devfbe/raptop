@@ -248,6 +248,18 @@ impl App {
         }
     }
 
+    /// Switch to `view`, doing whatever entering that view requires.
+    ///
+    /// The cgroup tree is read from sysfs on demand instead of every tick, so
+    /// it has to be refreshed on entry — otherwise the explorer shows
+    /// "Loading cgroup tree..." until the user presses a key.
+    fn set_view(&mut self, view: View) {
+        if view == View::CgroupExplorer && self.view != View::CgroupExplorer {
+            self.cgroup_state.refresh();
+        }
+        self.view = view;
+    }
+
     /// 🚀 Run the main event loop.
     ///
     /// Takes ownership of the terminal, draws the UI, and handles events
@@ -413,12 +425,12 @@ impl App {
             KeyCode::Esc => {
                 if self.view == View::ProcessDetailView {
                     // Return to the view we came from
-                    self.view = self.previous_view.unwrap_or(View::Process);
+                    self.set_view(self.previous_view.unwrap_or(View::Process));
                     self.selected_process_detail = None;
                     self.previous_view = None;
                 } else if self.view == View::ContainerDetailView {
                     // Return to the view we came from (Docker)
-                    self.view = self.previous_view.unwrap_or(View::Docker);
+                    self.set_view(self.previous_view.unwrap_or(View::Docker));
                     self.selected_container_detail = None;
                     self.previous_view = None;
                 } else if matches!(
@@ -429,7 +441,7 @@ impl App {
                         | View::Health
                         | View::Docker
                 ) {
-                    self.view = View::Dashboard;
+                    self.set_view(View::Dashboard);
                 } else {
                     self.should_quit = true;
                 }
@@ -455,24 +467,18 @@ impl App {
             KeyCode::F(3) => self.cycle_theme_forward(),
 
             // ─── View switching ───────────────────────────────
-            KeyCode::Char('1') => self.view = View::Dashboard,
-            KeyCode::Char('!') => self.view = View::Dashboard2,
-            KeyCode::Char('2') => self.view = View::Cpu,
-            KeyCode::Char('3') => self.view = View::Memory,
-            KeyCode::Char('4') => self.view = View::Disk,
-            KeyCode::Char('5') => self.view = View::Network,
-            KeyCode::Char('6') => self.view = View::Process,
-            KeyCode::Char('7') => self.view = View::Health,
-            KeyCode::Char('8') => self.view = View::System,
-            KeyCode::Char('9') => {
-                // Refresh cgroup tree when entering the view
-                if self.view != View::CgroupExplorer {
-                    self.cgroup_state.refresh();
-                }
-                self.view = View::CgroupExplorer;
-            }
-            KeyCode::Char('0') => self.view = View::Connections,
-            KeyCode::Tab => self.view = self.view.next(),
+            KeyCode::Char('1') => self.set_view(View::Dashboard),
+            KeyCode::Char('!') => self.set_view(View::Dashboard2),
+            KeyCode::Char('2') => self.set_view(View::Cpu),
+            KeyCode::Char('3') => self.set_view(View::Memory),
+            KeyCode::Char('4') => self.set_view(View::Disk),
+            KeyCode::Char('5') => self.set_view(View::Network),
+            KeyCode::Char('6') => self.set_view(View::Process),
+            KeyCode::Char('7') => self.set_view(View::Health),
+            KeyCode::Char('8') => self.set_view(View::System),
+            KeyCode::Char('9') => self.set_view(View::CgroupExplorer),
+            KeyCode::Char('0') => self.set_view(View::Connections),
+            KeyCode::Tab => self.set_view(self.view.next()),
             KeyCode::BackTab => {
                 // Shift+Tab: cycle focused panel within Dashboard or ProcessDetailView
                 if matches!(self.view, View::Dashboard | View::Dashboard2) || self.view == View::Dashboard2 {
@@ -514,18 +520,18 @@ impl App {
                         self.selected_process_detail = Some(detail);
                         self.process_detail_state.reset();
                         self.previous_view = Some(self.view);
-                        self.view = View::ProcessDetailView;
+                        self.set_view(View::ProcessDetailView);
                     }
                 } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.focused_panel == DashboardPanel::Disk
                 {
                     // Enter on focused disk panel switches to full Disk view
-                    self.view = View::Disk;
+                    self.set_view(View::Disk);
                 } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.focused_panel == DashboardPanel::Network
                 {
                     // Enter on focused network panel switches to full Network view
-                    self.view = View::Network;
+                    self.set_view(View::Network);
                 } else if self.view == View::Docker {
                     // Enter on Docker view drills into container detail
                     if let Some(cid) = self
@@ -539,7 +545,7 @@ impl App {
                         );
                         self.selected_container_detail = Some(detail);
                         self.previous_view = Some(self.view);
-                        self.view = View::ContainerDetailView;
+                        self.set_view(View::ContainerDetailView);
                     }
                 }
             }
@@ -809,8 +815,8 @@ impl App {
 
             // ─── View shortcut keys for new views ────────────
             // B = Battery, D = Docker (only when NOT in process view to avoid 'd' conflict)
-            KeyCode::Char('B') => self.view = View::Health,
-            KeyCode::Char('D') => self.view = View::Docker,
+            KeyCode::Char('B') => self.set_view(View::Health),
+            KeyCode::Char('D') => self.set_view(View::Docker),
 
             // ─── Export snapshot to JSON ──────────────────────
             KeyCode::Char('E') => self.export_snapshot(),
@@ -1257,6 +1263,8 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.collector.sensor_temp_history,
+            &self.snapshot.cpu,
+            self.collector.cpu_topology(),
         );
 
         // Right column: Process table (top), Disks + Network (bottom)
@@ -1472,6 +1480,8 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.collector.sensor_temp_history,
+            &self.snapshot.cpu,
+            self.collector.cpu_topology(),
         );
 
         self.network_area = row4_cols[1];
@@ -1732,6 +1742,8 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.collector.sensor_temp_history,
+            &self.snapshot.cpu,
+            self.collector.cpu_topology(),
             &self.snapshot.batteries,
             &self.collector.battery_history,
             &self.snapshot.fans,
@@ -2410,6 +2422,24 @@ mod tests {
     }
 
     #[test]
+    fn test_cgroup_tree_loads_when_entered_via_tab() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        // Tab around until the cgroup explorer comes up — it must arrive loaded,
+        // not stuck on "Loading cgroup tree...".
+        for _ in 0..20 {
+            app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+            if app.view == View::CgroupExplorer {
+                break;
+            }
+        }
+        assert_eq!(app.view, View::CgroupExplorer);
+        assert!(
+            app.cgroup_state.loaded,
+            "cgroup tree should be loaded on entry, not on the next keypress"
+        );
+    }
+
+    #[test]
     fn test_tab_cycles_view() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
@@ -2707,3 +2737,4 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
+

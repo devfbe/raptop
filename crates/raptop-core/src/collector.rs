@@ -2605,17 +2605,30 @@ fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
                 }
             }
             NetProtocol::Tcp6 | NetProtocol::Udp6 => {
+                // /proc stores the address as four 32-bit words in host byte
+                // order. Rebuild the 16 raw bytes and let `Ipv6Addr` render
+                // them — its Display is RFC 5952 (zero compression, and
+                // v4-mapped addresses printed as `::ffff:a.b.c.d`).
+                let mut octets = [0u8; 16];
+                let mut parsed_words = 0;
                 if addr_hex.len() == 32 {
-                    let mut groups = Vec::with_capacity(8);
-                    for i in 0..4 {
-                        let group = &addr_hex[i * 8..(i + 1) * 8];
-                        if let Ok(n) = u32::from_str_radix(group, 16) {
-                            let bytes = n.to_le_bytes();
-                            groups.push(format!("{:02x}{:02x}", bytes[0], bytes[1]));
-                            groups.push(format!("{:02x}{:02x}", bytes[2], bytes[3]));
-                        }
+                    for word in 0..4 {
+                        let group = &addr_hex[word * 8..(word + 1) * 8];
+                        let Ok(n) = u32::from_str_radix(group, 16) else {
+                            break;
+                        };
+                        octets[word * 4..(word + 1) * 4].copy_from_slice(&n.to_le_bytes());
+                        parsed_words += 1;
                     }
-                    groups.join(":")
+                }
+
+                if parsed_words == 4 {
+                    let addr = std::net::Ipv6Addr::from(octets);
+                    // A v4-mapped socket is really an IPv4 endpoint — show it as one.
+                    match addr.to_ipv4_mapped() {
+                        Some(v4) => v4.to_string(),
+                        None => addr.to_string(),
+                    }
                 } else {
                     addr_hex.to_string()
                 }
@@ -3425,6 +3438,30 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(port, 80);
         // IPv6 loopback — format depends on byte ordering
         assert!(addr.contains(':'));
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv6_compressed() {
+        // ::1 must render RFC 5952 style, not as eight zero-padded groups.
+        let (addr, _) =
+            parse_hex_addr_from_str("00000000000000000000000001000000:0050", NetProtocol::Tcp6);
+        assert_eq!(addr, "::1");
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv6_unspecified() {
+        let (addr, port) =
+            parse_hex_addr_from_str("00000000000000000000000000000000:1F90", NetProtocol::Tcp6);
+        assert_eq!(addr, "::");
+        assert_eq!(port, 8080);
+    }
+
+    #[test]
+    fn test_parse_hex_addr_ipv6_mapped_v4_shown_as_v4() {
+        // ::ffff:127.0.0.1 — a v4-mapped socket should read as the v4 address.
+        let (addr, _) =
+            parse_hex_addr_from_str("0000000000000000FFFF00000100007F:0050", NetProtocol::Tcp6);
+        assert_eq!(addr, "127.0.0.1");
     }
 
     #[test]

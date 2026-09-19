@@ -59,6 +59,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Blank,
         HelpEntry::Section("Views"),
         HelpEntry::Binding("1", "Dashboard (all panels)"),
+        HelpEntry::Binding("!", "Dashboard 2 (alternative layout)"),
         HelpEntry::Binding("2", "CPU detailed view"),
         HelpEntry::Binding("3", "Memory detailed view"),
         HelpEntry::Binding("4", "Disk detailed view"),
@@ -102,6 +103,11 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("Space", "Expand/collapse selected node"),
         HelpEntry::Binding("e", "Expand all nodes"),
         HelpEntry::Binding("c", "Collapse all nodes"),
+        HelpEntry::Blank,
+        HelpEntry::Section("Mouse"),
+        HelpEntry::Binding("Wheel", "Scroll the focused table"),
+        HelpEntry::Binding("Click", "Select a row / focus a panel"),
+        HelpEntry::Binding("Click ▁", "Status bar: left = next theme, right = previous"),
     ]
 }
 

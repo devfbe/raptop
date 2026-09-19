@@ -57,6 +57,7 @@ pub mod cgroup_explorer;
 pub mod connections;
 pub mod container_detail;
 pub mod cpu;
+pub mod cpu_clock;
 pub mod disk;
 pub mod docker;
 pub mod header;
