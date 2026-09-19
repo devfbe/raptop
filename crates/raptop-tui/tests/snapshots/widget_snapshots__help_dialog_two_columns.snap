@@ -22,14 +22,14 @@ expression: output
                         ║         1  │  Dashboard (all panels)                    ── Filtering & Signals ──                            ║
                         ║         !  │  Dashboard 2 (alternative layout)                 /  │  Enter filter mode (processes)           ║
                         ║         2  │  CPU detailed view                                H  │  Show/hide a process's own threads       ║
-                        ║         3  │  Memory detailed view                           l/L  │  Toggle listen-only (connections)        ║
-                        ║         4  │  Disk detailed view                            F9/x  │  Send signal to selected process         ║
-                        ║         5  │  Network detailed view                                                                          ║
-                        ║         6  │  Process table view                        ── Tree Views (Cgroup Explorer) ──                   ║
-                        ║         7  │  Hardware health (sensors/battery/fans)       Space  │  Expand/collapse selected node           ║
-                        ║         8  │  System information (neofetch-style)              e  │  Expand all nodes                        ║
-                        ║         9  │  Cgroup v2 tree explorer                          c  │  Collapse all nodes                      ║
-                        ║         0  │  Network connections (ss/netstat)                                                               ║
-                        ║         B  │  Hardware health (alt shortcut)            ── Mouse ──                                          ║
-                        ║         D  │  Docker / Podman container view               Wheel  │  Scroll the focused table                ║
+                        ║         3  │  Memory detailed view                             I  │  CPU%: per core ↔ share of all cores     ║
+                        ║         4  │  Disk detailed view                              F5  │  Process view: table ↔ tree              ║
+                        ║         5  │  Network detailed view                          l/L  │  Toggle listen-only (connections)        ║
+                        ║         6  │  Process table view                            F9/x  │  Send signal to selected process         ║
+                        ║         7  │  Hardware health (sensors/battery/fans)                                                         ║
+                        ║         8  │  System information (neofetch-style)       ── Tree Views (Process Tree, Cgroups) ──             ║
+                        ║         9  │  Cgroup v2 tree explorer                      Space  │  Expand/collapse selected node           ║
+                        ║         0  │  Network connections (ss/netstat)                 e  │  Expand all nodes                        ║
+                        ║         B  │  Hardware health (alt shortcut)                   c  │  Collapse all nodes                      ║
+                        ║         D  │  Docker / Podman container view                                                                 ║
                         ╚══════════════════════════════════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════════════════════════════════╝

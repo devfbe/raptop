@@ -412,7 +412,7 @@ pub fn render_process_tree(
         return nodes;
     }
 
-    let header_cells = ["", "PID", "User", "CPU%", "MEM%", "MEM", "State", "Name"]
+    let header_cells = ["PID", "User", "CPU%", "MEM%", "MEM", "State", "Name"]
         .iter()
         .map(|h| {
             Cell::from(*h).style(
@@ -433,7 +433,6 @@ pub fn render_process_tree(
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
 
         Row::new(vec![
-            Cell::from(tree_prefix).style(Style::default().fg(theme.border_focused)),
             Cell::from(proc.pid.to_string()).style(Style::default().fg(theme.fg_dim)),
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg)),
             Cell::from(format!("{:.1}", proc.cpu_percent))
@@ -449,23 +448,29 @@ pub fn render_process_tree(
             )),
             Cell::from(format_bytes(proc.memory_bytes)).style(Style::default().fg(theme.mem_used)),
             Cell::from(proc.state.to_string()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(proc.name.as_str()).style(
-                Style::default()
-                    .fg(theme.fg_highlight)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            // Branch and name belong together: an indent column of its own
+            // would leave the name floating at the far side of the panel,
+            // disconnected from the branch that explains where it sits.
+            Cell::from(Line::from(vec![
+                Span::styled(tree_prefix, Style::default().fg(theme.border_focused)),
+                Span::styled(
+                    proc.name.clone(),
+                    Style::default()
+                        .fg(theme.fg_highlight)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ])),
         ])
     });
 
     let widths = [
-        Constraint::Min(12),    // Tree indent
         Constraint::Length(8),  // PID
         Constraint::Length(10), // User
         Constraint::Length(7),  // CPU%
         Constraint::Length(6),  // MEM%
         Constraint::Length(9),  // MEM
         Constraint::Length(5),  // State
-        Constraint::Min(15),    // Name
+        Constraint::Min(20),    // Tree branch + name
     ];
 
     let table = Table::new(rows, widths)

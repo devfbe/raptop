@@ -28,7 +28,8 @@ use raptop_core::{
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::{
     cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
-    memory, network, process, process_detail, sensor, settings, signal_dialog, system_detail,
+    memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
+    system_detail,
 };
 
 /// Focusable panel within the Dashboard view.
@@ -148,6 +149,15 @@ pub struct App {
     /// Process table widget state.
     process_state: process::ProcessTableState,
 
+    /// Process tree widget state (used when the process view shows a tree).
+    process_tree_state: process_tree::ProcessTreeState,
+
+    /// Whether the full-screen process view draws a tree instead of a table.
+    tree_mode: bool,
+
+    /// Tree nodes from the last render, so key handlers know what is selected.
+    tree_nodes: Vec<process_tree::TreeNode>,
+
     /// Cgroup explorer widget state.
     cgroup_state: cgroup_explorer::CgroupExplorerState,
 
@@ -238,6 +248,9 @@ impl App {
             refresh_interval: Duration::from_millis(refresh_ms),
             should_quit: false,
             process_state: process::ProcessTableState::default(),
+            process_tree_state: process_tree::ProcessTreeState::default(),
+            tree_mode: false,
+            tree_nodes: Vec::new(),
             cgroup_state: cgroup_explorer::CgroupExplorerState::default(),
             signal_dialog_state: signal_dialog::SignalDialogState::default(),
             settings_state: settings::SettingsState::default(),
@@ -516,9 +529,12 @@ impl App {
             }
 
             // ─── Signal dialog (F9 or x) ─────────────────────
+            // htop's key for the same switch.
+            KeyCode::F(5) => self.tree_mode = !self.tree_mode,
+
             KeyCode::F(9) | KeyCode::Char('x') if self.is_process_view() => {
                 let sorted_procs = self.filter_and_sort_processes();
-                if let Some(pid) = self.process_state.selected_pid(&sorted_procs) {
+                if let Some(pid) = self.selected_process_pid(&sorted_procs) {
                     let name = sorted_procs
                         .iter()
                         .find(|p| p.pid == pid)
@@ -542,7 +558,7 @@ impl App {
                         && self.focused_panel == DashboardPanel::Process)
                 {
                     let sorted_procs = self.filter_and_sort_processes();
-                    if let Some(pid) = self.process_state.selected_pid(&sorted_procs) {
+                    if let Some(pid) = self.selected_process_pid(&sorted_procs) {
                         let detail = self.collector.collect_process_detail(pid);
                         self.selected_process_detail = Some(detail);
                         self.process_detail_state.reset();
@@ -598,6 +614,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_next(),
                     DashboardPanel::Network => self.network_state.select_next(),
                 },
+                _ if self.in_tree() => self.process_tree_state.select_next(),
                 _ => self.process_state.select_next(),
             },
             KeyCode::Up | KeyCode::Char('k') => match self.view {
@@ -612,6 +629,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_previous(),
                     DashboardPanel::Network => self.network_state.select_previous(),
                 },
+                _ if self.in_tree() => self.process_tree_state.select_prev(),
                 _ => self.process_state.select_previous(),
             },
             KeyCode::Home | KeyCode::Char('g') => match self.view {
@@ -629,6 +647,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
                     DashboardPanel::Network => self.network_state.table_state.select(Some(0)),
                 },
+                _ if self.in_tree() => self.process_tree_state.table_state.select(Some(0)),
                 _ => self.process_state.select_first(),
             },
             KeyCode::End | KeyCode::Char('G') => match self.view {
@@ -719,6 +738,17 @@ impl App {
             },
 
             // ─── Cgroup expand/collapse ──────────────────────
+            // Expand/collapse mirrors the cgroup explorer; elsewhere Space pauses.
+            KeyCode::Char(' ') if self.in_tree() => {
+                let nodes = std::mem::take(&mut self.tree_nodes);
+                self.process_tree_state.toggle_expand(&nodes);
+                self.tree_nodes = nodes;
+            }
+            KeyCode::Char('e') if self.in_tree() => {
+                let procs = self.filter_and_sort_processes();
+                self.process_tree_state.expand_all(&procs);
+            }
+            KeyCode::Char('c') if self.in_tree() => self.process_tree_state.collapse_all(),
             KeyCode::Char('e') if self.view == View::CgroupExplorer => {
                 self.cgroup_state.expand_all();
             }
@@ -844,6 +874,16 @@ impl App {
             // B = Battery, D = Docker (only when NOT in process view to avoid 'd' conflict)
             // htop's shortcut for the same thing: fold threads back into their process.
             KeyCode::Char('H') => self.show_threads = !self.show_threads,
+            // htop's "Irix mode" toggle: per-core percentages or share of the
+            // whole machine. A 16-thread build reads 1600% one way, 100% the other.
+            KeyCode::Char('I') => {
+                let cores = self.snapshot.cpu.cores.len().max(1) as f32;
+                self.process_state.cpu_divisor = if self.process_state.cpu_divisor > 1.0 {
+                    1.0
+                } else {
+                    cores
+                };
+            }
             KeyCode::Char('B') => self.set_view(View::Health),
             KeyCode::Char('D') => self.set_view(View::Docker),
 
@@ -1815,6 +1855,19 @@ impl App {
         self.process_area = chunks[1];
 
         let sorted_procs = self.filter_and_sort_processes();
+
+        if self.tree_mode {
+            self.process_tree_state.show_kernel_threads = self.show_kernel_threads;
+            self.tree_nodes = process_tree::render_process_tree(
+                frame,
+                chunks[1],
+                &self.theme,
+                &sorted_procs,
+                &mut self.process_tree_state,
+            );
+            return;
+        }
+
         process::render_processes(
             frame,
             chunks[1],
@@ -1825,6 +1878,20 @@ impl App {
         );
         // Keep tracked PID in sync with whatever row is now selected
         self.process_state.sync_tracked_pid(&sorted_procs);
+    }
+
+    /// Whether the process view is currently drawing a tree.
+    fn in_tree(&self) -> bool {
+        self.tree_mode && self.view == View::Process
+    }
+
+    /// PID the user is pointing at in the process view, tree or table.
+    fn selected_process_pid(&self, processes: &[ProcessSnapshot]) -> Option<u32> {
+        if self.tree_mode && self.view == View::Process {
+            self.process_tree_state.selected_pid(&self.tree_nodes)
+        } else {
+            self.process_state.selected_pid(processes)
+        }
     }
 
     /// Draw full-screen hardware health view (sensors + batteries + fans).
@@ -2824,6 +2891,77 @@ mod tests {
     }
 
     #[test]
+    fn test_f5_switches_the_process_view_to_a_tree() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        assert!(!app.tree_mode);
+
+        app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
+        assert!(app.tree_mode);
+        drawn(&mut app, 120, 24);
+        assert!(
+            !app.tree_nodes.is_empty(),
+            "the tree should have been built during the draw"
+        );
+
+        app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
+        assert!(!app.tree_mode);
+    }
+
+    #[test]
+    fn test_tree_mode_takes_over_collapse_and_expand_keys() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
+        drawn(&mut app, 120, 24);
+
+        let sort_before = app.process_state.sort_field;
+        app.handle_key(KeyCode::Char('c'), KeyModifiers::NONE);
+        assert!(
+            app.process_tree_state.expanded_pids.is_empty(),
+            "c should collapse the tree, not re-sort the table"
+        );
+        assert_eq!(app.process_state.sort_field, sort_before);
+
+        app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE);
+        assert!(!app.process_tree_state.expanded_pids.is_empty());
+    }
+
+    #[test]
+    fn test_space_still_pauses_outside_the_tree() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(app.paused, "the table view keeps Space as pause");
+    }
+
+    #[test]
+    fn test_tree_selection_drives_the_signal_dialog() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
+        drawn(&mut app, 120, 24);
+
+        app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
+        assert!(app.signal_dialog_state.visible);
+        let expected = app.process_tree_state.selected_pid(&app.tree_nodes);
+        assert_eq!(Some(app.signal_dialog_state.target_pid), expected);
+    }
+
+    #[test]
+    fn test_irix_toggle_switches_between_per_core_and_whole_machine() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let cores = app.snapshot.cpu.cores.len().max(1) as f32;
+        assert_eq!(app.process_state.cpu_divisor, 1.0);
+
+        app.handle_key(KeyCode::Char('I'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.cpu_divisor, cores);
+
+        app.handle_key(KeyCode::Char('I'), KeyModifiers::NONE);
+        assert_eq!(app.process_state.cpu_divisor, 1.0);
+    }
+
+    #[test]
     fn test_status_bar_announces_pause() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!status_bar_text(&mut app, 140).contains("PAUSED"));
@@ -3181,6 +3319,7 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
+
 
 
 

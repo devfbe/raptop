@@ -89,6 +89,14 @@ pub struct ProcessTableState {
     /// The first column (PID) is always pinned.
     pub column_offset: usize,
 
+    /// Divisor applied to CPU percentages before they are shown.
+    ///
+    /// `1.0` is htop's "Irix mode": a process pinned to two cores reads 200%.
+    /// Set to the core count, the same process reads as its share of the whole
+    /// machine instead. Sorting is unaffected — dividing by a constant cannot
+    /// reorder anything.
+    pub cpu_divisor: f32,
+
     /// Where each visible header cell sits, recorded during the last render.
     ///
     /// Lets a click on a column header be mapped back to the field it sorts
@@ -107,6 +115,7 @@ impl Default for ProcessTableState {
             visible_count: 0,
             tracked_pid: None,
             column_offset: 0,
+            cpu_divisor: 1.0,
             header_hits: Vec::new(),
         }
     }
@@ -295,6 +304,13 @@ pub fn render_processes(
 ) {
     state.visible_count = processes.len();
 
+    // A zero divisor would turn every reading into infinity.
+    let cpu_divisor = if state.cpu_divisor > 0.0 {
+        state.cpu_divisor
+    } else {
+        1.0
+    };
+
     // Build title with sort info and filter
     let mut title_spans = vec![
         Span::styled(
@@ -323,6 +339,15 @@ pub fn render_processes(
             Style::default().fg(theme.fg_highlight),
         ),
     ];
+
+    // Say when CPU% is a share of the whole machine rather than of one core,
+    // otherwise the numbers look like the process simply went quiet.
+    if cpu_divisor > 1.0 {
+        title_spans.push(Span::styled(
+            "CPU%: all cores ",
+            Style::default().fg(theme.fg_highlight),
+        ));
+    }
 
     // Horizontal scroll indicator
     if state.column_offset > 0 {
@@ -616,7 +641,7 @@ pub fn render_processes(
                     .add_modifier(dim),
             ),
             // CPU%
-            Cell::from(format!("{:.1}", proc.cpu_percent)).style(
+            Cell::from(format!("{:.1}", proc.cpu_percent / cpu_divisor)).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
                         theme.fg_dim
@@ -750,6 +775,64 @@ pub fn render_processes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn busy_process() -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid: 42,
+            tgid: 42,
+            name: "builder".into(),
+            cpu_percent: 800.0,
+            ..Default::default()
+        }
+    }
+
+    fn render_table(state: &mut ProcessTableState) -> String {
+        let theme = Theme::cyberpunk();
+        let procs = vec![busy_process()];
+        let backend = ratatui::backend::TestBackend::new(120, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_processes(f, f.area(), &theme, &procs, state, false))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn test_cpu_percent_is_per_core_by_default() {
+        let mut state = ProcessTableState::default();
+        let text = render_table(&mut state);
+        assert!(text.contains("800.0"), "expected the raw per-core reading");
+    }
+
+    #[test]
+    fn test_cpu_percent_normalised_by_the_divisor() {
+        let mut state = ProcessTableState {
+            cpu_divisor: 8.0,
+            ..Default::default()
+        };
+        let text = render_table(&mut state);
+        assert!(text.contains("100.0"), "800% across 8 cores is 100%");
+        assert!(
+            text.contains("CPU%: all cores"),
+            "the title should say the reading is normalised"
+        );
+    }
+
+    #[test]
+    fn test_cpu_divisor_of_zero_does_not_produce_infinity() {
+        let mut state = ProcessTableState {
+            cpu_divisor: 0.0,
+            ..Default::default()
+        };
+        let text = render_table(&mut state);
+        assert!(text.contains("800.0"));
+        assert!(!text.contains("inf"));
+    }
+
 
     #[test]
     fn test_process_table_state_navigation() {

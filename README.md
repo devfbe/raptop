@@ -22,6 +22,7 @@
 - **Real-time monitoring** — CPU (per-core usr/sys/idle breakdown), memory, swap, disks, network, processes, and temperatures
 - **7 stunning themes** — Cyberpunk, Dracula, Nord, Gruvbox, Tokyo Night, Catppuccin Mocha, Matrix
 - **13 dedicated views** — Two dashboard layouts + 11 detail views for every subsystem
+- **Process tree** — `F5` shows the parent-child hierarchy with expand/collapse
 - **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes, threads folded into their process (`H` to unfold)
 - **Process & container drill-down** — Enter any process or Docker/Podman container for detailed /proc info
 - **Signal dialog** — Send any Unix signal to a selected process (F9)
@@ -149,6 +150,8 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `G` / `End` | Jump to last |
 | `/` | Enter filter mode (regex search) |
 | `H` | Show/hide threads (a process's own tasks) |
+| `I` | CPU% per core ↔ as a share of all cores |
+| `F5` | Switch the process view between table and tree |
 | `r` | Toggle sort direction |
 | `p` | Sort by PID |
 | `n` | Sort by Name |
@@ -163,7 +166,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `<` / `>` | Previous / next sort field |
 | `F9` / `x` | Open signal dialog for selected process |
 
-### Cgroup Explorer
+### Process Tree & Cgroup Explorer
 
 | Key | Action |
 |-----|--------|
