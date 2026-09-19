@@ -96,6 +96,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Blank,
         HelpEntry::Section("Filtering & Signals"),
         HelpEntry::Binding("/", "Enter filter mode (processes)"),
+        HelpEntry::Binding("H", "Show/hide a process's own threads"),
         HelpEntry::Binding("l/L", "Toggle listen-only (connections)"),
         HelpEntry::Binding("F9/x", "Send signal to selected process"),
         HelpEntry::Blank,

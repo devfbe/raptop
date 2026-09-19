@@ -24,6 +24,12 @@ pub struct ProcessSnapshot {
     pub pid: u32,
     /// Parent process ID.
     pub ppid: Option<u32>,
+    /// Thread group ID — the PID of the process this task belongs to.
+    ///
+    /// Equal to [`Self::pid`] for a real process. A thread reports its parent
+    /// process's PID here, which is how [`Self::is_thread`] tells the two
+    /// apart. `0` when `/proc/<pid>/status` could not be read.
+    pub tgid: u32,
     /// Process name (short, from comm).
     pub name: String,
     /// Full command line (program + arguments).
@@ -86,6 +92,28 @@ pub enum ProcessState {
     Dead,
     /// Unknown state not covered above.
     Unknown,
+}
+
+impl ProcessSnapshot {
+    /// Whether this entry is a thread of another process rather than a process.
+    ///
+    /// The kernel exposes every thread under `/proc` exactly like a process, so
+    /// a busy JVM shows up as two hundred near-identical rows carrying the same
+    /// memory figure. Callers that want one row per program filter these out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::ProcessSnapshot;
+    ///
+    /// let main = ProcessSnapshot { pid: 1234, tgid: 1234, ..Default::default() };
+    /// let worker = ProcessSnapshot { pid: 1240, tgid: 1234, ..Default::default() };
+    /// assert!(!main.is_thread());
+    /// assert!(worker.is_thread());
+    /// ```
+    pub fn is_thread(&self) -> bool {
+        self.tgid != 0 && self.tgid != self.pid
+    }
 }
 
 impl std::fmt::Display for ProcessState {

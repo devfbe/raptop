@@ -20,7 +20,7 @@ use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
     models::{
-        send_signal, sort_processes, ContainerDetail, ProcessDetail, ProcessSnapshot,
+        send_signal, sort_processes, AppConfig, ContainerDetail, ProcessDetail, ProcessSnapshot,
         ProcessSortField, SortDirection, SystemSnapshot,
     },
 };
@@ -187,6 +187,15 @@ pub struct App {
     /// Whether to show the idle line chart in CPU breakdown graphs.
     show_cpu_idle: bool,
 
+    /// Whether a process's threads are listed as rows of their own.
+    ///
+    /// Off by default — `/proc` exposes every thread like a process, so a JVM
+    /// otherwise contributes two hundred rows that all repeat its memory figure.
+    show_threads: bool,
+
+    /// Whether kernel threads are listed.
+    show_kernel_threads: bool,
+
     /// Transient status message (message, is_success, expiry time).
     export_message: Option<(String, bool, Instant)>,
 
@@ -239,6 +248,8 @@ impl App {
             previous_view: None,
             export_dir,
             show_cpu_idle,
+            show_threads: false,
+            show_kernel_threads: false,
             export_message: None,
             process_area: ratatui::layout::Rect::default(),
             disk_area: ratatui::layout::Rect::default(),
@@ -246,6 +257,15 @@ impl App {
             status_area: ratatui::layout::Rect::default(),
             tick: 0,
         }
+    }
+
+    /// Take over the persisted settings that decide what the process list shows.
+    ///
+    /// Called once at startup and again whenever the settings overlay saves,
+    /// so a change takes effect without a restart.
+    pub fn apply_config(&mut self, config: &AppConfig) {
+        self.show_threads = config.show_threads;
+        self.show_kernel_threads = config.show_kernel_threads;
     }
 
     /// Switch to `view`, doing whatever entering that view requires.
@@ -815,6 +835,8 @@ impl App {
 
             // ─── View shortcut keys for new views ────────────
             // B = Battery, D = Docker (only when NOT in process view to avoid 'd' conflict)
+            // htop's shortcut for the same thing: fold threads back into their process.
+            KeyCode::Char('H') => self.show_threads = !self.show_threads,
             KeyCode::Char('B') => self.set_view(View::Health),
             KeyCode::Char('D') => self.set_view(View::Docker),
 
@@ -1077,6 +1099,10 @@ impl App {
         // Update show_cpu_idle
         self.show_cpu_idle = cfg.show_cpu_idle;
 
+        // Update what the process list is allowed to show
+        self.show_threads = cfg.show_threads;
+        self.show_kernel_threads = cfg.show_kernel_threads;
+
         // Update export directory
         self.export_dir.clone_from(&cfg.export_dir);
 
@@ -1217,7 +1243,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         // ─── Body: 2 columns ────────────────────────────────
@@ -1347,7 +1374,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         let body = main_chunks[1];
@@ -1510,7 +1538,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         cpu::render_cpu(
@@ -1546,7 +1575,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
@@ -1578,8 +1608,12 @@ impl App {
             return;
         }
 
-        let mut procs: Vec<&raptop_core::models::ProcessSnapshot> =
-            self.snapshot.processes.iter().collect();
+        let mut procs: Vec<&raptop_core::models::ProcessSnapshot> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|p| self.shows_process(p))
+            .collect();
         procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
 
         let header = Row::new(vec!["PID", "Name", "MEM", "MEM%"])
@@ -1630,7 +1664,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         // Split body: disk table on top, I/O line chart below (proportional).
@@ -1673,7 +1708,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         network::render_network(
@@ -1701,7 +1737,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         // Cache the process area for mouse hit-testing
@@ -1733,7 +1770,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         health::render_health(
@@ -1765,7 +1803,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         system_detail::render_system_detail(
@@ -1792,7 +1831,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         cgroup_explorer::render_cgroup_explorer(
@@ -1816,7 +1856,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         if let Some(ref detail) = self.selected_process_detail {
@@ -1848,7 +1889,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         connections::render_connections(
@@ -1873,7 +1915,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         docker::render_docker(
@@ -1898,7 +1941,8 @@ impl App {
             self.snapshot.uptime_secs,
             &self.collector.global_cpu_history,
             &self.snapshot.memory,
-            self.snapshot.processes.len(),
+            self.process_count(),
+            self.thread_count(),
         );
 
         if let Some(ref detail) = self.selected_container_detail {
@@ -2105,27 +2149,54 @@ impl App {
         }
     }
 
+    /// Number of real processes in the current snapshot.
+    fn process_count(&self) -> usize {
+        self.snapshot
+            .processes
+            .iter()
+            .filter(|p| !p.is_thread())
+            .count()
+    }
+
+    /// Number of threads those processes have spawned.
+    fn thread_count(&self) -> usize {
+        self.snapshot
+            .processes
+            .iter()
+            .filter(|p| p.is_thread())
+            .count()
+    }
+
+    /// Whether this entry belongs in a process listing at all.
+    ///
+    /// Threads and kernel threads are hidden unless the user asked for them —
+    /// they repeat their parent's memory figure and would otherwise crowd out
+    /// every real process in the table.
+    fn shows_process(&self, proc: &ProcessSnapshot) -> bool {
+        (self.show_threads || !proc.is_thread())
+            && (self.show_kernel_threads || !proc.is_kernel_thread)
+    }
+
     /// Filter and sort the process list based on current state.
     ///
     /// After sorting, restores the table selection to the row matching
     /// the previously tracked PID so the selection doesn't jump.
     fn filter_and_sort_processes(&mut self) -> Vec<ProcessSnapshot> {
-        let mut procs: Vec<ProcessSnapshot> = if self.process_state.filter.is_empty() {
-            self.snapshot.processes.clone()
-        } else {
-            let filter_lower = self.process_state.filter.to_lowercase();
-            self.snapshot
-                .processes
-                .iter()
-                .filter(|p| {
-                    p.name.to_lowercase().contains(&filter_lower)
-                        || p.command.to_lowercase().contains(&filter_lower)
-                        || p.user.to_lowercase().contains(&filter_lower)
-                        || p.pid.to_string().contains(&filter_lower)
-                })
-                .cloned()
-                .collect()
-        };
+        let filter_lower = self.process_state.filter.to_lowercase();
+        let mut procs: Vec<ProcessSnapshot> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|p| self.shows_process(p))
+            .filter(|p| {
+                filter_lower.is_empty()
+                    || p.name.to_lowercase().contains(&filter_lower)
+                    || p.command.to_lowercase().contains(&filter_lower)
+                    || p.user.to_lowercase().contains(&filter_lower)
+                    || p.pid.to_string().contains(&filter_lower)
+            })
+            .cloned()
+            .collect();
 
         sort_processes(
             &mut procs,
@@ -2419,6 +2490,102 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('Q'), KeyModifiers::NONE);
         assert!(app.should_quit);
+    }
+
+    /// A JVM-shaped snapshot: one process plus three of its threads,
+    /// all reporting the same memory figure, plus one kernel thread.
+    fn threaded_snapshot() -> Vec<ProcessSnapshot> {
+        let thread = |pid: u32, name: &str| ProcessSnapshot {
+            pid,
+            tgid: 1000,
+            name: name.to_string(),
+            memory_bytes: 5_700_000_000,
+            ..Default::default()
+        };
+        vec![
+            ProcessSnapshot {
+                pid: 1000,
+                tgid: 1000,
+                name: "java".to_string(),
+                memory_bytes: 5_700_000_000,
+                ..Default::default()
+            },
+            thread(1001, "C2 CompilerThread"),
+            thread(1002, "G1 Main Marker"),
+            thread(1003, "VM Thread"),
+            ProcessSnapshot {
+                pid: 2,
+                tgid: 2,
+                name: "kthreadd".to_string(),
+                is_kernel_thread: true,
+                ..Default::default()
+            },
+        ]
+    }
+
+    #[test]
+    fn test_process_list_hides_threads_by_default() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.snapshot.processes = threaded_snapshot();
+
+        let shown = app.filter_and_sort_processes();
+        let names: Vec<&str> = shown.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["java"], "only the process itself should remain");
+    }
+
+    #[test]
+    fn test_h_key_reveals_threads() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.snapshot.processes = threaded_snapshot();
+
+        app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
+        assert_eq!(app.filter_and_sort_processes().len(), 4);
+
+        app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
+        assert_eq!(app.filter_and_sort_processes().len(), 1);
+    }
+
+    #[test]
+    fn test_kernel_threads_follow_their_setting() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.snapshot.processes = threaded_snapshot();
+
+        assert!(!app
+            .filter_and_sort_processes()
+            .iter()
+            .any(|p| p.is_kernel_thread));
+
+        let config = AppConfig {
+            show_kernel_threads: true,
+            ..AppConfig::default()
+        };
+        app.apply_config(&config);
+        assert!(app
+            .filter_and_sort_processes()
+            .iter()
+            .any(|p| p.is_kernel_thread));
+    }
+
+    #[test]
+    fn test_text_filter_still_applies_with_threads_hidden() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.snapshot.processes = threaded_snapshot();
+        app.process_state.filter = "nothing-matches".to_string();
+
+        assert!(app.filter_and_sort_processes().is_empty());
+    }
+
+    #[test]
+    fn test_apply_config_takes_over_thread_settings() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let config = AppConfig {
+            show_threads: true,
+            show_kernel_threads: true,
+            ..AppConfig::default()
+        };
+        app.apply_config(&config);
+        assert!(app.show_threads);
+        assert!(app.show_kernel_threads);
     }
 
     #[test]
@@ -2737,5 +2904,6 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
+
 
 

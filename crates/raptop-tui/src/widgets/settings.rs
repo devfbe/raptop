@@ -47,6 +47,7 @@ pub(crate) enum SettingsField {
     RefreshMs,
     DefaultView,
     ShowKernelThreads,
+    ShowThreads,
     MouseEnabled,
     ShowHeader,
     ProcessSortField,
@@ -67,6 +68,7 @@ impl SettingsField {
         Self::RefreshMs,
         Self::DefaultView,
         Self::ShowKernelThreads,
+        Self::ShowThreads,
         Self::MouseEnabled,
         Self::ShowHeader,
         Self::ProcessSortField,
@@ -87,6 +89,7 @@ impl SettingsField {
             Self::RefreshMs => "Refresh Rate (ms)",
             Self::DefaultView => "Default View",
             Self::ShowKernelThreads => "Show Kernel Threads",
+            Self::ShowThreads => "Show Threads",
             Self::MouseEnabled => "Mouse Support",
             Self::ShowHeader => "Show Header Bar",
             Self::ProcessSortField => "Process Sort Field",
@@ -188,6 +191,7 @@ impl SettingsState {
             SettingsField::RefreshMs => self.config.refresh_ms.to_string(),
             SettingsField::DefaultView => view_label(self.config.default_view),
             SettingsField::ShowKernelThreads => bool_label(self.config.show_kernel_threads),
+            SettingsField::ShowThreads => bool_label(self.config.show_threads),
             SettingsField::MouseEnabled => bool_label(self.config.mouse_enabled),
             SettingsField::ShowHeader => bool_label(self.config.show_header),
             SettingsField::ProcessSortField => self.config.process_sort_field.clone(),
@@ -219,6 +223,9 @@ impl SettingsState {
         match self.selected_field() {
             SettingsField::ShowKernelThreads => {
                 self.config.show_kernel_threads = !self.config.show_kernel_threads;
+            }
+            SettingsField::ShowThreads => {
+                self.config.show_threads = !self.config.show_threads;
             }
             SettingsField::MouseEnabled => {
                 self.config.mouse_enabled = !self.config.mouse_enabled;
@@ -573,9 +580,17 @@ mod tests {
         assert!(state.edit_buffer.is_empty());
     }
 
+    /// Position of a field in the overlay, so tests survive new settings.
+    fn index_of(field: SettingsField) -> usize {
+        SettingsField::ALL
+            .iter()
+            .position(|&f| f == field)
+            .expect("field should be listed in SettingsField::ALL")
+    }
+
     #[test]
     fn test_settings_field_count() {
-        assert_eq!(SettingsField::ALL.len(), 15);
+        assert_eq!(SettingsField::ALL.len(), 16);
     }
 
     #[test]
@@ -599,7 +614,7 @@ mod tests {
     fn test_settings_close_resets_state() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 5;
+        state.selected = index_of(SettingsField::ShowHeader);
         state.editing = true;
         state.edit_buffer = "test".to_string();
         state.close();
@@ -641,7 +656,7 @@ mod tests {
         state.open();
 
         // Navigate to ShowKernelThreads (index 3)
-        state.selected = 3;
+        state.selected = index_of(SettingsField::ShowKernelThreads);
         assert!(!state.config.show_kernel_threads);
         state.toggle_boolean();
         assert!(state.config.show_kernel_threads);
@@ -653,7 +668,7 @@ mod tests {
     fn test_settings_cycle_theme() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 0; // Theme field
+        state.selected = index_of(SettingsField::Theme);
         assert_eq!(state.config.theme, "cyberpunk");
 
         state.cycle_forward();
@@ -670,7 +685,7 @@ mod tests {
     fn test_settings_cycle_sort_direction() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 7; // SortDirection field
+        state.selected = index_of(SettingsField::SortDirection);
         assert_eq!(state.config.sort_direction, "desc");
 
         state.cycle_forward();
@@ -684,7 +699,7 @@ mod tests {
     fn test_settings_cycle_default_view() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 2; // DefaultView field
+        state.selected = index_of(SettingsField::DefaultView);
         assert_eq!(state.config.default_view, 1);
 
         state.cycle_forward();
@@ -704,7 +719,7 @@ mod tests {
     fn test_settings_text_edit_flow() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 10; // ExportDir
+        state.selected = index_of(SettingsField::ExportDir);
 
         // Start editing
         state.start_edit();
@@ -724,7 +739,7 @@ mod tests {
     fn test_settings_edit_cancel() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 10; // ExportDir
+        state.selected = index_of(SettingsField::ExportDir);
         let original = state.config.export_dir.clone();
 
         state.start_edit();
@@ -739,7 +754,7 @@ mod tests {
     fn test_settings_refresh_ms_validation() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 1; // RefreshMs
+        state.selected = index_of(SettingsField::RefreshMs);
 
         // Valid value
         state.editing = true;
@@ -765,7 +780,7 @@ mod tests {
     fn test_settings_hidden_interfaces_parsing() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 13; // HiddenInterfaces
+        state.selected = index_of(SettingsField::HiddenInterfaces);
 
         state.editing = true;
         state.edit_buffer = "lo, docker0, virbr0".to_string();
@@ -786,7 +801,7 @@ mod tests {
     fn test_settings_boolean_fields_no_text_edit() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 3; // ShowKernelThreads (boolean)
+        state.selected = index_of(SettingsField::ShowKernelThreads);
         state.start_edit();
         assert!(!state.editing, "Boolean fields should not enter text edit mode");
     }
@@ -795,7 +810,7 @@ mod tests {
     fn test_settings_cycleable_fields_no_text_edit() {
         let mut state = SettingsState::default();
         state.open();
-        state.selected = 0; // Theme (cycleable)
+        state.selected = index_of(SettingsField::Theme);
         state.start_edit();
         assert!(!state.editing, "Cycleable fields should not enter text edit mode");
     }

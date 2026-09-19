@@ -424,6 +424,7 @@ fn snapshot_header() {
             &cpu_hist,
             &mem,
             42,
+            180,
         );
     });
 

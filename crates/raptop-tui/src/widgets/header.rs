@@ -20,7 +20,8 @@
 //! | `uptime_secs`        | `SystemSnapshot::uptime_secs`              |
 //! | `global_cpu_history` | `SystemCollector::global_cpu_history`       |
 //! | `memory`             | `SystemSnapshot::memory`                   |
-//! | `process_count`      | `SystemSnapshot::processes.len()`          |
+//! | `process_count`      | processes in `SystemSnapshot::processes`   |
+//! | `thread_count`       | threads of those processes                 |
 //!
 //! ## ⌨️ Interactions
 //!
@@ -48,7 +49,7 @@ use crate::theme::{format_uptime, Theme};
 /// 🖥️ Render the system information header bar.
 ///
 /// Displays hostname, OS, CPU brand, CPU usage mini-bar, MEM usage mini-bar,
-/// process count, load averages, and system uptime.
+/// process and thread counts, load averages, and system uptime.
 #[allow(clippy::too_many_arguments)]
 pub fn render_header(
     frame: &mut Frame,
@@ -60,6 +61,7 @@ pub fn render_header(
     global_cpu_history: &VecDeque<f32>,
     memory: &MemorySnapshot,
     process_count: usize,
+    thread_count: usize,
 ) {
     let block = Block::default()
         .borders(Borders::ALL)
@@ -182,7 +184,14 @@ pub fn render_header(
                 .fg(theme.fg_highlight)
                 .add_modifier(Modifier::BOLD),
         ),
+        // Processes and threads counted apart: the process table lists
+        // processes, and a bare total would not match what it shows.
         Span::styled("p ", Style::default().fg(theme.fg_dim)),
+        Span::styled(
+            format!("{thread_count}"),
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled("t ", Style::default().fg(theme.fg_dim)),
         Span::styled("Load ", Style::default().fg(theme.fg_dim)),
         Span::styled(
             format!(

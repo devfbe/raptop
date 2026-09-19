@@ -61,7 +61,7 @@ fn main() -> Result<()> {
     let config = AppConfig::load();
 
     // CLI args override config file values
-    let theme_str = cli.theme.unwrap_or(config.theme);
+    let theme_str = cli.theme.unwrap_or_else(|| config.theme.clone());
     let refresh_ms = cli.refresh.unwrap_or(config.refresh_ms);
 
     // Parse theme name
@@ -78,7 +78,8 @@ fn main() -> Result<()> {
     execute!(io::stdout(), EnableMouseCapture)?;
 
     // Create and run the app
-    let app = App::new(theme_name, refresh_ms, config.export_dir, config.show_cpu_idle);
+    let mut app = App::new(theme_name, refresh_ms, config.export_dir.clone(), config.show_cpu_idle);
+    app.apply_config(&config);
     let result = app.run(terminal);
 
     // Restore terminal on exit (always, even on error)

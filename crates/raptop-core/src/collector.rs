@@ -994,7 +994,7 @@ impl SystemCollector {
                     .unwrap_or_default();
 
                 // Read swap usage and thread count from /proc/<PID>/status.
-                let (swap_bytes, thread_count) = Self::read_proc_status(pid_u32);
+                let (swap_bytes, thread_count, tgid) = Self::read_proc_status(pid_u32);
 
                 ProcessSnapshot {
                     pid: pid_u32,
@@ -1024,34 +1024,23 @@ impl SystemCollector {
                     disk_read_bytes: disk_usage.read_bytes,
                     disk_written_bytes: disk_usage.written_bytes,
                     is_kernel_thread,
+                    tgid,
                 }
             })
             .collect()
     }
 
-    /// Read `VmSwap` and `Threads` from `/proc/<PID>/status`.
+    /// Read `VmSwap`, `Threads` and `Tgid` from `/proc/<PID>/status`.
     ///
-    /// Returns `(swap_bytes, thread_count)`. Falls back to `(0, 0)` if unreadable.
-    fn read_proc_status(pid: u32) -> (u64, u32) {
+    /// Returns `(swap_bytes, thread_count, tgid)`. Falls back to
+    /// `(0, 0, 0)` if the file cannot be read — a process that exited
+    /// between listing and reading is normal, not an error.
+    fn read_proc_status(pid: u32) -> (u64, u32, u32) {
         let path = format!("/proc/{pid}/status");
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => return (0, 0),
-        };
-        let mut swap: u64 = 0;
-        let mut threads: u32 = 0;
-        for line in content.lines() {
-            if let Some(rest) = line.strip_prefix("VmSwap:") {
-                // Value is in kB: "VmSwap:       128 kB"
-                let trimmed = rest.trim();
-                if let Some(kb_str) = trimmed.strip_suffix(" kB") {
-                    swap = kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
-                }
-            } else if let Some(rest) = line.strip_prefix("Threads:") {
-                threads = rest.trim().parse::<u32>().unwrap_or(0);
-            }
+        match std::fs::read_to_string(&path) {
+            Ok(content) => parse_proc_status(&content),
+            Err(_) => (0, 0, 0),
         }
-        (swap, threads)
     }
 
     fn collect_sensors(&self) -> Vec<SensorSnapshot> {
@@ -2591,6 +2580,31 @@ fn parse_proc_net_dev_from_str(content: &str) -> std::collections::HashMap<Strin
     map
 }
 
+/// Parse the fields raptop needs out of a `/proc/<pid>/status` body.
+///
+/// Returns `(swap_bytes, thread_count, tgid)`; a field missing from the text
+/// comes back as `0`.
+fn parse_proc_status(content: &str) -> (u64, u32, u32) {
+    let mut swap: u64 = 0;
+    let mut threads: u32 = 0;
+    let mut tgid: u32 = 0;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("VmSwap:") {
+            // Value is in kB: "VmSwap:       128 kB"
+            let trimmed = rest.trim();
+            if let Some(kb_str) = trimmed.strip_suffix(" kB") {
+                swap = kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
+            }
+        } else if let Some(rest) = line.strip_prefix("Threads:") {
+            threads = rest.trim().parse::<u32>().unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("Tgid:") {
+            tgid = rest.trim().parse::<u32>().unwrap_or(0);
+        }
+    }
+    (swap, threads, tgid)
+}
+
+
 /// Parse hex-encoded IP:port from `/proc/net/tcp` format.
 fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
     if let Some((addr_hex, port_hex)) = hex.split_once(':') {
@@ -3423,6 +3437,29 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    fn test_parse_proc_status_reads_tgid_swap_and_threads() {
+        let body = "Name:\tjava\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t691305\n\
+                    Ngid:\t0\nPid:\t691321\nPPid:\t1\nThreads:\t200\nVmSwap:\t  1024 kB\n";
+        let (swap, threads, tgid) = parse_proc_status(body);
+        assert_eq!(swap, 1024 * 1024);
+        assert_eq!(threads, 200);
+        assert_eq!(tgid, 691_305);
+    }
+
+    #[test]
+    fn test_parse_proc_status_missing_fields_are_zero() {
+        let (swap, threads, tgid) = parse_proc_status("Name:\tinit\nState:\tS (sleeping)\n");
+        assert_eq!((swap, threads, tgid), (0, 0, 0));
+    }
+
+    #[test]
+    fn test_parse_proc_status_main_thread_has_tgid_equal_to_pid() {
+        let body = "Tgid:\t691305\nPid:\t691305\nThreads:\t200\n";
+        let (_, _, tgid) = parse_proc_status(body);
+        assert_eq!(tgid, 691_305);
+    }
+
+    #[test]
     fn test_parse_hex_addr_ipv4_any() {
         // 0.0.0.0:22 = 00000000:0016
         let (addr, port) = parse_hex_addr_from_str("00000000:0016", NetProtocol::Tcp);
@@ -3566,4 +3603,5 @@ Inter-|   Receive                                                |  Transmit
         let map = parse_container_json(body).unwrap();
         assert!(map.is_empty()); // Empty ID should be skipped
     }
+
 }

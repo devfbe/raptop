@@ -22,7 +22,7 @@
 - **Real-time monitoring** — CPU (per-core usr/sys/idle breakdown), memory, swap, disks, network, processes, and temperatures
 - **7 stunning themes** — Cyberpunk, Dracula, Nord, Gruvbox, Tokyo Night, Catppuccin Mocha, Matrix
 - **13 dedicated views** — Two dashboard layouts + 11 detail views for every subsystem
-- **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes
+- **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes, threads folded into their process (`H` to unfold)
 - **Process & container drill-down** — Enter any process or Docker/Podman container for detailed /proc info
 - **Signal dialog** — Send any Unix signal to a selected process (F9)
 - **Docker & Podman** — Container grouping via cgroup detection with runtime identification
@@ -148,6 +148,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `g` / `Home` | Jump to first |
 | `G` / `End` | Jump to last |
 | `/` | Enter filter mode (regex search) |
+| `H` | Show/hide threads (a process's own tasks) |
 | `r` | Toggle sort direction |
 | `p` | Sort by PID |
 | `n` | Sort by Name |

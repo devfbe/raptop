@@ -35,6 +35,14 @@ pub struct AppConfig {
     #[serde(default)]
     pub show_kernel_threads: bool,
 
+    /// Whether to list a process's threads as separate rows.
+    ///
+    /// Off by default: the kernel exposes every thread like a process, so a
+    /// JVM or a browser otherwise fills the table with hundreds of rows that
+    /// all repeat the same memory figure.
+    #[serde(default)]
+    pub show_threads: bool,
+
     /// Whether to enable mouse support.
     #[serde(default = "default_true")]
     pub mouse_enabled: bool,
@@ -115,6 +123,7 @@ impl Default for AppConfig {
             refresh_ms: default_refresh_ms(),
             default_view: default_view(),
             show_kernel_threads: false,
+            show_threads: false,
             mouse_enabled: true,
             show_header: true,
             process_sort_field: default_sort_field(),
@@ -190,6 +199,7 @@ mod tests {
         assert_eq!(cfg.default_view, 1);
         assert!(cfg.mouse_enabled);
         assert!(!cfg.show_kernel_threads);
+        assert!(!cfg.show_threads);
         assert!(!cfg.docker_grouping);
         assert!(cfg.show_cpu_idle);
     }
