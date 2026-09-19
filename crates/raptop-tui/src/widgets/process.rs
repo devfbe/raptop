@@ -46,7 +46,12 @@ use ratatui::{
 
 use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
 
-use crate::theme::{format_bytes, format_bytes_short, format_cpu_time, Theme};
+use crate::{
+    theme::{format_bytes, format_bytes_short, format_cpu_time, Theme},
+    widgets::table_layout::{
+        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+    },
+};
 
 /// Total number of columns in the process table.
 const PROCESS_COLUMN_COUNT: usize = 13;
@@ -464,27 +469,62 @@ pub fn render_processes(
         ("Command", ProcessSortField::Command),
     ];
 
-    let all_widths: [Constraint; PROCESS_COLUMN_COUNT] = [
-        Constraint::Length(7),  // PID
-        Constraint::Length(15), // Name
-        Constraint::Length(8),  // User
-        Constraint::Length(5),  // State
-        Constraint::Length(6),  // CPU%
-        Constraint::Length(6),  // MEM%
-        Constraint::Length(9),  // MEM
-        Constraint::Length(9),  // VIRT
-        Constraint::Length(9),  // Swap
-        Constraint::Length(4),  // THR
-        Constraint::Length(9),  // Time
-        Constraint::Length(10), // Disk (R/W combined, short format)
-        Constraint::Min(20),   // Command
+    // Width each column needs to stay readable, and how hard it fights for the
+    // space. PID identifies the row, CPU%/MEM% are what the table is usually
+    // opened for, and Command says what the process actually is; the rest is
+    // detail a narrow panel can do without.
+    const COLUMN_FITS: [ColumnFit; PROCESS_COLUMN_COUNT] = [
+        ColumnFit::new(7, 0),  // PID
+        ColumnFit::new(15, 2), // Name
+        ColumnFit::new(8, 7),  // User
+        ColumnFit::new(5, 8),  // State
+        ColumnFit::new(6, 1),  // CPU%
+        ColumnFit::new(6, 3),  // MEM%
+        ColumnFit::new(9, 5),  // MEM
+        ColumnFit::new(9, 11), // VIRT
+        ColumnFit::new(9, 10), // Swap
+        ColumnFit::new(4, 12), // THR
+        ColumnFit::new(9, 9),  // Time
+        ColumnFit::new(10, 6), // Disk
+        ColumnFit::new(12, 4), // Command (grows into whatever is left over)
     ];
 
-    // Apply horizontal scrolling: pin first column, skip `column_offset` from the rest
-    let offset = state.column_offset.min(PROCESS_COLUMN_COUNT.saturating_sub(2));
-    let visible_columns: Vec<usize> = std::iter::once(0)
-        .chain((1 + offset)..PROCESS_COLUMN_COUNT)
-        .collect();
+    /// The trailing free-text column: it absorbs whatever width is left.
+    const COMMAND_COLUMN: usize = PROCESS_COLUMN_COUNT - 1;
+
+    // Inside the block, minus its two borders.
+    let inner_width = area.width.saturating_sub(2);
+
+    // Without horizontal scrolling, show what fits by priority. Once the user
+    // scrolls they have asked for specific columns, so hand them a consecutive
+    // run instead — still without clipping anything.
+    let visible_columns: Vec<usize> = if state.column_offset == 0 {
+        fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
+    } else {
+        let offset = state.column_offset.min(PROCESS_COLUMN_COUNT.saturating_sub(2));
+        let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
+        fit_columns_from(
+            inner_width,
+            TABLE_COLUMN_SPACING,
+            &min_widths,
+            &[0],
+            1 + offset,
+        )
+    };
+
+    // ratatui clips a cell that overflows its column, which turns a long path
+    // into a path that merely looks complete. Work out what the two text
+    // columns really get and cut them ourselves, with an ellipsis to show it.
+    let name_width = COLUMN_FITS[1].min_width as usize;
+    let command_width = {
+        let others: u16 = visible_columns
+            .iter()
+            .filter(|&&i| i != COMMAND_COLUMN)
+            .map(|&i| COLUMN_FITS[i].min_width)
+            .sum();
+        let gaps = TABLE_COLUMN_SPACING * (visible_columns.len().saturating_sub(1) as u16);
+        inner_width.saturating_sub(others + gaps) as usize
+    };
 
     let header_cells: Vec<Cell> = visible_columns
         .iter()
@@ -530,11 +570,14 @@ pub fn render_processes(
             Modifier::empty()
         };
 
-        let name_display = if proc.is_kernel_thread {
-            format!("[K] {}", proc.name)
-        } else {
-            proc.name.clone()
-        };
+        let name_display = truncate_with_ellipsis(
+            &if proc.is_kernel_thread {
+                format!("[K] {}", proc.name)
+            } else {
+                proc.name.clone()
+            },
+            name_width,
+        );
 
         // Build all 14 cells
         let all_cells: Vec<Cell> = vec![
@@ -647,7 +690,7 @@ pub fn render_processes(
                     .add_modifier(dim),
             ),
             // Command
-            Cell::from(proc.command.as_str())
+            Cell::from(truncate_with_ellipsis(&proc.command, command_width))
                 .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
         ];
 
@@ -660,7 +703,18 @@ pub fn render_processes(
         Row::new(visible_cells)
     });
 
-    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
+    // Widths come from the same table the column choice was made from, so what
+    // was budgeted is what ratatui lays out. Command takes the leftover space.
+    let widths: Vec<Constraint> = visible_columns
+        .iter()
+        .map(|&i| {
+            if i == COMMAND_COLUMN {
+                Constraint::Min(COLUMN_FITS[i].min_width)
+            } else {
+                Constraint::Length(COLUMN_FITS[i].min_width)
+            }
+        })
+        .collect();
 
     let table = Table::new(rows, widths)
         .header(header)

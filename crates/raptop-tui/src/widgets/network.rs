@@ -49,7 +49,12 @@ use ratatui::{
 
 use raptop_core::models::NetworkSnapshot;
 
-use crate::theme::{format_bytes, format_bytes_rate, Theme};
+use crate::{
+    theme::{format_bytes, format_bytes_rate, Theme},
+    widgets::table_layout::{
+        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+    },
+};
 
 /// Total number of columns in the network table.
 const NETWORK_COLUMN_COUNT: usize = 9;
@@ -285,23 +290,56 @@ pub fn render_network(
         ("Drops", NetworkSortField::RxRate),   // no own sort
     ];
 
-    let all_widths: [Constraint; NETWORK_COLUMN_COUNT] = [
-        Constraint::Length(10), // Interface
-        Constraint::Length(10), // RX/s
-        Constraint::Length(10), // TX/s
-        Constraint::Length(10), // Total RX
-        Constraint::Length(10), // Total TX
-        Constraint::Length(12), // Tot Pkts RX
-        Constraint::Length(12), // Tot Pkts TX
-        Constraint::Length(6),  // Errs
-        Constraint::Length(6),  // Drops
+    // Interface names can be long (`enp0s13f0u4u4u4`), so give the column room
+    // to grow; live throughput outranks lifetime totals, which outrank packet
+    // counters and error tallies.
+    const COLUMN_FITS: [ColumnFit; NETWORK_COLUMN_COUNT] = [
+        ColumnFit::new(12, 0), // Interface
+        ColumnFit::new(11, 1), // RX/s — "488.3 KiB/s" needs all 11
+        ColumnFit::new(11, 2), // TX/s
+        ColumnFit::new(10, 3), // Total RX
+        ColumnFit::new(10, 4), // Total TX
+        ColumnFit::new(12, 6), // Tot Pkts RX
+        ColumnFit::new(12, 7), // Tot Pkts TX
+        ColumnFit::new(6, 5),  // Errs
+        ColumnFit::new(6, 8),  // Drops
     ];
 
-    // Apply horizontal scrolling: pin first column (Interface)
-    let offset = state.column_offset.min(NETWORK_COLUMN_COUNT.saturating_sub(2));
-    let visible_columns: Vec<usize> = std::iter::once(0)
-        .chain((1 + offset)..NETWORK_COLUMN_COUNT)
-        .collect();
+    // Inside the block, minus its two borders.
+    let inner_width = area.width.saturating_sub(2);
+
+    let visible_columns: Vec<usize> = if state.column_offset == 0 {
+        fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
+    } else {
+        let offset = state.column_offset.min(NETWORK_COLUMN_COUNT.saturating_sub(2));
+        let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
+        fit_columns_from(
+            inner_width,
+            TABLE_COLUMN_SPACING,
+            &min_widths,
+            &[0],
+            1 + offset,
+        )
+    };
+
+    // The interface column takes the leftover width so long names like
+    // `enp0s13f0u4u4u4` stay whole — but only up to the longest name there
+    // actually is, otherwise a wide terminal leaves a canyon of blanks.
+    let interface_width: u16 = {
+        let used: u16 = visible_columns
+            .iter()
+            .map(|&i| COLUMN_FITS[i].min_width)
+            .sum();
+        let gaps = TABLE_COLUMN_SPACING * (visible_columns.len().saturating_sub(1) as u16);
+        let extra = inner_width.saturating_sub(used + gaps);
+        let longest = sorted_nets
+            .iter()
+            .map(|net| net.interface_name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(u16::MAX as usize) as u16;
+        (COLUMN_FITS[0].min_width + extra).min(longest.max(COLUMN_FITS[0].min_width))
+    };
 
     let header_cells: Vec<Cell> = visible_columns
         .iter()
@@ -329,7 +367,8 @@ pub fn render_network(
         let total_drops = net.rx_drops + net.tx_drops;
 
         let all_cells: Vec<Cell> = vec![
-            Cell::from(net.interface_name.as_str()).style(Style::default().fg(theme.fg_highlight)),
+            Cell::from(truncate_with_ellipsis(&net.interface_name, interface_width as usize))
+                .style(Style::default().fg(theme.fg_highlight)),
             Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
                 .style(Style::default().fg(theme.net_rx)),
             Cell::from(format_bytes_rate(net.tx_bytes_per_sec))
@@ -358,7 +397,18 @@ pub fn render_network(
         Row::new(visible_cells)
     });
 
-    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
+    // Same table the column choice came from — the interface column takes any
+    // width left over so long names stay readable.
+    let widths: Vec<Constraint> = visible_columns
+        .iter()
+        .map(|&i| {
+            if i == 0 {
+                Constraint::Length(interface_width)
+            } else {
+                Constraint::Length(COLUMN_FITS[i].min_width)
+            }
+        })
+        .collect();
 
     let table = Table::new(rows, widths)
         .header(header)

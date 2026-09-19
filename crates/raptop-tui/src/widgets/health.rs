@@ -790,13 +790,9 @@ fn render_fan_compact(frame: &mut Frame, area: Rect, theme: &Theme, fan: &FanSna
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Truncate a label to fit within `max_len` characters, adding "…" if needed.
+/// Truncate a fan label to fit within `max_len` characters, adding "…" if needed.
 fn truncate_label(label: &str, max_len: usize) -> String {
-    if label.len() <= max_len {
-        label.to_string()
-    } else {
-        format!("{}…", &label[..max_len.saturating_sub(1)])
-    }
+    crate::widgets::table_layout::truncate_with_ellipsis(label, max_len)
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -939,6 +935,13 @@ mod tests {
         let result = truncate_label("very_long_fan_name", 8);
         assert_eq!(result, "very_lo…");
         assert!(result.len() <= 10); // Unicode "…" is multi-byte but visually 1 char
+    }
+
+    #[test]
+    fn test_truncate_label_handles_non_ascii() {
+        // Byte-based slicing used to panic here — hwmon labels are not all ASCII.
+        assert_eq!(truncate_label("Lüfter_hinten", 6), "Lüfte…");
+        assert_eq!(truncate_label("温度ファン", 3), "温度…");
     }
 
     #[test]

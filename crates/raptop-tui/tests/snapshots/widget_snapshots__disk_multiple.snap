@@ -1,12 +1,11 @@
 ---
 source: crates/raptop-tui/tests/widget_snapshots.rs
-assertion_line: 240
 expression: output
 ---
 ╭ 💾  Disks [▼Use% ] ─────────────────────────────────────────────────╮
-│Device   Mount      F K S Us A U B Read         Write        Inode% │
-│sda1     /data      b H 1 1. 4 7 █ 47.7 MiB/s   19.1 MiB/s   —      │
-│nvme0n1p /          e S 4 23 2 5 █ 143.1 MiB/s  76.3 MiB/s   —      │
+│Device       Mount        Size      Use%   Read         Write       │
+│sda1         /data        1.8 TiB   75.0%  47.7 MiB/s   19.1 MiB/s  │
+│nvme0n1p1    /            465.7 GiB 50.0%  143.1 MiB/s  76.3 MiB/s  │
 │                                                                    │
 │                                                                    │
 │                                                                    │

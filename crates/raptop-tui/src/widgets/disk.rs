@@ -50,7 +50,12 @@ use ratatui::{
 
 use raptop_core::models::DiskSnapshot;
 
-use crate::theme::{format_bytes, format_bytes_rate, Theme};
+use crate::{
+    theme::{format_bytes, format_bytes_rate, Theme},
+    widgets::table_layout::{
+        fit_columns, fit_columns_from, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+    },
+};
 
 /// Total number of columns in the disk table.
 const DISK_COLUMN_COUNT: usize = 12;
@@ -277,26 +282,68 @@ fn render_disk_table(
         "Inode%",
     ];
 
-    let all_widths: [Constraint; DISK_COLUMN_COUNT] = [
-        Constraint::Min(8),     // Device
-        Constraint::Min(10),    // Mount
-        Constraint::Length(5),  // FS
-        Constraint::Length(4),  // Kind
-        Constraint::Length(9),  // Size
-        Constraint::Length(9),  // Used
-        Constraint::Length(9),  // Avail
-        Constraint::Length(6),  // Use%
-        Constraint::Length(10), // Bar
-        Constraint::Min(12),    // Read
-        Constraint::Min(12),    // Write
-        Constraint::Length(7),  // Inode%
+    // What each column needs to stay readable, and how hard it competes. The
+    // mount point and how full it is are the reason to look at this table;
+    // filesystem type and inode usage are trivia by comparison.
+    const COLUMN_FITS: [ColumnFit; DISK_COLUMN_COUNT] = [
+        ColumnFit::new(12, 1), // Device
+        ColumnFit::new(12, 0), // Mount
+        ColumnFit::new(5, 9),  // FS
+        ColumnFit::new(4, 10), // Kind
+        ColumnFit::new(9, 5),  // Size
+        ColumnFit::new(9, 6),  // Used — derivable from Size and Use%
+        ColumnFit::new(9, 7),  // Avail
+        ColumnFit::new(6, 2),  // Use%
+        ColumnFit::new(10, 8), // Bar — Use% already says this
+        ColumnFit::new(12, 3), // Read
+        ColumnFit::new(12, 4), // Write — keep the pair together
+        ColumnFit::new(7, 11), // Inode%
     ];
 
-    // Apply horizontal scrolling: pin first column (Device), skip column_offset from the rest
-    let offset = state.column_offset.min(DISK_COLUMN_COUNT.saturating_sub(2));
-    let visible_columns: Vec<usize> = std::iter::once(0)
-        .chain((1 + offset)..DISK_COLUMN_COUNT)
-        .collect();
+    // Inside the block, minus its two borders.
+    let inner_width = area.width.saturating_sub(2);
+
+    let visible_columns: Vec<usize> = if state.column_offset == 0 {
+        fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
+    } else {
+        let offset = state.column_offset.min(DISK_COLUMN_COUNT.saturating_sub(2));
+        let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
+        fit_columns_from(
+            inner_width,
+            TABLE_COLUMN_SPACING,
+            &min_widths,
+            &[0],
+            1 + offset,
+        )
+    };
+
+    // Device and Mount are the two columns that grow into the leftover space
+    // (`Constraint::Min`), so work out roughly how wide they end up and cut
+    // their text ourselves — a silently clipped mount point reads as a real one.
+    // Both grow into the leftover space, but never past the longest value they
+    // hold — a wide terminal should not stretch them into empty canyons.
+    let (device_width, mount_width) = {
+        let used: u16 = visible_columns
+            .iter()
+            .map(|&i| COLUMN_FITS[i].min_width)
+            .sum();
+        let gaps = TABLE_COLUMN_SPACING * (visible_columns.len().saturating_sub(1) as u16);
+        let growing = visible_columns.iter().filter(|&&i| i <= 1).count().max(1) as u16;
+        let extra = inner_width.saturating_sub(used + gaps) / growing;
+        let longest = |f: fn(&DiskSnapshot) -> &str| -> u16 {
+            disks
+                .iter()
+                .map(|disk| f(disk).chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(u16::MAX as usize) as u16
+        };
+        let cap = |min: u16, longest: u16| (min + extra).min(longest.max(min));
+        (
+            cap(COLUMN_FITS[0].min_width, longest(|d| d.name.as_str())),
+            cap(COLUMN_FITS[1].min_width, longest(|d| d.mount_point.as_str())),
+        )
+    };
 
     let header_cells: Vec<Cell> = visible_columns
         .iter()
@@ -357,8 +404,10 @@ fn render_disk_table(
 
             // Build all 12 cells
             let all_cells: Vec<Cell> = vec![
-                Cell::from(disk.name.as_str()).style(Style::default().fg(theme.fg)),
-                Cell::from(disk.mount_point.as_str()).style(Style::default().fg(theme.fg)),
+                Cell::from(truncate_with_ellipsis(&disk.name, device_width as usize))
+                    .style(Style::default().fg(theme.fg)),
+                Cell::from(truncate_with_ellipsis(&disk.mount_point, mount_width as usize))
+                    .style(Style::default().fg(theme.fg)),
                 Cell::from(disk.fs_type.as_str()).style(Style::default().fg(theme.fg_dim)),
                 Cell::from(kind_str).style(Style::default().fg(kind_color)),
                 Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
@@ -402,7 +451,20 @@ fn render_disk_table(
         })
         .collect();
 
-    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
+    // Same table the column choice came from, so the budget and the layout agree.
+    // Device and Mount grow into the leftover space.
+    let widths: Vec<Constraint> = visible_columns
+        .iter()
+        .map(|&i| {
+            if i == 0 {
+                Constraint::Length(device_width)
+            } else if i == 1 {
+                Constraint::Length(mount_width)
+            } else {
+                Constraint::Length(COLUMN_FITS[i].min_width)
+            }
+        })
+        .collect();
 
     let table = Table::new(rows, widths)
         .header(header)

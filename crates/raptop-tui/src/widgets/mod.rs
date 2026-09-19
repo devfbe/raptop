@@ -71,3 +71,4 @@ pub mod sensor;
 pub mod settings;
 pub mod signal_dialog;
 pub mod system_detail;
+pub mod table_layout;
