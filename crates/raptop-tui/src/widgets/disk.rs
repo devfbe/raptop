@@ -175,6 +175,18 @@ impl DiskTableState {
     }
 }
 
+/// Mount point as shown in the table, noting any mounts merged into this row.
+///
+/// A device mounted several times (bind mounts, `/nix/store`, subvolumes) is
+/// one row; `/ +2` says that row stands for three mount points.
+fn mount_label(disk: &DiskSnapshot) -> String {
+    if disk.extra_mounts.is_empty() {
+        disk.mount_point.clone()
+    } else {
+        format!("{} +{}", disk.mount_point, disk.extra_mounts.len())
+    }
+}
+
 /// Sort disk snapshots according to the current sort configuration.
 fn sort_disks(disks: &mut [DiskSnapshot], field: DiskSortField, ascending: bool) {
     disks.sort_by(|a, b| {
@@ -351,7 +363,15 @@ fn render_disk_table(
         let cap = |min: u16, longest: u16| (min + extra).min(longest.max(min));
         (
             cap(COLUMN_FITS[0].min_width, longest(|d| d.name.as_str())),
-            cap(COLUMN_FITS[1].min_width, longest(|d| d.mount_point.as_str())),
+            cap(
+                COLUMN_FITS[1].min_width,
+                disks
+                    .iter()
+                    .map(|disk| mount_label(disk).chars().count())
+                    .max()
+                    .unwrap_or(0)
+                    .min(u16::MAX as usize) as u16,
+            ),
         )
     };
 
@@ -416,8 +436,11 @@ fn render_disk_table(
             let all_cells: Vec<Cell> = vec![
                 Cell::from(truncate_with_ellipsis(&disk.name, device_width as usize))
                     .style(Style::default().fg(theme.fg)),
-                Cell::from(truncate_with_ellipsis(&disk.mount_point, mount_width as usize))
-                    .style(Style::default().fg(theme.fg)),
+                Cell::from(truncate_with_ellipsis(
+                    &mount_label(disk),
+                    mount_width as usize,
+                ))
+                .style(Style::default().fg(theme.fg)),
                 Cell::from(disk.fs_type.as_str()).style(Style::default().fg(theme.fg_dim)),
                 Cell::from(kind_str).style(Style::default().fg(kind_color)),
                 Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
@@ -647,6 +670,54 @@ pub fn render_disk_io_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_mount_label_plain_when_mounted_once() {
+        let disk = DiskSnapshot {
+            mount_point: "/home".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(mount_label(&disk), "/home");
+    }
+
+    #[test]
+    fn test_merged_mount_count_reaches_the_rendered_table() {
+        let theme = Theme::cyberpunk();
+        let disks = vec![DiskSnapshot {
+            name: "/dev/mapper/data".into(),
+            mount_point: "/".into(),
+            extra_mounts: vec!["/nix/store".into(), "/var/lib".into()],
+            total_bytes: 1000,
+            available_bytes: 500,
+            ..Default::default()
+        }];
+        let mut state = DiskTableState::default();
+        let backend = ratatui::backend::TestBackend::new(120, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_disks(f, f.area(), &theme, &disks, &mut state, false))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buf[(x, y)].symbol())
+            .collect();
+        assert!(
+            text.contains("/ +2"),
+            "the table should say how many mounts the row stands for"
+        );
+    }
+
+    #[test]
+    fn test_mount_label_counts_merged_mounts() {
+        let disk = DiskSnapshot {
+            mount_point: "/".to_string(),
+            extra_mounts: vec!["/nix/store".to_string(), "/var/lib".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(mount_label(&disk), "/ +2");
+    }
+
     use raptop_core::models::DiskKind;
 
     #[test]
@@ -790,3 +861,4 @@ mod tests {
         assert!(!state.sort_ascending);
     }
 }
+

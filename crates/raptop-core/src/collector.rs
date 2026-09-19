@@ -844,6 +844,7 @@ impl SystemCollector {
                 DiskSnapshot {
                     name: disk_name,
                     mount_point,
+                    extra_mounts: Vec::new(),
                     fs_type: disk.file_system().to_string_lossy().to_string(),
                     kind,
                     is_removable: disk.is_removable(),
@@ -862,7 +863,7 @@ impl SystemCollector {
             self.prev_disk_io.insert(*dev_id, *sectors);
         }
 
-        snapshots
+        merge_duplicate_devices(snapshots)
     }
 
     /// Parse `/proc/diskstats` to get cumulative sector read/write counts.
@@ -2580,6 +2581,50 @@ fn parse_proc_net_dev_from_str(content: &str) -> std::collections::HashMap<Strin
     map
 }
 
+/// Collapse repeated entries for one device into a single row.
+///
+/// A bind mount, a btrfs subvolume or a `/nix/store` mount makes the kernel
+/// report the same filesystem several times, with identical size and usage. As
+/// separate rows they read as separate disks and push real devices out of the
+/// panel, so they are merged: the shortest mount path wins as the primary one
+/// (`/` rather than `/var/lib/systemd/coredump`) and the rest are recorded in
+/// `extra_mounts`.
+///
+/// Devices are matched by name and size — two distinct disks that happen to
+/// share a name would have to share their capacity too, which real devices
+/// do not. Pseudo filesystems reporting no size at all (`envfs`, `tmpfs`
+/// helpers) are left alone, since they legitimately appear many times.
+fn merge_duplicate_devices(disks: Vec<DiskSnapshot>) -> Vec<DiskSnapshot> {
+    let mut merged: Vec<DiskSnapshot> = Vec::with_capacity(disks.len());
+
+    for disk in disks {
+        let duplicate = if disk.total_bytes > 0 {
+            merged.iter_mut().find(|existing| {
+                existing.name == disk.name && existing.total_bytes == disk.total_bytes
+            })
+        } else {
+            None
+        };
+
+        match duplicate {
+            Some(existing) => {
+                // Keep the shallowest mount point as the one worth showing.
+                if disk.mount_point.matches('/').count() < existing.mount_point.matches('/').count()
+                {
+                    let demoted = std::mem::replace(&mut existing.mount_point, disk.mount_point);
+                    existing.extra_mounts.push(demoted);
+                } else {
+                    existing.extra_mounts.push(disk.mount_point);
+                }
+                existing.extra_mounts.sort();
+            }
+            None => merged.push(disk),
+        }
+    }
+
+    merged
+}
+
 /// Parse the fields raptop needs out of a `/proc/<pid>/status` body.
 ///
 /// Returns `(swap_bytes, thread_count, tgid)`; a field missing from the text
@@ -3436,6 +3481,62 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(port, 8080);
     }
 
+    fn disk(name: &str, mount: &str, total: u64) -> DiskSnapshot {
+        DiskSnapshot {
+            name: name.to_string(),
+            mount_point: mount.to_string(),
+            total_bytes: total,
+            available_bytes: total / 2,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_merge_duplicate_devices_keeps_the_shallowest_mount() {
+        let merged = merge_duplicate_devices(vec![
+            disk("/dev/mapper/data", "/nix/store", 228),
+            disk("/dev/mapper/data", "/", 228),
+            disk("/dev/mapper/data", "/var/lib/systemd/coredump", 228),
+        ]);
+
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].mount_point, "/");
+        assert_eq!(
+            merged[0].extra_mounts,
+            vec!["/nix/store", "/var/lib/systemd/coredump"]
+        );
+    }
+
+    #[test]
+    fn test_merge_duplicate_devices_leaves_distinct_devices_alone() {
+        let merged = merge_duplicate_devices(vec![
+            disk("/dev/nvme0n1p1", "/efi", 511),
+            disk("/dev/mapper/data-home", "/home", 665),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert!(merged.iter().all(|d| d.extra_mounts.is_empty()));
+    }
+
+    #[test]
+    fn test_merge_duplicate_devices_keeps_same_name_different_size_apart() {
+        // Same name but different capacity means these are not one device.
+        let merged = merge_duplicate_devices(vec![
+            disk("overlay", "/var/lib/docker/a", 100),
+            disk("overlay", "/var/lib/docker/b", 200),
+        ]);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn test_merge_duplicate_devices_leaves_sizeless_pseudo_filesystems_alone() {
+        // envfs and friends report no capacity and legitimately mount twice.
+        let merged = merge_duplicate_devices(vec![
+            disk("envfs", "/usr/bin", 0),
+            disk("envfs", "/bin", 0),
+        ]);
+        assert_eq!(merged.len(), 2);
+    }
+
     #[test]
     fn test_parse_proc_status_reads_tgid_swap_and_threads() {
         let body = "Name:\tjava\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t691305\n\
@@ -3605,3 +3706,4 @@ Inter-|   Receive                                                |  Transmit
     }
 
 }
+

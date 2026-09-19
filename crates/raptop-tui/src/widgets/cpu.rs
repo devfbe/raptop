@@ -6,8 +6,9 @@
 //!
 //! - **Top**: Up to **five** side-by-side line charts showing global time
 //!   series histories for user-space, system/kernel, idle, I/O-wait, and
-//!   steal (hypervisor-stolen) CPU time. When terminal width is limited,
-//!   iowait and steal charts are hidden gracefully.
+//!   steal (hypervisor-stolen) CPU time. A series that has never left zero is
+//!   left out — `steal` on bare metal plots an empty chart forever — and when
+//!   terminal width is limited the remaining series share one combined chart.
 //! - **Bottom**: **Braille-dot bar chart** showing per-core usage with
 //!   color-segmented Braille characters (`⣿⣠⠀`) for a filigree,
 //!   minimalist look. Sub-character precision via 4-level fractional
@@ -45,7 +46,7 @@ use std::collections::VecDeque;
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     symbols,
     text::{Line, Span},
     widgets::{Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph},
@@ -76,8 +77,9 @@ const ECORE_LABEL_COLOR: ratatui::style::Color = ratatui::style::Color::Rgb(100,
 /// 🧠 Render the CPU panel with usr/sys/idle/iowait/steal breakdown.
 ///
 /// Layout (vertical split):
-/// - **Top**: Line charts — usr, sys, idle (always shown), plus iowait and
-///   steal (shown when terminal is wide enough, ≥100 cols inner width).
+/// - **Top**: Line charts — usr, sys and idle, plus iowait and steal once
+///   those have shown any activity; side by side when the panel is wide
+///   enough for ~20 columns each, otherwise combined into one chart.
 /// - **Bottom**: **Braille-dot bar chart** showing current per-core usage.
 ///   Each bar uses Braille characters for a filigree, minimalist look
 ///   with sub-character precision at segment boundaries.
@@ -387,36 +389,29 @@ fn render_breakdown_charts(
         return;
     }
 
-    // Determine how many chart panels to show: 5 with idle, 4 without.
-    let panel_count: u32 = if show_idle { 5 } else { 4 };
-    let min_wide_width: u16 = if show_idle { 100 } else { 80 };
+    let series = visible_series(
+        usr_history,
+        sys_history,
+        idle_history,
+        iowait_history,
+        steal_history,
+        show_idle,
+    );
+
+    // Each chart needs about 20 cells before its axis labels crowd the plot.
+    let min_wide_width = series.len() as u16 * 20;
 
     if area.width >= min_wide_width {
         // Wide: separate charts side-by-side
+        let panel_count = series.len() as u32;
         let constraints: Vec<Constraint> = (0..panel_count)
             .map(|_| Constraint::Ratio(1, panel_count))
             .collect();
         let cols = Layout::horizontal(constraints).split(area);
 
-        let mut col_idx = 0;
-        render_single_chart(frame, cols[col_idx], theme, "usr", USR_COLOR, usr_history);
-        col_idx += 1;
-        render_single_chart(frame, cols[col_idx], theme, "sys", SYS_COLOR, sys_history);
-        col_idx += 1;
-        if show_idle {
-            render_single_chart(frame, cols[col_idx], theme, "idle", IDLE_COLOR, idle_history);
-            col_idx += 1;
+        for (i, (label, color, history)) in series.iter().enumerate() {
+            render_single_chart(frame, cols[i], theme, label, *color, history);
         }
-        render_single_chart(
-            frame,
-            cols[col_idx],
-            theme,
-            "iowait",
-            IOWAIT_COLOR,
-            iowait_history,
-        );
-        col_idx += 1;
-        render_single_chart(frame, cols[col_idx], theme, "steal", STEAL_COLOR, steal_history);
     } else {
         // Not wide enough for separate panels: single combined chart
         render_combined_chart(
@@ -431,6 +426,40 @@ fn render_breakdown_charts(
             show_idle,
         );
     }
+}
+
+/// Pick the breakdown series worth plotting.
+///
+/// `usr` and `sys` are always shown, and `idle` follows the user's setting.
+/// `iowait` and `steal` are dropped while they have never left zero: on a
+/// laptop, `steal` is zero forever (there is no hypervisor to steal cycles),
+/// and an empty chart occupying a fifth of the panel says nothing while
+/// crowding the charts that do. A series reappears as soon as its history
+/// holds a non-zero sample, so a spike is never hidden.
+fn visible_series<'a>(
+    usr_history: &'a VecDeque<f32>,
+    sys_history: &'a VecDeque<f32>,
+    idle_history: &'a VecDeque<f32>,
+    iowait_history: &'a VecDeque<f32>,
+    steal_history: &'a VecDeque<f32>,
+    show_idle: bool,
+) -> Vec<(&'static str, Color, &'a VecDeque<f32>)> {
+    let has_activity = |history: &VecDeque<f32>| history.iter().any(|&v| v > 0.0);
+
+    let mut series: Vec<(&'static str, Color, &VecDeque<f32>)> = vec![
+        ("usr", USR_COLOR, usr_history),
+        ("sys", SYS_COLOR, sys_history),
+    ];
+    if show_idle {
+        series.push(("idle", IDLE_COLOR, idle_history));
+    }
+    if has_activity(iowait_history) {
+        series.push(("iowait", IOWAIT_COLOR, iowait_history));
+    }
+    if has_activity(steal_history) {
+        series.push(("steal", STEAL_COLOR, steal_history));
+    }
+    series
 }
 
 /// Render a single combined chart with CPU metrics overlaid as colored lines.
@@ -1077,6 +1106,56 @@ fn tail_as_points(history: &VecDeque<f32>, max_points: usize) -> Vec<(f64, f64)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn history(values: &[f32]) -> VecDeque<f32> {
+        values.iter().copied().collect()
+    }
+
+    #[test]
+    fn test_visible_series_drops_series_that_never_moved() {
+        let busy = history(&[10.0, 20.0, 5.0]);
+        let flat = history(&[0.0, 0.0, 0.0]);
+        let series = visible_series(&busy, &busy, &busy, &flat, &flat, true);
+        let labels: Vec<&str> = series.iter().map(|(label, _, _)| *label).collect();
+        assert_eq!(labels, vec!["usr", "sys", "idle"]);
+    }
+
+    #[test]
+    fn test_visible_series_keeps_iowait_once_it_spikes() {
+        let busy = history(&[10.0, 20.0]);
+        let flat = history(&[0.0, 0.0]);
+        let spiky = history(&[0.0, 3.2]);
+        let series = visible_series(&busy, &busy, &busy, &spiky, &flat, true);
+        let labels: Vec<&str> = series.iter().map(|(label, _, _)| *label).collect();
+        assert_eq!(labels, vec!["usr", "sys", "idle", "iowait"]);
+    }
+
+    #[test]
+    fn test_visible_series_honours_the_idle_setting() {
+        let busy = history(&[10.0]);
+        let flat = history(&[0.0]);
+        let series = visible_series(&busy, &busy, &busy, &flat, &flat, false);
+        let labels: Vec<&str> = series.iter().map(|(label, _, _)| *label).collect();
+        assert_eq!(labels, vec!["usr", "sys"]);
+    }
+
+    #[test]
+    fn test_visible_series_shows_steal_on_a_vm() {
+        let busy = history(&[10.0]);
+        let flat = history(&[0.0]);
+        let stolen = history(&[1.5]);
+        let series = visible_series(&busy, &busy, &busy, &flat, &stolen, true);
+        let labels: Vec<&str> = series.iter().map(|(label, _, _)| *label).collect();
+        assert_eq!(labels, vec!["usr", "sys", "idle", "steal"]);
+    }
+
+    #[test]
+    fn test_visible_series_with_no_history_at_all() {
+        let empty = VecDeque::new();
+        let series = visible_series(&empty, &empty, &empty, &empty, &empty, true);
+        assert_eq!(series.len(), 3, "usr, sys and idle are always plotted");
+    }
+
     use raptop_core::models::CpuCoreSnapshot;
 
     #[test]

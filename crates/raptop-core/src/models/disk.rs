@@ -24,6 +24,12 @@ pub struct DiskSnapshot {
     pub name: String,
     /// Mount point (e.g., "/", "/home").
     pub mount_point: String,
+    /// Other mount points served by the same device (bind mounts, subvolumes).
+    ///
+    /// The primary [`Self::mount_point`] is not repeated here, and a device
+    /// mounted only once leaves this empty.
+    #[serde(default)]
+    pub extra_mounts: Vec<String>,
     /// Filesystem type (e.g., "ext4", "btrfs", "zfs").
     pub fs_type: String,
     /// Disk kind — SSD, HDD, or unknown.
