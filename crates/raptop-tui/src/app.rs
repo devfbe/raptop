@@ -1392,11 +1392,7 @@ impl App {
         // Sensor height: 2 (border) + 1 (header) + sensor count, clamped to reasonable bounds.
         let sensor_rows = self.snapshot.sensors.len() as u16;
         let max_sensor_height = body_cols[0].height / 3;
-        let sensor_height = if max_sensor_height < 4 {
-            max_sensor_height
-        } else {
-            (sensor_rows + 3).clamp(4, max_sensor_height)
-        };
+        let sensor_height = list_panel_height(sensor_rows, max_sensor_height);
         let left_rows = Layout::vertical([
             Constraint::Min(6), // CPU — takes remaining space
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
@@ -1437,16 +1433,8 @@ impl App {
         let col_height = body_cols[1].height;
         let max_disk = col_height / 3;
         let max_net = col_height / 4;
-        let disk_height = if max_disk < 4 {
-            max_disk
-        } else {
-            (disk_count + 3).clamp(4, max_disk)
-        };
-        let net_height = if max_net < 4 {
-            max_net
-        } else {
-            (net_count + 3).clamp(4, max_net)
-        };
+        let disk_height = list_panel_height(disk_count, max_disk);
+        let net_height = list_panel_height(net_count, max_net);
         let right_rows = Layout::vertical([
             Constraint::Min(6),              // Processes — takes remaining space
             Constraint::Length(disk_height), // Disks — adaptive
@@ -1529,9 +1517,9 @@ impl App {
         let disk_count = self.snapshot.disks.len() as u16;
         let net_count = self.snapshot.networks.len() as u16;
         let mem_height = memory::panel_height(&self.snapshot.memory); // grows with swap/zram
-        let disk_height = (disk_count + 3).clamp(4, body.height / 5);
-        let sensor_height = (sensor_count + 3).clamp(4, body.height / 5);
-        let net_height = (net_count + 3).clamp(4, body.height / 5);
+        let disk_height = list_panel_height(disk_count, body.height / 5);
+        let sensor_height = list_panel_height(sensor_count, body.height / 5);
+        let net_height = list_panel_height(net_count, body.height / 5);
         // Memory+Sensors left, Disks+Network right — align rows
         let top_bottom_height = mem_height.max(disk_height);
         let bot_bottom_height = sensor_height.max(net_height);
@@ -2406,6 +2394,17 @@ impl App {
         self.process_state.restore_selection_by_pid(&procs);
 
         procs
+    }
+}
+
+/// Height of a bordered list panel showing `rows` items (border + header +
+/// rows), at least 4 but never more than `max`. On terminals too short for
+/// even 4 rows the panel just gets `max` — `clamp` would panic there.
+fn list_panel_height(rows: u16, max: u16) -> u16 {
+    if max < 4 {
+        max
+    } else {
+        rows.saturating_add(3).clamp(4, max)
     }
 }
 
@@ -3421,6 +3420,60 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_draw_dashboard2_on_short_terminals_does_not_panic() {
+        for (width, height) in [(80, 23), (20, 5)] {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.view = View::Dashboard2;
+            drawn(&mut app, width, height);
+        }
+    }
+
+    #[test]
+    fn test_draw_every_view_at_tiny_sizes_does_not_panic() {
+        let views = [
+            View::Dashboard,
+            View::Dashboard2,
+            View::Cpu,
+            View::Memory,
+            View::Disk,
+            View::Network,
+            View::Process,
+            View::Health,
+            View::System,
+            View::CgroupExplorer,
+            View::ProcessDetailView,
+            View::Connections,
+            View::Docker,
+            View::ContainerDetailView,
+        ];
+        let sizes = [(1, 1), (10, 3), (20, 5), (40, 10), (80, 23), (200, 4)];
+        let mut failures = Vec::new();
+        // One App for all combinations: building one collects a full snapshot.
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        for view in views {
+            for overlay in ["none", "help", "settings", "tree"] {
+                for (width, height) in sizes {
+                    app.view = view;
+                    app.show_help = overlay == "help";
+                    app.tree_mode = overlay == "tree";
+                    if overlay == "settings" {
+                        app.settings_state.open();
+                    } else {
+                        app.settings_state.close();
+                    }
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        drawn(&mut app, width, height);
+                    }));
+                    if result.is_err() {
+                        failures.push(format!("{view:?} + {overlay} at {width}x{height}"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "draw panicked for: {failures:#?}");
     }
 
     #[test]
