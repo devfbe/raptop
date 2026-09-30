@@ -57,8 +57,6 @@ path = "src/main.rs"
 [dependencies]
 raptop-core = { path = "crates/raptop-core" }
 raptop-tui = { path = "crates/raptop-tui" }
-ratatui.workspace = true
-crossterm.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true

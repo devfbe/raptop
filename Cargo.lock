@@ -681,10 +681,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "crossterm",
  "raptop-core",
  "raptop-tui",
- "ratatui",
  "tracing",
  "tracing-subscriber",
 ]
@@ -711,6 +709,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "insta",
+ "libc",
  "raptop-core",
  "ratatui",
  "serde",

@@ -32,6 +32,9 @@ use crate::widgets::{
     system_detail,
 };
 
+/// Longest the event loop sleeps before checking for termination signals.
+const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
 /// Focusable panel within the Dashboard view.
 ///
 /// On the Dashboard, `Shift+Tab` cycles focus between these panels.
@@ -145,6 +148,9 @@ pub struct App {
     refresh_interval: Duration,
     /// Whether the app should quit.
     should_quit: bool,
+    /// Set by Ctrl+Z (or SIGTSTP); the event loop hands the terminal back
+    /// to the shell and stops the process.
+    suspend_requested: bool,
 
     /// Process table widget state.
     process_state: process::ProcessTableState,
@@ -252,6 +258,7 @@ impl App {
             paused: false,
             refresh_interval: Duration::from_millis(refresh_ms),
             should_quit: false,
+            suspend_requested: false,
             process_state: process::ProcessTableState::default(),
             process_tree_state: process_tree::ProcessTreeState::default(),
             tree_mode: false,
@@ -324,8 +331,10 @@ impl App {
                 self.refresh_interval - elapsed
             };
 
-            // Poll for events
-            if event::poll(timeout)? {
+            // Poll for events. Wake up at least every SIGNAL_CHECK_INTERVAL
+            // so SIGTERM & co. are noticed even with a long refresh interval.
+            let mut needs_redraw = event::poll(timeout.min(SIGNAL_CHECK_INTERVAL))?;
+            if needs_redraw {
                 match event::read()? {
                     Event::Key(key) => {
                         if key.kind == KeyEventKind::Press {
@@ -339,15 +348,29 @@ impl App {
                 }
             }
 
+            if crate::terminal::quit_requested() {
+                self.should_quit = true;
+            }
             if self.should_quit {
                 break;
+            }
+
+            if crate::terminal::take_suspend_request() || self.suspend_requested {
+                self.suspend_requested = false;
+                crate::terminal::suspend(&mut terminal)?;
+                needs_redraw = true;
             }
 
             // Refresh data if interval elapsed.
             // The refresh can be expensive (sysinfo + /proc parsing), so we
             // drain any pending events immediately afterwards to keep Ctrl+C
             // responsive even when the refresh takes hundreds of milliseconds.
-            if !self.paused && last_refresh.elapsed() >= self.refresh_interval {
+            let refresh_due = !self.paused && last_refresh.elapsed() >= self.refresh_interval;
+            if !refresh_due && !needs_redraw && !self.paused {
+                // Woke up only to check for signals: nothing changed.
+                continue;
+            }
+            if refresh_due {
                 self.snapshot = self.collector.refresh();
                 self.alert_engine.evaluate(&self.snapshot);
                 self.tick = self.tick.wrapping_add(1);
@@ -379,6 +402,21 @@ impl App {
 
     /// Handle a key press event.
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        // ─── Ctrl+C / Ctrl+Z work everywhere, even in dialogs and text fields ──
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            match code {
+                KeyCode::Char('c') => {
+                    self.should_quit = true;
+                    return;
+                }
+                KeyCode::Char('z') => {
+                    self.suspend_requested = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         // ─── Signal dialog intercepts ALL keys when visible ──
         if self.signal_dialog_state.visible {
             match code {
@@ -504,9 +542,6 @@ impl App {
                 } else {
                     self.should_quit = true;
                 }
-            }
-            KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.should_quit = true;
             }
 
             // ─── Help ─────────────────────────────────────────
@@ -2686,6 +2721,69 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(app.should_quit);
+    }
+
+    /// Put `app` into each state that captures keys for itself.
+    fn modal_states() -> Vec<(&'static str, App)> {
+        let new_app = || App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut states = Vec::new();
+
+        let mut app = new_app();
+        app.signal_dialog_state.open(1, "init");
+        states.push(("signal dialog", app));
+
+        let mut app = new_app();
+        app.show_help = true;
+        states.push(("help", app));
+
+        let mut app = new_app();
+        app.settings_state.open();
+        states.push(("settings", app));
+
+        let mut app = new_app();
+        app.settings_state.open();
+        while !app.settings_state.editing
+            && app.settings_state.selected < settings::SETTINGS_FIELD_COUNT
+        {
+            app.settings_state.start_edit();
+            if !app.settings_state.editing {
+                app.settings_state.selected += 1;
+            }
+        }
+        assert!(app.settings_state.editing, "some setting is a text field");
+        states.push(("settings edit", app));
+
+        let mut app = new_app();
+        app.view = View::Process;
+        app.process_state.filter_active = true;
+        states.push(("process filter", app));
+
+        states
+    }
+
+    #[test]
+    fn test_ctrl_c_quits_from_every_modal() {
+        for (name, mut app) in modal_states() {
+            let filter_before = app.process_state.filter.clone();
+            let edit_before = app.settings_state.edit_buffer.clone();
+            app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            assert!(app.should_quit, "Ctrl+C should quit from {name}");
+            assert_eq!(app.process_state.filter, filter_before, "{name}");
+            assert_eq!(app.settings_state.edit_buffer, edit_before, "{name}");
+        }
+    }
+
+    #[test]
+    fn test_ctrl_z_requests_suspend_from_every_modal() {
+        for (name, mut app) in modal_states() {
+            let filter_before = app.process_state.filter.clone();
+            let edit_before = app.settings_state.edit_buffer.clone();
+            app.handle_key(KeyCode::Char('z'), KeyModifiers::CONTROL);
+            assert!(app.suspend_requested, "Ctrl+Z should suspend from {name}");
+            assert!(!app.should_quit, "{name}");
+            assert_eq!(app.process_state.filter, filter_before, "{name}");
+            assert_eq!(app.settings_state.edit_buffer, edit_before, "{name}");
+        }
     }
 
     #[test]

@@ -6,16 +6,13 @@
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
 //! Persistent preferences are loaded from `~/.config/raptop.toml`.
 
-use std::io;
-
 use anyhow::Result;
 use clap::Parser;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-use crossterm::execute;
 use tracing_subscriber::EnvFilter;
 
 use raptop_core::models::AppConfig;
 use raptop_tui::app::App;
+use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
 
 /// 🦖 raptop — a blazing-fast system monitor for the terminal.
@@ -73,9 +70,10 @@ fn main() -> Result<()> {
         "Starting raptop"
     );
 
-    // Initialize terminal with mouse capture enabled
-    let terminal = ratatui::init();
-    execute!(io::stdout(), EnableMouseCapture)?;
+    // Take over the terminal (raw mode, alternate screen, mouse capture).
+    // The guard restores it on every way out: return, `?`, panic, and —
+    // via the signal flags the event loop polls — SIGTERM/SIGHUP/SIGINT.
+    let (_terminal_guard, terminal) = terminal::init()?;
 
     // Create and run the app
     let mut app = App::new(
@@ -85,11 +83,5 @@ fn main() -> Result<()> {
         config.show_cpu_idle,
     );
     app.apply_config(&config);
-    let result = app.run(terminal);
-
-    // Restore terminal on exit (always, even on error)
-    let _ = execute!(io::stdout(), DisableMouseCapture);
-    ratatui::restore();
-
-    result
+    app.run(terminal)
 }

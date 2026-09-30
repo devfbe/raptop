@@ -42,5 +42,6 @@
 //! ```
 
 pub mod app;
+pub mod terminal;
 pub mod theme;
 pub mod widgets;
