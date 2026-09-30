@@ -14,7 +14,10 @@ use ratatui::{
 
 use raptop_core::models::Container;
 
-use crate::{theme::{format_bytes, Theme}, widgets::key_hints::hint_line};
+use crate::{
+    theme::{format_bytes, Theme},
+    widgets::key_hints::hint_line,
+};
 
 /// Total number of columns in the containers table.
 const DOCKER_COLUMN_COUNT: usize = 9;
@@ -154,7 +157,9 @@ pub fn render_docker(
     ];
 
     // Apply horizontal scrolling: pin first column (State)
-    let offset = state.column_offset.min(DOCKER_COLUMN_COUNT.saturating_sub(2));
+    let offset = state
+        .column_offset
+        .min(DOCKER_COLUMN_COUNT.saturating_sub(2));
     let visible_columns: Vec<usize> = std::iter::once(0)
         .chain((1 + offset)..DOCKER_COLUMN_COUNT)
         .collect();

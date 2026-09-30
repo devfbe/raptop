@@ -16,7 +16,10 @@ use ratatui::{
     Frame,
 };
 
-use crate::{theme::{format_bytes, Theme}, widgets::key_hints::hint_line};
+use crate::{
+    theme::{format_bytes, Theme},
+    widgets::key_hints::hint_line,
+};
 
 // ─── Cgroup Tree Data Model ──────────────────────────────────────────
 

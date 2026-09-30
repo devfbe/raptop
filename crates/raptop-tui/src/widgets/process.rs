@@ -400,7 +400,11 @@ pub fn render_processes(
     // Horizontal scroll indicator
     if state.column_offset > 0 {
         title_spans.push(Span::styled(
-            format!("◀{}/{}▶ ", state.column_offset + 1, PROCESS_COLUMN_COUNT - 1),
+            format!(
+                "◀{}/{}▶ ",
+                state.column_offset + 1,
+                PROCESS_COLUMN_COUNT - 1
+            ),
             Style::default()
                 .fg(theme.fg_highlight)
                 .add_modifier(Modifier::BOLD),
@@ -582,7 +586,9 @@ pub fn render_processes(
     let visible_columns: Vec<usize> = if state.column_offset == 0 {
         fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
     } else {
-        let offset = state.column_offset.min(PROCESS_COLUMN_COUNT.saturating_sub(2));
+        let offset = state
+            .column_offset
+            .min(PROCESS_COLUMN_COUNT.saturating_sub(2));
         let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
         fit_columns_from(
             inner_width,
@@ -832,7 +838,6 @@ pub fn render_processes(
     frame.render_stateful_widget(table, area, &mut state.table_state);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,7 +979,6 @@ mod tests {
         assert!(text.contains("800.0"));
         assert!(!text.contains("inf"));
     }
-
 
     #[test]
     fn test_process_table_state_navigation() {

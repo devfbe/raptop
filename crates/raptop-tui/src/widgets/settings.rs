@@ -920,7 +920,10 @@ mod tests {
         state.open();
         state.selected = index_of(SettingsField::ShowKernelThreads);
         state.start_edit();
-        assert!(!state.editing, "Boolean fields should not enter text edit mode");
+        assert!(
+            !state.editing,
+            "Boolean fields should not enter text edit mode"
+        );
     }
 
     #[test]
@@ -929,7 +932,10 @@ mod tests {
         state.open();
         state.selected = index_of(SettingsField::Theme);
         state.start_edit();
-        assert!(!state.editing, "Cycleable fields should not enter text edit mode");
+        assert!(
+            !state.editing,
+            "Cycleable fields should not enter text edit mode"
+        );
     }
 
     #[test]
@@ -963,7 +969,9 @@ mod tests {
         for field in SettingsField::ALL {
             let val = state.field_value(*field);
             assert!(
-                !val.is_empty() || *field == SettingsField::HiddenInterfaces || *field == SettingsField::HiddenMounts,
+                !val.is_empty()
+                    || *field == SettingsField::HiddenInterfaces
+                    || *field == SettingsField::HiddenMounts,
                 "Field {:?} should have a non-empty display value",
                 field
             );

@@ -481,8 +481,7 @@ fn render_disk_table(
                 Cell::from(kind_str).style(Style::default().fg(kind_color)),
                 Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
                 Cell::from(format_bytes(disk.used_bytes())).style(Style::default().fg(color)),
-                Cell::from(format_bytes(disk.available_bytes))
-                    .style(Style::default().fg(theme.fg)),
+                Cell::from(format_bytes(disk.available_bytes)).style(Style::default().fg(theme.fg)),
                 Cell::from(format!("{:.1}%", pct))
                     .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
                 Cell::from(bar).style(Style::default().fg(color)),
@@ -545,9 +544,7 @@ fn render_disk_table(
     state.header_hits = header_hit_zones(header_area, &widths, TABLE_COLUMN_SPACING)
         .into_iter()
         .zip(visible_columns.iter())
-        .filter_map(|((start, end), &i)| {
-            COLUMN_SORT_FIELDS[i].map(|field| (start, end, field))
-        })
+        .filter_map(|((start, end), &i)| COLUMN_SORT_FIELDS[i].map(|field| (start, end, field)))
         .collect();
 
     let table = Table::new(rows, widths)
@@ -912,4 +909,3 @@ mod tests {
         assert!(!state.sort_ascending);
     }
 }
-

@@ -347,7 +347,9 @@ pub fn render_connections(
     ];
 
     // Apply horizontal scrolling: pin first column (Proto)
-    let offset = state.column_offset.min(CONNECTIONS_COLUMN_COUNT.saturating_sub(2));
+    let offset = state
+        .column_offset
+        .min(CONNECTIONS_COLUMN_COUNT.saturating_sub(2));
     let visible_columns: Vec<usize> = std::iter::once(0)
         .chain((1 + offset)..CONNECTIONS_COLUMN_COUNT)
         .collect();

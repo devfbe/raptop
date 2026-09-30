@@ -304,8 +304,8 @@ pub fn render_network(
         ("Total TX", NetworkSortField::TotalTx),
         ("Tot Pkts RX", NetworkSortField::RxRate), // shares sort
         ("Tot Pkts TX", NetworkSortField::TxRate), // shares sort
-        ("Errs", NetworkSortField::RxRate),    // no own sort
-        ("Drops", NetworkSortField::RxRate),   // no own sort
+        ("Errs", NetworkSortField::RxRate),        // no own sort
+        ("Drops", NetworkSortField::RxRate),       // no own sort
     ];
 
     // Interface names can be long (`enp0s13f0u4u4u4`), so give the column room
@@ -329,7 +329,9 @@ pub fn render_network(
     let visible_columns: Vec<usize> = if state.column_offset == 0 {
         fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
     } else {
-        let offset = state.column_offset.min(NETWORK_COLUMN_COUNT.saturating_sub(2));
+        let offset = state
+            .column_offset
+            .min(NETWORK_COLUMN_COUNT.saturating_sub(2));
         let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
         fit_columns_from(
             inner_width,
@@ -385,8 +387,11 @@ pub fn render_network(
         let total_drops = net.rx_drops + net.tx_drops;
 
         let all_cells: Vec<Cell> = vec![
-            Cell::from(truncate_with_ellipsis(&net.interface_name, interface_width as usize))
-                .style(Style::default().fg(theme.fg_highlight)),
+            Cell::from(truncate_with_ellipsis(
+                &net.interface_name,
+                interface_width as usize,
+            ))
+            .style(Style::default().fg(theme.fg_highlight)),
             Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
                 .style(Style::default().fg(theme.net_rx)),
             Cell::from(format_bytes_rate(net.tx_bytes_per_sec))

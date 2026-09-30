@@ -1509,16 +1509,41 @@ fn snapshot_health_full() {
     ];
     let pressure = PsiSnapshot {
         cpu: PsiResource {
-            some: PsiLine { avg10: 2.5, avg60: 1.8, avg300: 0.9, total_us: 500_000 },
+            some: PsiLine {
+                avg10: 2.5,
+                avg60: 1.8,
+                avg300: 0.9,
+                total_us: 500_000,
+            },
             full: None,
         },
         memory: PsiResource {
-            some: PsiLine { avg10: 0.3, avg60: 0.1, avg300: 0.0, total_us: 100_000 },
-            full: Some(PsiLine { avg10: 0.0, avg60: 0.0, avg300: 0.0, total_us: 0 }),
+            some: PsiLine {
+                avg10: 0.3,
+                avg60: 0.1,
+                avg300: 0.0,
+                total_us: 100_000,
+            },
+            full: Some(PsiLine {
+                avg10: 0.0,
+                avg60: 0.0,
+                avg300: 0.0,
+                total_us: 0,
+            }),
         },
         io: PsiResource {
-            some: PsiLine { avg10: 5.2, avg60: 3.1, avg300: 1.5, total_us: 2_000_000 },
-            full: Some(PsiLine { avg10: 1.0, avg60: 0.5, avg300: 0.2, total_us: 500_000 }),
+            some: PsiLine {
+                avg10: 5.2,
+                avg60: 3.1,
+                avg300: 1.5,
+                total_us: 2_000_000,
+            },
+            full: Some(PsiLine {
+                avg10: 1.0,
+                avg60: 0.5,
+                avg300: 0.2,
+                total_us: 500_000,
+            }),
         },
     };
 
@@ -1623,16 +1648,41 @@ fn snapshot_health_high_pressure() {
     }];
     let pressure = PsiSnapshot {
         cpu: PsiResource {
-            some: PsiLine { avg10: 35.0, avg60: 28.0, avg300: 15.0, total_us: 50_000_000 },
+            some: PsiLine {
+                avg10: 35.0,
+                avg60: 28.0,
+                avg300: 15.0,
+                total_us: 50_000_000,
+            },
             full: None,
         },
         memory: PsiResource {
-            some: PsiLine { avg10: 50.0, avg60: 40.0, avg300: 20.0, total_us: 80_000_000 },
-            full: Some(PsiLine { avg10: 30.0, avg60: 20.0, avg300: 10.0, total_us: 40_000_000 }),
+            some: PsiLine {
+                avg10: 50.0,
+                avg60: 40.0,
+                avg300: 20.0,
+                total_us: 80_000_000,
+            },
+            full: Some(PsiLine {
+                avg10: 30.0,
+                avg60: 20.0,
+                avg300: 10.0,
+                total_us: 40_000_000,
+            }),
         },
         io: PsiResource {
-            some: PsiLine { avg10: 80.0, avg60: 60.0, avg300: 30.0, total_us: 100_000_000 },
-            full: Some(PsiLine { avg10: 60.0, avg60: 45.0, avg300: 20.0, total_us: 70_000_000 }),
+            some: PsiLine {
+                avg10: 80.0,
+                avg60: 60.0,
+                avg300: 30.0,
+                total_us: 100_000_000,
+            },
+            full: Some(PsiLine {
+                avg10: 60.0,
+                avg60: 45.0,
+                avg300: 20.0,
+                total_us: 70_000_000,
+            }),
         },
     };
 
@@ -1676,11 +1726,19 @@ fn snapshot_disk_io_chart_with_history() {
     }];
     let read_hist: Vec<(String, VecDeque<u64>)> = vec![(
         "nvme0n1p1".into(),
-        VecDeque::from(vec![50_000_000, 80_000_000, 120_000_000, 90_000_000, 100_000_000]),
+        VecDeque::from(vec![
+            50_000_000,
+            80_000_000,
+            120_000_000,
+            90_000_000,
+            100_000_000,
+        ]),
     )];
     let write_hist: Vec<(String, VecDeque<u64>)> = vec![(
         "nvme0n1p1".into(),
-        VecDeque::from(vec![20_000_000, 30_000_000, 60_000_000, 45_000_000, 50_000_000]),
+        VecDeque::from(vec![
+            20_000_000, 30_000_000, 60_000_000, 45_000_000, 50_000_000,
+        ]),
     )];
     let mut state = disk::DiskTableState::default();
     state.table_state.select(Some(0));
@@ -1707,9 +1765,7 @@ fn snapshot_disk_io_chart_no_selection() {
     let state = disk::DiskTableState::default();
 
     let output = render_to_string(70, 8, |frame| {
-        disk::render_disk_io_chart(
-            frame, frame.area(), &theme, &[], &[], &[], &state,
-        );
+        disk::render_disk_io_chart(frame, frame.area(), &theme, &[], &[], &[], &state);
     });
 
     insta::assert_snapshot!("disk_io_chart_no_selection", output);

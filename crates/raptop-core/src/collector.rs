@@ -335,14 +335,11 @@ impl SystemCollector {
             let core_id = Self::read_sysfs_u32(&format!("{base}/topology/core_id"))?;
 
             // ─── topology/physical_package_id ──────────────────
-            let package_id =
-                Self::read_sysfs_u32(&format!("{base}/topology/physical_package_id"))?;
+            let package_id = Self::read_sysfs_u32(&format!("{base}/topology/physical_package_id"))?;
 
             // ─── topology/thread_siblings_list ─────────────────
-            let siblings_str = std::fs::read_to_string(format!(
-                "{base}/topology/thread_siblings_list"
-            ))
-            .ok()?;
+            let siblings_str =
+                std::fs::read_to_string(format!("{base}/topology/thread_siblings_list")).ok()?;
             let smt_siblings = Self::parse_cpu_list(siblings_str.trim());
 
             let is_smt_primary = smt_siblings.first().copied() == Some(cpu_id);
@@ -460,16 +457,14 @@ impl SystemCollector {
 
         for entry in entries.flatten() {
             let idx_path = entry.path();
-            let level_str =
-                std::fs::read_to_string(idx_path.join("level")).unwrap_or_default();
+            let level_str = std::fs::read_to_string(idx_path.join("level")).unwrap_or_default();
             let level: u32 = level_str.trim().parse().unwrap_or(0);
 
             if level != 2 && level != 3 {
                 continue;
             }
 
-            let size_str =
-                std::fs::read_to_string(idx_path.join("size")).unwrap_or_default();
+            let size_str = std::fs::read_to_string(idx_path.join("size")).unwrap_or_default();
             let size_str = size_str.trim();
             // Format: "512K", "12288K", "32M", etc.
             let size_kb = Self::parse_cache_size_str(size_str);
@@ -691,8 +686,8 @@ impl SystemCollector {
         let pkg_time = read_u64("package_throttle_total_time_ms");
         let core_time = read_u64("core_throttle_total_time_ms");
 
-        let is_active = pkg_count > self.prev_package_throttle_count
-            && self.prev_package_throttle_count > 0;
+        let is_active =
+            pkg_count > self.prev_package_throttle_count && self.prev_package_throttle_count > 0;
         self.prev_package_throttle_count = pkg_count;
 
         ThrottleSnapshot {
@@ -819,27 +814,25 @@ impl SystemCollector {
                 let mount_point = disk.mount_point().to_string_lossy().to_string();
 
                 // Collect inode stats via statvfs.
-                let (inodes_total, inodes_free) =
-                    Self::collect_inodes(&mount_point);
+                let (inodes_total, inodes_free) = Self::collect_inodes(&mount_point);
 
                 // Resolve the block device via mount point → major:minor → diskstats.
                 let dev_id = mountinfo.get(mount_point.as_str()).copied();
 
-                let (read_bytes_per_sec, write_bytes_per_sec) =
-                    if let Some(id) = dev_id {
-                        if let Some(&(sectors_read, sectors_written)) = current_stats.get(&id) {
-                            compute_disk_io_rate(
-                                sectors_read,
-                                sectors_written,
-                                self.prev_disk_io.get(&id).copied(),
-                                elapsed_secs,
-                            )
-                        } else {
-                            (0, 0)
-                        }
+                let (read_bytes_per_sec, write_bytes_per_sec) = if let Some(id) = dev_id {
+                    if let Some(&(sectors_read, sectors_written)) = current_stats.get(&id) {
+                        compute_disk_io_rate(
+                            sectors_read,
+                            sectors_written,
+                            self.prev_disk_io.get(&id).copied(),
+                            elapsed_secs,
+                        )
                     } else {
                         (0, 0)
-                    };
+                    }
+                } else {
+                    (0, 0)
+                };
 
                 DiskSnapshot {
                     name: disk_name,
@@ -2649,7 +2642,6 @@ fn parse_proc_status(content: &str) -> (u64, u32, u32) {
     (swap, threads, tgid)
 }
 
-
 /// Parse hex-encoded IP:port from `/proc/net/tcp` format.
 fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
     if let Some((addr_hex, port_hex)) = hex.split_once(':') {
@@ -3135,10 +3127,7 @@ mod tests {
 
     #[test]
     fn test_parse_cache_size_str_gib() {
-        assert_eq!(
-            SystemCollector::parse_cache_size_str("1G"),
-            1024 * 1024
-        );
+        assert_eq!(SystemCollector::parse_cache_size_str("1G"), 1024 * 1024);
     }
 
     #[test]
@@ -3213,7 +3202,7 @@ mod tests {
         prev_disk_io.insert(dev_id, (1000, 500));
 
         // The lookup by device number works regardless of device name.
-        assert!(prev_disk_io.get(&dev_id).is_some());
+        assert!(prev_disk_io.contains_key(&dev_id));
         assert_eq!(prev_disk_io[&dev_id], (1000, 500));
     }
 
@@ -3530,10 +3519,8 @@ Inter-|   Receive                                                |  Transmit
     #[test]
     fn test_merge_duplicate_devices_leaves_sizeless_pseudo_filesystems_alone() {
         // envfs and friends report no capacity and legitimately mount twice.
-        let merged = merge_duplicate_devices(vec![
-            disk("envfs", "/usr/bin", 0),
-            disk("envfs", "/bin", 0),
-        ]);
+        let merged =
+            merge_duplicate_devices(vec![disk("envfs", "/usr/bin", 0), disk("envfs", "/bin", 0)]);
         assert_eq!(merged.len(), 2);
     }
 
@@ -3637,8 +3624,8 @@ Inter-|   Receive                                                |  Transmit
     fn test_parse_proc_net_line_udp_stateless() {
         let line = "   0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 99999 2 0000000000000000 0";
         let inode_map = std::collections::HashMap::new();
-        let conn = parse_proc_net_line_from_str(line, NetProtocol::Udp, &inode_map)
-            .expect("should parse");
+        let conn =
+            parse_proc_net_line_from_str(line, NetProtocol::Udp, &inode_map).expect("should parse");
         assert_eq!(conn.state, NetState::Stateless);
         assert_eq!(conn.local_port, 53); // DNS
     }
@@ -3704,6 +3691,4 @@ Inter-|   Receive                                                |  Transmit
         let map = parse_container_json(body).unwrap();
         assert!(map.is_empty()); // Empty ID should be skipped
     }
-
 }
-

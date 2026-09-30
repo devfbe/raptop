@@ -118,20 +118,11 @@ pub fn render_header(
 
     // Show CPU brand only if everything fits
     if hostname_len + os_len + cpu_display_len <= avail {
-        spans.push(Span::styled(
-            os_str,
-            Style::default().fg(theme.fg_dim),
-        ));
-        spans.push(Span::styled(
-            cpu_str,
-            Style::default().fg(theme.fg),
-        ));
+        spans.push(Span::styled(os_str, Style::default().fg(theme.fg_dim)));
+        spans.push(Span::styled(cpu_str, Style::default().fg(theme.fg)));
     } else if hostname_len + os_len <= avail {
         // Hide CPU brand, show OS
-        spans.push(Span::styled(
-            os_str,
-            Style::default().fg(theme.fg_dim),
-        ));
+        spans.push(Span::styled(os_str, Style::default().fg(theme.fg_dim)));
     }
     // Otherwise: only hostname is shown
 
@@ -187,10 +178,7 @@ pub fn render_header(
         // Processes and threads counted apart: the process table lists
         // processes, and a bare total would not match what it shows.
         Span::styled("p ", Style::default().fg(theme.fg_dim)),
-        Span::styled(
-            format!("{thread_count}"),
-            Style::default().fg(theme.fg_dim),
-        ),
+        Span::styled(format!("{thread_count}"), Style::default().fg(theme.fg_dim)),
         Span::styled("t ", Style::default().fg(theme.fg_dim)),
         Span::styled("Load ", Style::default().fg(theme.fg_dim)),
         Span::styled(

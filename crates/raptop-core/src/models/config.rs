@@ -249,7 +249,10 @@ mod tests {
             theme = "nord"
         "#;
         let cfg: AppConfig = toml::from_str(partial).expect("should parse partial");
-        assert!(cfg.show_cpu_idle, "show_cpu_idle should default to true when absent");
+        assert!(
+            cfg.show_cpu_idle,
+            "show_cpu_idle should default to true when absent"
+        );
     }
 
     #[test]
@@ -258,15 +261,23 @@ mod tests {
             show_cpu_idle = false
         "#;
         let cfg: AppConfig = toml::from_str(partial).expect("should parse partial");
-        assert!(!cfg.show_cpu_idle, "show_cpu_idle should be false when explicitly set");
+        assert!(
+            !cfg.show_cpu_idle,
+            "show_cpu_idle should be false when explicitly set"
+        );
     }
 
     #[test]
     fn test_config_show_cpu_idle_roundtrip() {
-        let mut cfg = AppConfig::default();
-        cfg.show_cpu_idle = false;
+        let cfg = AppConfig {
+            show_cpu_idle: false,
+            ..AppConfig::default()
+        };
         let toml_str = toml::to_string_pretty(&cfg).expect("should serialize");
         let deserialized: AppConfig = toml::from_str(&toml_str).expect("should deserialize");
-        assert!(!deserialized.show_cpu_idle, "show_cpu_idle=false should survive roundtrip");
+        assert!(
+            !deserialized.show_cpu_idle,
+            "show_cpu_idle=false should survive roundtrip"
+        );
     }
 }

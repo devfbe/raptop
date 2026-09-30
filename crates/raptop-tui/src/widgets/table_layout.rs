@@ -262,7 +262,11 @@ mod tests {
         let area = Rect::new(10, 3, 30, 1);
         let zones = header_hit_zones(
             area,
-            &[Constraint::Length(7), Constraint::Length(6), Constraint::Min(5)],
+            &[
+                Constraint::Length(7),
+                Constraint::Length(6),
+                Constraint::Min(5),
+            ],
             1,
         );
         assert_eq!(zones.len(), 3);

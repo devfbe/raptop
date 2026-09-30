@@ -230,7 +230,12 @@ pub struct App {
 impl App {
     /// Create a new application with the given theme, refresh rate, export directory,
     /// and whether to show CPU idle in graphs.
-    pub fn new(theme_name: ThemeName, refresh_ms: u64, export_dir: String, show_cpu_idle: bool) -> Self {
+    pub fn new(
+        theme_name: ThemeName,
+        refresh_ms: u64,
+        export_dir: String,
+        show_cpu_idle: bool,
+    ) -> Self {
         let mut collector = SystemCollector::new(300);
         let snapshot = collector.refresh();
         let alert_engine = AlertEngine::default();
@@ -404,10 +409,7 @@ impl App {
                         Some(error) if sent == 0 => (false, error),
                         // Partial failure is worth saying out loud: some of the
                         // tagged processes were signalled and some were not.
-                        Some(error) => (
-                            false,
-                            format!("{sent}/{} sent — {error}", targets.len()),
-                        ),
+                        Some(error) => (false, format!("{sent}/{} sent — {error}", targets.len())),
                     });
                 }
                 KeyCode::Char('q') => self.signal_dialog_state.close(),
@@ -424,8 +426,8 @@ impl App {
                     self.help_scroll = 0;
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    let max = help::help_line_count_for_width(self.last_frame_width)
-                        .saturating_sub(5);
+                    let max =
+                        help::help_line_count_for_width(self.last_frame_width).saturating_sub(5);
                     if self.help_scroll < max {
                         self.help_scroll += 1;
                     }
@@ -538,7 +540,9 @@ impl App {
             KeyCode::Tab => self.set_view(self.view.next()),
             KeyCode::BackTab => {
                 // Shift+Tab: cycle focused panel within Dashboard or ProcessDetailView
-                if matches!(self.view, View::Dashboard | View::Dashboard2) || self.view == View::Dashboard2 {
+                if matches!(self.view, View::Dashboard | View::Dashboard2)
+                    || self.view == View::Dashboard2
+                {
                     self.focused_panel = self.focused_panel.next();
                 } else if self.view == View::ProcessDetailView {
                     self.process_detail_state.cycle_panel();
@@ -1128,7 +1132,8 @@ impl App {
     /// On the Dashboard, this is only true when the Process panel is focused.
     fn is_process_view(&self) -> bool {
         self.view == View::Process
-            || ((matches!(self.view, View::Dashboard | View::Dashboard2) || self.view == View::Dashboard2)
+            || ((matches!(self.view, View::Dashboard | View::Dashboard2)
+                || self.view == View::Dashboard2)
                 && self.focused_panel == DashboardPanel::Process)
     }
 
@@ -1173,8 +1178,7 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.settings_state.select_prev(),
             KeyCode::Home | KeyCode::Char('g') => self.settings_state.selected = 0,
             KeyCode::End | KeyCode::Char('G') => {
-                self.settings_state.selected =
-                    settings::SETTINGS_FIELD_COUNT.saturating_sub(1);
+                self.settings_state.selected = settings::SETTINGS_FIELD_COUNT.saturating_sub(1);
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 self.handle_settings_enter();
@@ -1394,9 +1398,9 @@ impl App {
             (sensor_rows + 3).clamp(4, max_sensor_height)
         };
         let left_rows = Layout::vertical([
-            Constraint::Min(6),                  // CPU — takes remaining space
+            Constraint::Min(6), // CPU — takes remaining space
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
-            Constraint::Length(sensor_height),   // Sensors — adaptive to sensor count
+            Constraint::Length(sensor_height), // Sensors — adaptive to sensor count
         ])
         .split(body_cols[0]);
 
@@ -1433,8 +1437,16 @@ impl App {
         let col_height = body_cols[1].height;
         let max_disk = col_height / 3;
         let max_net = col_height / 4;
-        let disk_height = if max_disk < 4 { max_disk } else { (disk_count + 3).clamp(4, max_disk) };
-        let net_height = if max_net < 4 { max_net } else { (net_count + 3).clamp(4, max_net) };
+        let disk_height = if max_disk < 4 {
+            max_disk
+        } else {
+            (disk_count + 3).clamp(4, max_disk)
+        };
+        let net_height = if max_net < 4 {
+            max_net
+        } else {
+            (net_count + 3).clamp(4, max_net)
+        };
         let right_rows = Layout::vertical([
             Constraint::Min(6),              // Processes — takes remaining space
             Constraint::Length(disk_height), // Disks — adaptive
@@ -1492,8 +1504,8 @@ impl App {
     /// ```
     fn draw_dashboard2(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let main_chunks = Layout::vertical([
-            Constraint::Length(3),   // Header
-            Constraint::Min(4),      // Body
+            Constraint::Length(3), // Header
+            Constraint::Min(4),    // Body
         ])
         .split(area);
 
@@ -1525,10 +1537,10 @@ impl App {
         let bot_bottom_height = sensor_height.max(net_height);
 
         let body_rows = Layout::vertical([
-            Constraint::Length(9),                  // CPU row
+            Constraint::Length(9),                 // CPU row
             Constraint::Min(6),                    // Process table
-            Constraint::Length(top_bottom_height),  // Memory + Disks
-            Constraint::Length(bot_bottom_height),  // Sensors + Network
+            Constraint::Length(top_bottom_height), // Memory + Disks
+            Constraint::Length(bot_bottom_height), // Sensors + Network
         ])
         .split(body);
 
@@ -1567,11 +1579,9 @@ impl App {
             frame.render_widget(block, body_rows[0]);
 
             if inner.width >= 16 && inner.height >= 2 {
-                let cpu_cols = Layout::horizontal([
-                    Constraint::Percentage(50),
-                    Constraint::Percentage(50),
-                ])
-                .split(inner);
+                let cpu_cols =
+                    Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                        .split(inner);
 
                 cpu::render_cpu_bars_borderless(
                     frame,
@@ -1609,11 +1619,9 @@ impl App {
         );
 
         // ─── Row 3: Memory (left) + Disks (right) ────────────
-        let row3_cols = Layout::horizontal([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
-        .split(body_rows[2]);
+        let row3_cols =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(body_rows[2]);
 
         memory::render_memory(frame, row3_cols[0], &self.theme, &self.snapshot.memory);
 
@@ -1628,11 +1636,9 @@ impl App {
         );
 
         // ─── Row 4: Sensors (left) + Network (right) ─────────
-        let row4_cols = Layout::horizontal([
-            Constraint::Percentage(50),
-            Constraint::Percentage(50),
-        ])
-        .split(body_rows[3]);
+        let row4_cols =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .split(body_rows[3]);
 
         sensor::render_sensors(
             frame,
@@ -1692,9 +1698,9 @@ impl App {
     /// Draw full-screen memory detail view.
     fn draw_memory_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([
-            Constraint::Length(3),  // Header
+            Constraint::Length(3),                                           // Header
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
-            Constraint::Min(4),    // Top memory consumers
+            Constraint::Min(4),                                              // Top memory consumers
         ])
         .split(area);
 
@@ -1777,8 +1783,7 @@ impl App {
             Constraint::Length(6),
         ];
 
-        let table = Table::new(rows, widths)
-            .header(header);
+        let table = Table::new(rows, widths).header(header);
 
         frame.render_widget(table, inner);
     }
@@ -2464,13 +2469,19 @@ mod tests {
     #[test]
     fn test_app_show_cpu_idle_enabled() {
         let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
-        assert!(app.show_cpu_idle, "show_cpu_idle should be true when passed true");
+        assert!(
+            app.show_cpu_idle,
+            "show_cpu_idle should be true when passed true"
+        );
     }
 
     #[test]
     fn test_app_show_cpu_idle_disabled() {
         let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), false);
-        assert!(!app.show_cpu_idle, "show_cpu_idle should be false when passed false");
+        assert!(
+            !app.show_cpu_idle,
+            "show_cpu_idle should be false when passed false"
+        );
     }
 
     #[test]
@@ -2908,7 +2919,9 @@ mod tests {
         // zone really covers the label it claims to.
         let header_row = app.process_area.y + 1;
         for &(start, end, field) in &app.process_state.header_hits {
-            let text: String = (start..end).map(|x| buf[(x, header_row)].symbol()).collect();
+            let text: String = (start..end)
+                .map(|x| buf[(x, header_row)].symbol())
+                .collect();
             let label = field.to_string();
             let shown = text.trim();
             assert!(
@@ -2923,9 +2936,24 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![
-            ProcessSnapshot { pid: 11, tgid: 11, name: "a".into(), ..Default::default() },
-            ProcessSnapshot { pid: 22, tgid: 22, name: "b".into(), ..Default::default() },
-            ProcessSnapshot { pid: 33, tgid: 33, name: "c".into(), ..Default::default() },
+            ProcessSnapshot {
+                pid: 11,
+                tgid: 11,
+                name: "a".into(),
+                ..Default::default()
+            },
+            ProcessSnapshot {
+                pid: 22,
+                tgid: 22,
+                name: "b".into(),
+                ..Default::default()
+            },
+            ProcessSnapshot {
+                pid: 33,
+                tgid: 33,
+                name: "c".into(),
+                ..Default::default()
+            },
         ];
         app.process_state.visible_count = 3;
         app.process_state.table_state.select(Some(0));
@@ -3074,9 +3102,13 @@ mod tests {
             text.as_bytes().windows(8).any(|w| {
                 w[2] == b':'
                     && w[5] == b':'
-                    && w.iter()
-                        .enumerate()
-                        .all(|(i, c)| if i == 2 || i == 5 { true } else { c.is_ascii_digit() })
+                    && w.iter().enumerate().all(|(i, c)| {
+                        if i == 2 || i == 5 {
+                            true
+                        } else {
+                            c.is_ascii_digit()
+                        }
+                    })
             })
         };
         assert!(has_clock(&status_bar_text(&mut app, 160)));
@@ -3399,10 +3431,3 @@ mod tests {
         terminal.draw(|f| app.draw(f)).unwrap();
     }
 }
-
-
-
-
-
-
-

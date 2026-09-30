@@ -224,9 +224,7 @@ pub fn sort_processes(
                 .partial_cmp(&b.cpu_percent)
                 .unwrap_or(std::cmp::Ordering::Equal),
             ProcessSortField::MemoryBytes => a.memory_bytes.cmp(&b.memory_bytes),
-            ProcessSortField::VirtualMemory => {
-                a.virtual_memory_bytes.cmp(&b.virtual_memory_bytes)
-            }
+            ProcessSortField::VirtualMemory => a.virtual_memory_bytes.cmp(&b.virtual_memory_bytes),
             ProcessSortField::MemPercent => a
                 .mem_percent
                 .partial_cmp(&b.mem_percent)

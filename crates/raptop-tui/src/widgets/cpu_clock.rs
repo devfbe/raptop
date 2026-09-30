@@ -32,7 +32,11 @@ pub(crate) fn parse_core_index(lower_label: &str) -> Option<usize> {
 /// through [`CpuTopology`] — with SMT the fastest sibling thread wins. Package
 /// wide sensors (`Package id 0`, `Tctl`, `Tdie`, `cpu_thermal`) fall back to the
 /// average frequency. Sensors unrelated to the CPU return `None`.
-pub(crate) fn sensor_clock_mhz(label: &str, cpu: &CpuSnapshot, topology: Option<&CpuTopology>) -> Option<u64> {
+pub(crate) fn sensor_clock_mhz(
+    label: &str,
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) -> Option<u64> {
     let lower = label.to_lowercase();
 
     if let Some(core_index) = parse_core_index(&lower) {
@@ -75,8 +79,14 @@ mod tests {
     fn test_sensor_clock_core_uses_per_core_frequency() {
         let cpu = CpuSnapshot {
             cores: vec![
-                CpuCoreSnapshot { frequency_mhz: 4200, ..Default::default() },
-                CpuCoreSnapshot { frequency_mhz: 3100, ..Default::default() },
+                CpuCoreSnapshot {
+                    frequency_mhz: 4200,
+                    ..Default::default()
+                },
+                CpuCoreSnapshot {
+                    frequency_mhz: 3100,
+                    ..Default::default()
+                },
             ],
             avg_frequency_mhz: 3650,
             ..Default::default()
@@ -90,7 +100,10 @@ mod tests {
             avg_frequency_mhz: 3650,
             ..Default::default()
         };
-        assert_eq!(sensor_clock_mhz("coretemp Package id 0", &cpu, None), Some(3650));
+        assert_eq!(
+            sensor_clock_mhz("coretemp Package id 0", &cpu, None),
+            Some(3650)
+        );
         assert_eq!(sensor_clock_mhz("k10temp Tctl", &cpu, None), Some(3650));
     }
 
@@ -108,10 +121,22 @@ mod tests {
     fn test_sensor_clock_topology_maps_smt_siblings() {
         let cpu = CpuSnapshot {
             cores: vec![
-                CpuCoreSnapshot { frequency_mhz: 3000, ..Default::default() },
-                CpuCoreSnapshot { frequency_mhz: 2000, ..Default::default() },
-                CpuCoreSnapshot { frequency_mhz: 4800, ..Default::default() },
-                CpuCoreSnapshot { frequency_mhz: 4400, ..Default::default() },
+                CpuCoreSnapshot {
+                    frequency_mhz: 3000,
+                    ..Default::default()
+                },
+                CpuCoreSnapshot {
+                    frequency_mhz: 2000,
+                    ..Default::default()
+                },
+                CpuCoreSnapshot {
+                    frequency_mhz: 4800,
+                    ..Default::default()
+                },
+                CpuCoreSnapshot {
+                    frequency_mhz: 4400,
+                    ..Default::default()
+                },
             ],
             avg_frequency_mhz: 3550,
             ..Default::default()

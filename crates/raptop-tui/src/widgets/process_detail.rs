@@ -434,13 +434,7 @@ pub fn render_process_detail(
     );
 
     // ─── Environment variables ─────────────────────────────────
-    render_environ(
-        frame,
-        main_chunks[2],
-        theme,
-        detail,
-        state,
-    );
+    render_environ(frame, main_chunks[2], theme, detail, state);
 }
 
 /// Render the process identity section (cmdline wraps, others truncate).
@@ -761,11 +755,7 @@ fn render_shared_libraries(
 
     let rows = detail.shared_libraries.iter().map(|lib| {
         // Show just the filename for brevity, full path on hover/expand later
-        let name = lib
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or(lib.path.as_str());
+        let name = lib.path.rsplit('/').next().unwrap_or(lib.path.as_str());
 
         Row::new(vec![
             Cell::from(name.to_string()).style(
@@ -1117,8 +1107,7 @@ fn render_environ(
     frame.render_widget(block, area);
 
     if count == 0 {
-        let msg = Paragraph::new("No environment data")
-            .style(Style::default().fg(theme.fg_dim));
+        let msg = Paragraph::new("No environment data").style(Style::default().fg(theme.fg_dim));
         frame.render_widget(msg, inner);
         return;
     }
@@ -1353,7 +1342,9 @@ fn make_fd_gauge_line(open_fds: u32, fd_limit: u64, theme: &Theme, width: u16) -
 
 #[cfg(test)]
 mod tests {
-    use raptop_core::models::{CgroupEntry, MemoryMapEntry, MemoryRegion, NamespaceEntry, SharedLibrary};
+    use raptop_core::models::{
+        CgroupEntry, MemoryMapEntry, MemoryRegion, NamespaceEntry, SharedLibrary,
+    };
 
     use super::*;
 

@@ -153,7 +153,11 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
             } else {
                 // Naming every PID would overflow the popup; the count is the
                 // thing the user needs to confirm before pulling the trigger.
-                format!(" (PID {} and {} more)", state.target_pid, state.extra_pids.len())
+                format!(
+                    " (PID {} and {} more)",
+                    state.target_pid,
+                    state.extra_pids.len()
+                )
             },
             Style::default().fg(theme.fg_dim),
         ),
@@ -254,7 +258,6 @@ mod tests {
         assert_eq!(state.targets(), vec![42]);
         assert_eq!(state.target_name, "nginx");
     }
-
 
     #[test]
     fn test_signal_dialog_state_default() {

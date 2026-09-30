@@ -235,10 +235,7 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
 
     for (entries, area) in columns.iter().zip(column_areas.iter()) {
         let lines = entry_lines(theme, entries);
-        frame.render_widget(
-            Paragraph::new(lines).scroll((scroll_offset, 0)),
-            *area,
-        );
+        frame.render_widget(Paragraph::new(lines).scroll((scroll_offset, 0)), *area);
     }
 }
 

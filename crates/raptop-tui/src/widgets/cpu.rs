@@ -496,22 +496,37 @@ fn render_combined_chart(
     let iow_data = tail_as_points(iowait_history, max_points);
     let stl_data = tail_as_points(steal_history, max_points);
 
-    let x_max = usr_data
-        .last()
-        .map(|p| p.0)
-        .unwrap_or(1.0)
-        .max(1.0);
+    let x_max = usr_data.last().map(|p| p.0).unwrap_or(1.0).max(1.0);
 
     // Build colored title labels
     let mut title_spans = vec![
-        Span::styled(" usr", Style::default().fg(USR_COLOR).add_modifier(Modifier::BOLD)),
-        Span::styled(" sys", Style::default().fg(SYS_COLOR).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            " usr",
+            Style::default().fg(USR_COLOR).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            " sys",
+            Style::default().fg(SYS_COLOR).add_modifier(Modifier::BOLD),
+        ),
     ];
     if show_idle {
-        title_spans.push(Span::styled(" idle", Style::default().fg(IDLE_COLOR).add_modifier(Modifier::BOLD)));
+        title_spans.push(Span::styled(
+            " idle",
+            Style::default().fg(IDLE_COLOR).add_modifier(Modifier::BOLD),
+        ));
     }
-    title_spans.push(Span::styled(" iow", Style::default().fg(IOWAIT_COLOR).add_modifier(Modifier::BOLD)));
-    title_spans.push(Span::styled(" stl ", Style::default().fg(STEAL_COLOR).add_modifier(Modifier::BOLD)));
+    title_spans.push(Span::styled(
+        " iow",
+        Style::default()
+            .fg(IOWAIT_COLOR)
+            .add_modifier(Modifier::BOLD),
+    ));
+    title_spans.push(Span::styled(
+        " stl ",
+        Style::default()
+            .fg(STEAL_COLOR)
+            .add_modifier(Modifier::BOLD),
+    ));
     let title_line = Line::from(title_spans);
 
     let mut datasets = Vec::with_capacity(5);
@@ -697,11 +712,24 @@ fn render_single_chart(
 ///
 /// Uses manual `Paragraph` rendering for full control over per-segment
 /// Braille coloring — ratatui's `BarChart` doesn't support this.
-fn render_segmented_bar_chart(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot, topology: Option<&CpuTopology>) {
+fn render_segmented_bar_chart(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+) {
     render_segmented_bar_chart_inner(frame, area, theme, cpu, topology, true);
 }
 
-fn render_segmented_bar_chart_inner(frame: &mut Frame, area: Rect, theme: &Theme, cpu: &CpuSnapshot, topology: Option<&CpuTopology>, show_header: bool) {
+fn render_segmented_bar_chart_inner(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    cpu: &CpuSnapshot,
+    topology: Option<&CpuTopology>,
+    show_header: bool,
+) {
     if cpu.cores.is_empty() {
         return;
     }
@@ -780,7 +808,15 @@ fn render_segmented_bar_chart_inner(frame: &mut Frame, area: Rect, theme: &Theme
             height: 1,
         };
 
-        let line = build_braille_bar_line(core, row_area.width, core_count, theme, topology, topo_core, max_label_width);
+        let line = build_braille_bar_line(
+            core,
+            row_area.width,
+            core_count,
+            theme,
+            topology,
+            topo_core,
+            max_label_width,
+        );
         let paragraph = Paragraph::new(line);
         frame.render_widget(paragraph, row_area);
     }
@@ -870,8 +906,7 @@ fn build_braille_bar_line(
     let w = total_width as usize;
 
     // ─── Core label ──────────────────────────────────────────
-    let (raw_label, label_color) =
-        build_core_label(core, core_count, theme, topology, topo_core);
+    let (raw_label, label_color) = build_core_label(core, core_count, theme, topology, topo_core);
 
     // Pad with leading spaces so all labels in the column have the same width.
     let label = if max_label_width > raw_label.len() {
@@ -1468,34 +1503,64 @@ mod tests {
         // Simulate a hybrid CPU: 2 P-cores (phys 0,1) with HT + 4 E-cores (phys 8,9,10,11)
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: true,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 1,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: false,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 2, physical_core_id: 1, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![2, 3],
-                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 2,
+                physical_core_id: 1,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![2, 3],
+                is_smt_primary: true,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 3, physical_core_id: 1, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![2, 3],
-                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 3,
+                physical_core_id: 1,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![2, 3],
+                is_smt_primary: false,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 4, physical_core_id: 8, package_id: 0,
-                core_type: CoreType::Efficiency, smt_siblings: vec![4],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+                logical_id: 4,
+                physical_core_id: 8,
+                package_id: 0,
+                core_type: CoreType::Efficiency,
+                smt_siblings: vec![4],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 5, physical_core_id: 9, package_id: 0,
-                core_type: CoreType::Efficiency, smt_siblings: vec![5],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+                logical_id: 5,
+                physical_core_id: 9,
+                package_id: 0,
+                core_type: CoreType::Efficiency,
+                smt_siblings: vec![5],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
             },
         ];
 
@@ -1547,19 +1612,34 @@ mod tests {
 
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: true,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 1,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: false,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 2, physical_core_id: 8, package_id: 0,
-                core_type: CoreType::Efficiency, smt_siblings: vec![2],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+                logical_id: 2,
+                physical_core_id: 8,
+                package_id: 0,
+                core_type: CoreType::Efficiency,
+                smt_siblings: vec![2],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
             },
         ];
         let topo = CpuTopology {
@@ -1573,13 +1653,19 @@ mod tests {
         let theme = Theme::cyberpunk();
 
         let core_snap = CpuCoreSnapshot {
-            name: "cpu0".into(), usage_percent: 50.0, usr_percent: 30.0,
-            sys_percent: 20.0, idle_percent: 50.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 4000,
+            name: "cpu0".into(),
+            usage_percent: 50.0,
+            usr_percent: 30.0,
+            sys_percent: 20.0,
+            idle_percent: 50.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 4000,
         };
 
         // P-core primary thread → "P0a "
-        let (label, _color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[0]));
+        let (label, _color) =
+            build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[0]));
         assert_eq!(label, "P0a ");
     }
 
@@ -1589,19 +1675,34 @@ mod tests {
 
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: true,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 1,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: false,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 2, physical_core_id: 8, package_id: 0,
-                core_type: CoreType::Efficiency, smt_siblings: vec![2],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+                logical_id: 2,
+                physical_core_id: 8,
+                package_id: 0,
+                core_type: CoreType::Efficiency,
+                smt_siblings: vec![2],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
             },
         ];
         let topo = CpuTopology {
@@ -1614,13 +1715,19 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         let core_snap = CpuCoreSnapshot {
-            name: "cpu1".into(), usage_percent: 0.0, usr_percent: 0.0,
-            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 4000,
+            name: "cpu1".into(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 4000,
         };
 
         // P-core secondary thread → "P0b "
-        let (label, _color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[1]));
+        let (label, _color) =
+            build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[1]));
         assert_eq!(label, "P0b ");
     }
 
@@ -1630,19 +1737,34 @@ mod tests {
 
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: true, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: true,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Performance, smt_siblings: vec![0, 1],
-                is_smt_primary: false, l2_size_kb: 1280, l3_size_kb: 12288,
+                logical_id: 1,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Performance,
+                smt_siblings: vec![0, 1],
+                is_smt_primary: false,
+                l2_size_kb: 1280,
+                l3_size_kb: 12288,
             },
             CoreTopology {
-                logical_id: 2, physical_core_id: 8, package_id: 0,
-                core_type: CoreType::Efficiency, smt_siblings: vec![2],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 12288,
+                logical_id: 2,
+                physical_core_id: 8,
+                package_id: 0,
+                core_type: CoreType::Efficiency,
+                smt_siblings: vec![2],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 12288,
             },
         ];
         let topo = CpuTopology {
@@ -1655,13 +1777,19 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         let core_snap = CpuCoreSnapshot {
-            name: "cpu2".into(), usage_percent: 0.0, usr_percent: 0.0,
-            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 2000,
+            name: "cpu2".into(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 2000,
         };
 
         // E-core (no SMT) → "E0 "
-        let (label, color) = build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[2]));
+        let (label, color) =
+            build_core_label(&core_snap, 3, &theme, Some(&topo), Some(&topo.cores[2]));
         assert_eq!(label, "E0 ");
         assert_eq!(color, ECORE_LABEL_COLOR);
     }
@@ -1672,24 +1800,44 @@ mod tests {
 
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![0, 2],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 16384,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![0, 2],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 16384,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 1, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![1, 3],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 16384,
+                logical_id: 1,
+                physical_core_id: 1,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![1, 3],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 16384,
             },
             CoreTopology {
-                logical_id: 2, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![0, 2],
-                is_smt_primary: false, l2_size_kb: 512, l3_size_kb: 16384,
+                logical_id: 2,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![0, 2],
+                is_smt_primary: false,
+                l2_size_kb: 512,
+                l3_size_kb: 16384,
             },
             CoreTopology {
-                logical_id: 3, physical_core_id: 1, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![1, 3],
-                is_smt_primary: false, l2_size_kb: 512, l3_size_kb: 16384,
+                logical_id: 3,
+                physical_core_id: 1,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![1, 3],
+                is_smt_primary: false,
+                l2_size_kb: 512,
+                l3_size_kb: 16384,
             },
         ];
         let topo = CpuTopology {
@@ -1702,9 +1850,14 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         let core_snap = CpuCoreSnapshot {
-            name: "cpu0".into(), usage_percent: 0.0, usr_percent: 0.0,
-            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 3600,
+            name: "cpu0".into(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 3600,
         };
 
         // Homogeneous + SMT, primary thread → "C0a "
@@ -1722,14 +1875,24 @@ mod tests {
 
         let cores = vec![
             CoreTopology {
-                logical_id: 0, physical_core_id: 0, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![0],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 8192,
+                logical_id: 0,
+                physical_core_id: 0,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![0],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 8192,
             },
             CoreTopology {
-                logical_id: 1, physical_core_id: 1, package_id: 0,
-                core_type: CoreType::Unknown, smt_siblings: vec![1],
-                is_smt_primary: true, l2_size_kb: 512, l3_size_kb: 8192,
+                logical_id: 1,
+                physical_core_id: 1,
+                package_id: 0,
+                core_type: CoreType::Unknown,
+                smt_siblings: vec![1],
+                is_smt_primary: true,
+                l2_size_kb: 512,
+                l3_size_kb: 8192,
             },
         ];
         let topo = CpuTopology {
@@ -1742,9 +1905,14 @@ mod tests {
         };
         let theme = Theme::cyberpunk();
         let core_snap = CpuCoreSnapshot {
-            name: "cpu0".into(), usage_percent: 0.0, usr_percent: 0.0,
-            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 3000,
+            name: "cpu0".into(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 3000,
         };
 
         // No SMT → "C0 "
@@ -1756,9 +1924,14 @@ mod tests {
     fn test_build_core_label_fallback_no_topology() {
         let theme = Theme::cyberpunk();
         let core_snap = CpuCoreSnapshot {
-            name: "cpu3".into(), usage_percent: 0.0, usr_percent: 0.0,
-            sys_percent: 0.0, idle_percent: 100.0, iowait_percent: 0.0,
-            steal_percent: 0.0, frequency_mhz: 2400,
+            name: "cpu3".into(),
+            usage_percent: 0.0,
+            usr_percent: 0.0,
+            sys_percent: 0.0,
+            idle_percent: 100.0,
+            iowait_percent: 0.0,
+            steal_percent: 0.0,
+            frequency_mhz: 2400,
         };
 
         // No topology → fallback label

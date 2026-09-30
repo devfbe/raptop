@@ -78,7 +78,12 @@ fn main() -> Result<()> {
     execute!(io::stdout(), EnableMouseCapture)?;
 
     // Create and run the app
-    let mut app = App::new(theme_name, refresh_ms, config.export_dir.clone(), config.show_cpu_idle);
+    let mut app = App::new(
+        theme_name,
+        refresh_ms,
+        config.export_dir.clone(),
+        config.show_cpu_idle,
+    );
     app.apply_config(&config);
     let result = app.run(terminal);
 
