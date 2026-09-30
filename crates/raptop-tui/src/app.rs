@@ -599,7 +599,16 @@ impl App {
             KeyCode::F(9) | KeyCode::Char('x') if self.is_process_view() => {
                 let sorted_procs = self.filter_and_sort_processes();
                 let tagged = self.process_state.live_tagged_pids(&sorted_procs);
-                if tagged.len() > 1 {
+                // Any tag at all wins over the cursor: with one tag the user
+                // has usually stepped past it, so the cursor row is not it.
+                if let [pid] = tagged[..] {
+                    let name = sorted_procs
+                        .iter()
+                        .find(|p| p.pid == pid)
+                        .map(|p| p.name.as_str())
+                        .unwrap_or("?");
+                    self.signal_dialog_state.open(pid, name);
+                } else if !tagged.is_empty() {
                     self.signal_dialog_state.open_many(&tagged);
                 } else if let Some(pid) = self.selected_process_pid(&sorted_procs) {
                     let name = sorted_procs
@@ -3093,6 +3102,39 @@ mod tests {
         app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
         assert_eq!(app.signal_dialog_state.targets(), vec![11]);
         assert_eq!(app.signal_dialog_state.target_name, "only");
+    }
+
+    fn proc_with(pid: u32, ppid: Option<u32>, name: &str, cpu: f32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid,
+            tgid: pid,
+            ppid,
+            name: name.into(),
+            cpu_percent: cpu,
+            start_time_secs: 1_000 + u64::from(pid),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_single_tag_is_targeted_even_after_the_cursor_moved_on() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.snapshot.processes = vec![
+            proc_with(99_999_911, None, "tagged", 30.0),
+            proc_with(99_999_922, None, "cursor", 20.0),
+        ];
+        drawn(&mut app, 120, 24);
+        app.process_state.table_state.select(Some(0));
+
+        // Tagging steps the cursor on to the second row.
+        app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(
+            app.signal_dialog_state.targets(),
+            vec![99_999_911],
+            "the one tagged process, not the cursor row"
+        );
     }
 
     #[test]
