@@ -51,17 +51,17 @@ impl ProcessSignal {
         Self::Usr2,
     ];
 
-    /// Convert to the raw signal number (Linux).
-    pub fn as_raw(self) -> i32 {
+    /// Convert to the raw signal number of the platform.
+    pub fn as_raw(self) -> libc::c_int {
         match self {
-            Self::Term => 15,
-            Self::Kill => 9,
-            Self::Stop => 19,
-            Self::Cont => 18,
-            Self::Hup => 1,
-            Self::Int => 2,
-            Self::Usr1 => 10,
-            Self::Usr2 => 12,
+            Self::Term => libc::SIGTERM,
+            Self::Kill => libc::SIGKILL,
+            Self::Stop => libc::SIGSTOP,
+            Self::Cont => libc::SIGCONT,
+            Self::Hup => libc::SIGHUP,
+            Self::Int => libc::SIGINT,
+            Self::Usr1 => libc::SIGUSR1,
+            Self::Usr2 => libc::SIGUSR2,
         }
     }
 
@@ -108,7 +108,32 @@ pub struct SignalResult {
     pub error: Option<String>,
 }
 
+/// Why a signal could not be sent.
+#[derive(Debug, thiserror::Error)]
+pub enum SignalError {
+    /// The PID is outside `1..=i32::MAX`. `kill(2)` reads 0 and negative
+    /// values as process *groups* (-1: every process we may signal), so such
+    /// a PID must never reach it.
+    #[error("invalid PID {0}")]
+    InvalidPid(u32),
+    /// The kernel refused (no such process, permission denied, …).
+    #[error(transparent)]
+    Os(#[from] std::io::Error),
+}
+
+/// Convert a PID to the `pid_t` `kill(2)` expects, rejecting every value
+/// that `kill` would interpret as a process group instead of one process.
+fn target_pid(pid: u32) -> Result<libc::pid_t, SignalError> {
+    match libc::pid_t::try_from(pid) {
+        Ok(raw) if raw > 0 => Ok(raw),
+        _ => Err(SignalError::InvalidPid(pid)),
+    }
+}
+
 /// 🔫 Send a Unix signal to a process via `kill(2)`.
+///
+/// PIDs outside `1..=i32::MAX` are refused rather than passed on, since
+/// `kill` would treat them as process groups.
 ///
 /// # Arguments
 ///
@@ -126,24 +151,28 @@ pub struct SignalResult {
 /// }
 /// ```
 pub fn send_signal(pid: u32, signal: ProcessSignal) -> SignalResult {
-    // Safety: kill(2) with a valid PID and signal number is safe.
-    // We're using libc::kill directly for minimal overhead.
-    let ret = unsafe { libc::kill(pid as i32, signal.as_raw()) };
+    SignalResult::from_outcome(pid, signal, kill(pid, signal))
+}
 
+fn kill(pid: u32, signal: ProcessSignal) -> Result<(), SignalError> {
+    let raw_pid = target_pid(pid)?;
+    // SAFETY: kill(2) has no memory-safety preconditions; it only takes
+    // integers. `raw_pid` is positive, so it names exactly one process.
+    let ret = unsafe { libc::kill(raw_pid, signal.as_raw()) };
     if ret == 0 {
-        SignalResult {
-            pid,
-            signal,
-            success: true,
-            error: None,
-        }
+        Ok(())
     } else {
-        let errno = std::io::Error::last_os_error();
-        SignalResult {
+        Err(std::io::Error::last_os_error().into())
+    }
+}
+
+impl SignalResult {
+    fn from_outcome(pid: u32, signal: ProcessSignal, outcome: Result<(), SignalError>) -> Self {
+        Self {
             pid,
             signal,
-            success: false,
-            error: Some(errno.to_string()),
+            success: outcome.is_ok(),
+            error: outcome.err().map(|e| e.to_string()),
         }
     }
 }
@@ -189,6 +218,42 @@ mod tests {
         let result = send_signal(99_999_999, ProcessSignal::Term);
         assert!(!result.success);
         assert!(result.error.is_some());
+    }
+
+    #[test]
+    fn test_signal_raw_values_match_libc() {
+        assert_eq!(ProcessSignal::Term.as_raw(), libc::SIGTERM);
+        assert_eq!(ProcessSignal::Kill.as_raw(), libc::SIGKILL);
+        assert_eq!(ProcessSignal::Stop.as_raw(), libc::SIGSTOP);
+        assert_eq!(ProcessSignal::Cont.as_raw(), libc::SIGCONT);
+        assert_eq!(ProcessSignal::Hup.as_raw(), libc::SIGHUP);
+        assert_eq!(ProcessSignal::Int.as_raw(), libc::SIGINT);
+        assert_eq!(ProcessSignal::Usr1.as_raw(), libc::SIGUSR1);
+        assert_eq!(ProcessSignal::Usr2.as_raw(), libc::SIGUSR2);
+    }
+
+    #[test]
+    fn test_target_pid_rejects_pids_kill_would_treat_as_groups() {
+        // 0 = own process group, > i32::MAX wraps negative (a group),
+        // u32::MAX wraps to -1 = every process we may signal.
+        for pid in [0, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(target_pid(pid).is_err(), "pid {pid} must be rejected");
+        }
+    }
+
+    #[test]
+    fn test_target_pid_accepts_ordinary_pids() {
+        assert_eq!(target_pid(1).ok(), Some(1));
+        assert_eq!(target_pid(i32::MAX as u32).ok(), Some(i32::MAX));
+    }
+
+    #[test]
+    fn test_send_signal_to_pid_zero_is_refused() {
+        // SIGCONT keeps this harmless even if the guard were missing: pid 0
+        // would address our own process group.
+        let result = send_signal(0, ProcessSignal::Cont);
+        assert!(!result.success);
+        assert!(result.error.is_some_and(|e| e.contains("invalid PID")));
     }
 
     #[test]
