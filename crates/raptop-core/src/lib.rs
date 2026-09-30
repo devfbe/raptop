@@ -31,6 +31,7 @@
 pub mod alert;
 pub mod collector;
 pub mod models;
+pub mod sanitize;
 
 /// Re-export commonly used types for convenience.
 pub mod prelude {

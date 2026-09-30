@@ -6,6 +6,7 @@
 //!
 //! Accessed via key `9` or the `View::CgroupExplorer` view.
 
+use raptop_core::sanitize::sanitize_display;
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
@@ -439,7 +440,7 @@ pub fn render_cgroup_explorer(
             ),
             Span::styled(icon, row_style),
             Span::styled(
-                node.name.clone(),
+                sanitize_display(&node.name).into_owned(),
                 Style::default()
                     .fg(name_color)
                     .bg(bg)
@@ -511,15 +512,18 @@ fn render_detail_panel(
     let mut lines: Vec<Line<'_>> = Vec::new();
 
     // Name
-    lines.push(make_kv_line("Name", &node.name, theme));
+    // Cgroup names are chosen by whoever created them (containers, user
+    // services), so they are sanitized like process data.
+    let name = sanitize_display(&node.name);
+    lines.push(make_kv_line("Name", &name, theme));
 
     // Path (relative to /sys/fs/cgroup)
     let rel_path = node
         .path
         .strip_prefix("/sys/fs/cgroup")
         .unwrap_or(&node.path);
-    let display_path = if rel_path.is_empty() { "/" } else { rel_path };
-    lines.push(make_kv_line("Path", display_path, theme));
+    let display_path = sanitize_display(if rel_path.is_empty() { "/" } else { rel_path });
+    lines.push(make_kv_line("Path", &display_path, theme));
 
     // Depth
     let depth_str = node.depth.to_string();

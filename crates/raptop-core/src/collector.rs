@@ -16,6 +16,8 @@ use std::collections::VecDeque;
 
 use sysinfo::{Components, Disks, Networks, System, Users};
 
+use crate::sanitize::{sanitize_display, sanitize_string};
+
 use crate::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
@@ -584,23 +586,30 @@ impl SystemCollector {
             .map(|c| c.brand().to_string())
             .unwrap_or_default();
 
+        // Hostname, distro, $SHELL, $TERM_PROGRAM, … are all free-form
+        // text, so they get the same treatment as process data.
         let info = SystemInfo {
-            hostname: System::host_name().unwrap_or_else(|| "unknown".into()),
-            os_name: System::name().unwrap_or_else(|| "unknown".into()),
-            os_version: System::os_version().unwrap_or_else(|| "unknown".into()),
-            kernel_version: System::kernel_version().unwrap_or_else(|| "unknown".into()),
+            hostname: sanitize_string(System::host_name().unwrap_or_else(|| "unknown".into())),
+            os_name: sanitize_string(System::name().unwrap_or_else(|| "unknown".into())),
+            os_version: sanitize_string(System::os_version().unwrap_or_else(|| "unknown".into())),
+            kernel_version: sanitize_string(
+                System::kernel_version().unwrap_or_else(|| "unknown".into()),
+            ),
             physical_core_count: System::physical_core_count().unwrap_or(0),
             logical_cpu_count: cpus.len(),
-            cpu_arch: System::cpu_arch(),
-            cpu_brand: brand,
-            distro: Self::detect_distro(),
-            shell: Self::detect_shell(),
-            terminal: Self::detect_terminal(),
-            desktop_env: Self::detect_desktop_env(),
+            cpu_arch: sanitize_string(System::cpu_arch()),
+            cpu_brand: sanitize_string(brand),
+            distro: sanitize_string(Self::detect_distro()),
+            shell: sanitize_string(Self::detect_shell()),
+            terminal: sanitize_string(Self::detect_terminal()),
+            desktop_env: sanitize_string(Self::detect_desktop_env()),
             total_ram_bytes: self.sys.total_memory(),
             total_swap_bytes: self.sys.total_swap(),
-            gpus: Self::detect_gpus(),
-            locale: Self::detect_locale(),
+            gpus: Self::detect_gpus()
+                .into_iter()
+                .map(sanitize_string)
+                .collect(),
+            locale: sanitize_string(Self::detect_locale()),
         };
         self.system_info = Some(info.clone());
         info
@@ -835,10 +844,10 @@ impl SystemCollector {
                 };
 
                 DiskSnapshot {
-                    name: disk_name,
-                    mount_point,
+                    name: sanitize_string(disk_name),
+                    mount_point: sanitize_string(mount_point),
                     extra_mounts: Vec::new(),
-                    fs_type: disk.file_system().to_string_lossy().to_string(),
+                    fs_type: sanitize_display(&disk.file_system().to_string_lossy()).into_owned(),
                     kind,
                     is_removable: disk.is_removable(),
                     total_bytes: disk.total_space(),
@@ -930,7 +939,7 @@ impl SystemCollector {
                     data.transmitted()
                 };
                 NetworkSnapshot {
-                    interface_name: name.clone(),
+                    interface_name: sanitize_display(name).into_owned(),
                     rx_bytes_per_sec: rx_rate,
                     tx_bytes_per_sec: tx_rate,
                     total_rx_bytes: data.total_received(),
@@ -983,7 +992,7 @@ impl SystemCollector {
                         self.users
                             .iter()
                             .find(|u| u.id() == uid)
-                            .map(|u| u.name().to_string())
+                            .map(|u| sanitize_display(u.name()).into_owned())
                     })
                     .unwrap_or_default();
 
@@ -993,14 +1002,16 @@ impl SystemCollector {
                 ProcessSnapshot {
                     pid: pid_u32,
                     ppid,
-                    name: proc_info.name().to_string_lossy().to_string(),
-                    command: proc_info
-                        .cmd()
-                        .iter()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    exe: exe_path,
+                    name: sanitize_display(&proc_info.name().to_string_lossy()).into_owned(),
+                    command: sanitize_string(
+                        proc_info
+                            .cmd()
+                            .iter()
+                            .map(|s| s.to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    exe: sanitize_string(exe_path),
                     user,
                     cpu_percent: proc_info.cpu_usage(),
                     memory_bytes: proc_info.memory(),
@@ -1041,7 +1052,7 @@ impl SystemCollector {
         self.components
             .iter()
             .map(|comp| SensorSnapshot {
-                label: comp.label().to_string(),
+                label: sanitize_display(comp.label()).into_owned(),
                 temperature_celsius: comp.temperature().unwrap_or(0.0),
                 max_celsius: comp.max().unwrap_or(0.0),
                 critical_celsius: comp.critical(),
@@ -1102,7 +1113,7 @@ impl SystemCollector {
                     .and_then(|s| s.trim().parse::<u32>().ok());
 
                 fans.push(FanSnapshot {
-                    label,
+                    label: sanitize_string(label),
                     rpm,
                     min_rpm,
                     max_rpm,
@@ -1261,14 +1272,14 @@ impl SystemCollector {
                 0
             };
 
-            let technology = read_val("technology");
+            let technology = sanitize_string(read_val("technology"));
             let cycle_count = read_val("cycle_count")
                 .parse::<u32>()
                 .ok()
                 .filter(|&c| c > 0);
 
             batteries.push(BatterySnapshot {
-                name,
+                name: sanitize_string(name),
                 charge_percent,
                 state,
                 power_watts,
@@ -1579,26 +1590,28 @@ impl SystemCollector {
         // ─── cmdline ─────────────────────────────────────────
         let cmdline = std::fs::read_to_string(format!("{proc_path}/cmdline"))
             .map(|s| {
-                s.split('\0')
-                    .filter(|a| !a.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                sanitize_string(
+                    s.split('\0')
+                        .filter(|a| !a.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
             })
             .unwrap_or_else(|_| root_hint.clone());
 
         // ─── exe (readlink) ──────────────────────────────────
         let exe = std::fs::read_link(format!("{proc_path}/exe"))
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
             .unwrap_or_else(|_| root_hint.clone());
 
         // ─── cwd (readlink) ──────────────────────────────────
         let cwd = std::fs::read_link(format!("{proc_path}/cwd"))
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
             .unwrap_or_else(|_| root_hint.clone());
 
         // ─── root (readlink) ─────────────────────────────────
         let root = std::fs::read_link(format!("{proc_path}/root"))
-            .map(|p| p.to_string_lossy().to_string())
+            .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
             .unwrap_or_else(|_| root_hint.clone());
 
         // ─── environ ─────────────────────────────────────────
@@ -1606,7 +1619,7 @@ impl SystemCollector {
             .map(|s| {
                 s.split('\0')
                     .filter(|e| !e.is_empty())
-                    .map(String::from)
+                    .map(|e| sanitize_display(e).into_owned())
                     .collect()
             })
             .unwrap_or_else(|_| vec![root_hint.clone()]);
@@ -1673,12 +1686,12 @@ impl SystemCollector {
 
         // ─── loginuid ────────────────────────────────────────
         let loginuid = std::fs::read_to_string(format!("{proc_path}/loginuid"))
-            .map(|s| s.trim().to_string())
+            .map(|s| sanitize_display(s.trim()).into_owned())
             .unwrap_or_else(|_| "N/A".into());
 
         // ─── cpuset ──────────────────────────────────────────
         let cpuset = std::fs::read_to_string(format!("{proc_path}/cpuset"))
-            .map(|s| s.trim().to_string())
+            .map(|s| sanitize_display(s.trim()).into_owned())
             .unwrap_or_else(|_| root_hint.clone());
 
         ProcessDetail {
@@ -1797,7 +1810,7 @@ impl SystemCollector {
             cgroup_cpu_max,
             cgroup_pids_max,
             cgroup_pids_current,
-            cgroup_path,
+            cgroup_path: sanitize_string(cgroup_path),
             net_rx_bytes: container.net_rx_bytes,
             net_tx_bytes: container.net_tx_bytes,
             block_read_bytes: container.block_read_bytes,
@@ -1895,7 +1908,16 @@ impl SystemCollector {
         status
             .lines()
             .find(|line| line.starts_with(prefix))
-            .map(|line| line[prefix.len()..].trim().to_string())
+            // Multi-value fields (Uid:, Gid:) are tab-separated; tabs are
+            // control characters and must not reach the terminal.
+            .map(|line| {
+                sanitize_string(
+                    line[prefix.len()..]
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                )
+            })
             .unwrap_or_default()
     }
 
@@ -1909,8 +1931,8 @@ impl SystemCollector {
                 if parts.len() == 3 {
                     Some(CgroupEntry {
                         hierarchy_id: parts[0].parse().unwrap_or(0),
-                        controllers: parts[1].to_string(),
-                        path: parts[2].to_string(),
+                        controllers: sanitize_display(parts[1]).into_owned(),
+                        path: sanitize_display(parts[2]).into_owned(),
                     })
                 } else {
                     None
@@ -1953,7 +1975,7 @@ impl SystemCollector {
                     .unwrap_or(0);
 
                 let value = link
-                    .map(|p| p.to_string_lossy().to_string())
+                    .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
                     .unwrap_or_else(|_| root_hint.to_string());
 
                 NamespaceEntry {
@@ -2031,80 +2053,10 @@ impl SystemCollector {
     /// Returns `(memory_regions, shared_libraries)`.
     fn collect_memory_regions(pid: u32) -> (Vec<MemoryRegion>, Vec<SharedLibrary>) {
         let path = format!("/proc/{pid}/maps");
-        let content = match std::fs::read_to_string(&path) {
-            Ok(c) => c,
-            Err(_) => return (Vec::new(), Vec::new()),
-        };
-
-        // Accumulators: region_type -> (total_bytes, count)
-        let mut regions: std::collections::HashMap<String, (u64, u32)> =
-            std::collections::HashMap::new();
-        // lib_path -> (total_bytes, segment_count)
-        let mut libs: std::collections::HashMap<String, (u64, u32)> =
-            std::collections::HashMap::new();
-
-        for line in content.lines() {
-            // Parse address range (first field: "start-end")
-            let Some(addr_range) = line.split_whitespace().next() else {
-                continue;
-            };
-            let Some((start_hex, end_hex)) = addr_range.split_once('-') else {
-                continue;
-            };
-            let Ok(start) = u64::from_str_radix(start_hex, 16) else {
-                continue;
-            };
-            let Ok(end) = u64::from_str_radix(end_hex, 16) else {
-                continue;
-            };
-            let size = end.saturating_sub(start);
-
-            // Extract pathname (everything after the 5th field, trimmed)
-            let parts: Vec<&str> = line.splitn(6, char::is_whitespace).collect();
-            let pathname = parts
-                .get(5)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("");
-
-            let region_type = Self::classify_maps_region(pathname);
-
-            let entry = regions.entry(region_type).or_insert((0, 0));
-            entry.0 += size;
-            entry.1 += 1;
-
-            // Track shared libraries separately
-            if Self::is_shared_library(pathname) {
-                let lib_entry = libs.entry(pathname.to_string()).or_insert((0, 0));
-                lib_entry.0 += size;
-                lib_entry.1 += 1;
-            }
+        match std::fs::read_to_string(&path) {
+            Ok(content) => parse_memory_regions_from_str(&content),
+            Err(_) => (Vec::new(), Vec::new()),
         }
-
-        // Convert to sorted vectors
-        let mut memory_regions: Vec<MemoryRegion> = regions
-            .into_iter()
-            .map(|(region_type, (size_bytes, count))| MemoryRegion {
-                region_type,
-                size_bytes,
-                count,
-            })
-            .collect();
-        // Sort by size descending for display
-        memory_regions.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
-
-        let mut shared_libraries: Vec<SharedLibrary> = libs
-            .into_iter()
-            .map(|(path, (size_bytes, segments))| SharedLibrary {
-                path,
-                size_bytes,
-                segments,
-            })
-            .collect();
-        // Sort by size descending
-        shared_libraries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
-
-        (memory_regions, shared_libraries)
     }
 
     /// Classify a pathname from `/proc/PID/maps` into a region type label.
@@ -2618,6 +2570,81 @@ fn merge_duplicate_devices(disks: Vec<DiskSnapshot>) -> Vec<DiskSnapshot> {
     merged
 }
 
+/// Aggregate the lines of a `/proc/PID/maps` file into memory regions and
+/// shared libraries. See [`SystemCollector::collect_memory_regions`].
+fn parse_memory_regions_from_str(content: &str) -> (Vec<MemoryRegion>, Vec<SharedLibrary>) {
+    // Accumulators: region_type -> (total_bytes, count)
+    let mut regions: std::collections::HashMap<String, (u64, u32)> =
+        std::collections::HashMap::new();
+    // lib_path -> (total_bytes, segment_count)
+    let mut libs: std::collections::HashMap<String, (u64, u32)> = std::collections::HashMap::new();
+
+    for line in content.lines() {
+        // Parse address range (first field: "start-end")
+        let Some(addr_range) = line.split_whitespace().next() else {
+            continue;
+        };
+        let Some((start_hex, end_hex)) = addr_range.split_once('-') else {
+            continue;
+        };
+        let Ok(start) = u64::from_str_radix(start_hex, 16) else {
+            continue;
+        };
+        let Ok(end) = u64::from_str_radix(end_hex, 16) else {
+            continue;
+        };
+        let size = end.saturating_sub(start);
+
+        // Extract pathname (everything after the 5th field, trimmed)
+        let parts: Vec<&str> = line.splitn(6, char::is_whitespace).collect();
+        let pathname = parts
+            .get(5)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+
+        let region_type = SystemCollector::classify_maps_region(pathname);
+
+        let entry = regions.entry(region_type).or_insert((0, 0));
+        entry.0 += size;
+        entry.1 += 1;
+
+        // Track shared libraries separately
+        if SystemCollector::is_shared_library(pathname) {
+            let lib_entry = libs
+                .entry(sanitize_display(pathname).into_owned())
+                .or_insert((0, 0));
+            lib_entry.0 += size;
+            lib_entry.1 += 1;
+        }
+    }
+
+    // Convert to sorted vectors
+    let mut memory_regions: Vec<MemoryRegion> = regions
+        .into_iter()
+        .map(|(region_type, (size_bytes, count))| MemoryRegion {
+            region_type,
+            size_bytes,
+            count,
+        })
+        .collect();
+    // Sort by size descending for display
+    memory_regions.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+
+    let mut shared_libraries: Vec<SharedLibrary> = libs
+        .into_iter()
+        .map(|(path, (size_bytes, segments))| SharedLibrary {
+            path,
+            size_bytes,
+            segments,
+        })
+        .collect();
+    // Sort by size descending
+    shared_libraries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+
+    (memory_regions, shared_libraries)
+}
+
 /// Parse the fields raptop needs out of a `/proc/<pid>/status` body.
 ///
 /// Returns `(swap_bytes, thread_count, tgid)`; a field missing from the text
@@ -2727,7 +2754,7 @@ fn parse_proc_net_line_from_str(
 
     let (pid, process_name) = inode_map
         .get(&inode)
-        .map(|(p, n)| (Some(*p), Some(n.clone())))
+        .map(|(p, n)| (Some(*p), Some(sanitize_display(n).into_owned())))
         .unwrap_or((None, None));
 
     Some(NetConnection {
@@ -2848,8 +2875,7 @@ fn parse_container_json(
         let image = container
             .get("Image")
             .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
+            .unwrap_or_default();
 
         // Names is an array; Docker prefixes with "/", Podman does not.
         let name = container
@@ -2858,10 +2884,15 @@ fn parse_container_json(
             .and_then(|arr| arr.first())
             .and_then(|v| v.as_str())
             .unwrap_or_default()
-            .trim_start_matches('/')
-            .to_string();
+            .trim_start_matches('/');
 
-        map.insert(id, ContainerMeta { name, image });
+        map.insert(
+            id,
+            ContainerMeta {
+                name: sanitize_display(name).into_owned(),
+                image: sanitize_display(image).into_owned(),
+            },
+        );
     }
 
     Ok(map)
@@ -3683,6 +3714,40 @@ Inter-|   Receive                                                |  Transmit
     fn test_parse_container_json_invalid() {
         let map = parse_container_json("not json").unwrap();
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_parse_container_json_sanitizes_name_and_image() {
+        let body = r#"[{"Id": "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344", "Image": "evil\u001b]0;x\u0007:latest", "Names": ["/n\u001b[2Jame"]}]"#;
+        let map = parse_container_json(body).unwrap();
+        let c = map
+            .get("aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344")
+            .unwrap();
+        assert_eq!(c.name, "n?[2Jame");
+        assert_eq!(c.image, "evil?]0;x?:latest");
+    }
+
+    #[test]
+    fn test_parse_cgroups_sanitizes_path() {
+        let entries = SystemCollector::parse_cgroups("0::/user.slice/\x1b]0;x\x07.scope\n");
+        assert_eq!(entries[0].path, "/user.slice/?]0;x?.scope");
+    }
+
+    #[test]
+    fn test_parse_memory_regions_sanitizes_library_path() {
+        let maps = "7f0000000000-7f0000001000 r-xp 00000000 08:01 1 /lib/\x1b]0;x\x07.so\n";
+        let (_, libs) = parse_memory_regions_from_str(maps);
+        assert_eq!(libs[0].path, "/lib/?]0;x?.so");
+    }
+
+    #[test]
+    fn test_parse_proc_net_line_sanitizes_process_name() {
+        let mut inode_map = std::collections::HashMap::new();
+        inode_map.insert(12345_u64, (42_u32, "\x1b]0;x\x07".to_string()));
+        let line = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 12345 1 0000000000000000 100 0 0 10 0";
+        let conn =
+            parse_proc_net_line_from_str(line, NetProtocol::Tcp, &inode_map).expect("should parse");
+        assert_eq!(conn.process_name.as_deref(), Some("?]0;x?"));
     }
 
     #[test]
