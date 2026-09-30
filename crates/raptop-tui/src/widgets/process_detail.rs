@@ -40,6 +40,7 @@ use ratatui::{
 use raptop_core::models::ProcessDetail;
 
 use crate::theme::{format_bytes, Theme};
+use crate::widgets::table_layout::truncate_with_ellipsis;
 
 /// Focusable panel within the Process Detail view.
 ///
@@ -457,13 +458,7 @@ fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail:
     let label_overhead = 15; // "{:>12} │ " = 12 + 3
     let value_width = max_w.saturating_sub(label_overhead).max(1);
 
-    let truncate = |s: &str| -> String {
-        if s.len() > value_width {
-            format!("{}...", &s[..value_width.saturating_sub(3)])
-        } else {
-            s.to_string()
-        }
-    };
+    let truncate = |s: &str| truncate_with_ellipsis(s, value_width);
 
     // Cmdline wraps across multiple lines instead of truncating
     let cmdline = &detail.cmdline;
@@ -1347,6 +1342,29 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn test_render_multibyte_paths_at_any_width_does_not_panic() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let path = "/home/u/Überweisungen/日本語/ßäöü/日本語日本語日本語";
+        let detail = ProcessDetail {
+            pid: 42,
+            exe: path.into(),
+            cwd: path.into(),
+            root: path.into(),
+            ..Default::default()
+        };
+        for width in 10..=90 {
+            let backend = ratatui::backend::TestBackend::new(width, 50);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    let mut state = ProcessDetailState::default();
+                    render_process_detail(frame, frame.area(), &theme, &detail, &mut state);
+                })
+                .unwrap();
+        }
+    }
 
     #[test]
     fn test_make_kv_line_formats_correctly() {

@@ -53,6 +53,7 @@ use ratatui::{
 use raptop_core::models::ContainerDetail;
 
 use crate::theme::{format_bytes, Theme};
+use crate::widgets::table_layout::truncate_with_ellipsis;
 
 /// 🐳 Render the full container detail view.
 ///
@@ -136,13 +137,7 @@ fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail:
     frame.render_widget(block, area);
 
     let max_w = inner.width as usize;
-    let truncate = |s: &str| -> String {
-        if s.len() > max_w.saturating_sub(14) {
-            format!("{}...", &s[..max_w.saturating_sub(17)])
-        } else {
-            s.to_string()
-        }
-    };
+    let truncate = |s: &str| truncate_with_ellipsis(s, max_w.saturating_sub(14));
 
     let runtime_str = format!("{} {}", detail.runtime.icon(), detail.runtime);
     let state_str = format!("{} {}", detail.state.icon(), detail.state);
@@ -386,13 +381,7 @@ fn render_cgroup_limits(frame: &mut Frame, area: Rect, theme: &Theme, detail: &C
     };
 
     let max_w = inner.width as usize;
-    let truncate = |s: &str| -> String {
-        if s.len() > max_w.saturating_sub(14) {
-            format!("{}...", &s[..max_w.saturating_sub(17)])
-        } else {
-            s.to_string()
-        }
-    };
+    let truncate = |s: &str| truncate_with_ellipsis(s, max_w.saturating_sub(14));
 
     let cgroup_path_str = truncate(&detail.cgroup_path);
 
@@ -522,6 +511,26 @@ mod tests {
     use raptop_core::models::{ContainerProcess, ContainerRuntime, ContainerState};
 
     use super::*;
+
+    #[test]
+    fn test_render_multibyte_strings_at_any_width_does_not_panic() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let text = "/home/u/Überweisungen/日本語/ßäöü/日本語日本語日本語";
+        let detail = ContainerDetail {
+            id: text.into(),
+            name: text.into(),
+            image: text.into(),
+            cgroup_path: text.into(),
+            ..Default::default()
+        };
+        for width in 10..=90 {
+            let backend = ratatui::backend::TestBackend::new(width, 50);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| render_container_detail(frame, frame.area(), &theme, &detail))
+                .unwrap();
+        }
+    }
 
     #[test]
     fn test_make_kv_line_formats_correctly() {

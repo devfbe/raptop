@@ -1341,11 +1341,7 @@ impl SystemCollector {
                 };
 
                 let entry = container_map.entry(id.clone()).or_insert_with(|| {
-                    let short_id = if id.len() >= 12 {
-                        id[..12].to_string()
-                    } else {
-                        id.clone()
-                    };
+                    let short_id = id.get(..12).unwrap_or(&id).to_string();
 
                     Container {
                         id: id.clone(),
@@ -1748,11 +1744,9 @@ impl SystemCollector {
         let Some(container) = container else {
             return ContainerDetail {
                 id: container_id.to_string(),
-                short_id: if container_id.len() >= 12 {
-                    container_id[..12].to_string()
-                } else {
-                    container_id.to_string()
-                },
+                // `get` instead of indexing: the ID comes from the caller
+                // and need not be ASCII hex.
+                short_id: container_id.get(..12).unwrap_or(container_id).to_string(),
                 name: "unknown".to_string(),
                 status: "not found".to_string(),
                 ..Default::default()
@@ -3714,6 +3708,13 @@ Inter-|   Receive                                                |  Transmit
     fn test_parse_container_json_invalid() {
         let map = parse_container_json("not json").unwrap();
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn test_collect_container_detail_unknown_multibyte_id_does_not_panic() {
+        let collector = SystemCollector::new(1);
+        let detail = collector.collect_container_detail("xäääääääääääää", &[], &[]);
+        assert_eq!(detail.status, "not found");
     }
 
     #[test]
