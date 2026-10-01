@@ -53,7 +53,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{CoreTopology, CoreType, CpuSnapshot, CpuTopology};
+use raptop_core::models::{CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot, CpuTopology};
 
 use crate::theme::Theme;
 use crate::widgets::bar::split_cells;
@@ -689,30 +689,31 @@ fn render_segmented_bar_chart_inner(
         }
     };
 
-    // Build ordered list of core indices: topology-sorted if available, else natural.
-    let ordered: Vec<usize> = topology
+    // Pair every core with its topology entry, in topology order when one is
+    // known. Topology positions are not CPU numbers (offline CPUs leave
+    // gaps), so cores are matched by their logical ID.
+    let by_topology: Option<Vec<(&CpuCoreSnapshot, Option<&CoreTopology>)>> = topology
         .filter(|t| t.sorted_indices.len() == core_count)
-        .map(|t| t.sorted_indices.clone())
-        .unwrap_or_else(|| (0..core_count).collect());
+        .and_then(|t| {
+            t.sorted_indices
+                .iter()
+                .map(|&position| {
+                    let topo_core = t.cores.get(position)?;
+                    Some((cpu.core(topo_core.logical_id)?, Some(topo_core)))
+                })
+                .collect()
+        });
+    let topology = topology.filter(|_| by_topology.is_some());
+    let ordered = by_topology.unwrap_or_else(|| cpu.cores.iter().map(|c| (c, None)).collect());
 
     // Pre-compute the maximum label width so all bars start at the same column.
     let max_label_width = ordered
         .iter()
-        .filter_map(|&lid| {
-            let c = cpu.cores.get(lid)?;
-            let tc = topology.and_then(|t| t.cores.get(lid));
-            let (lbl, _) = build_core_label(c, core_count, theme, topology, tc);
-            Some(lbl.len())
-        })
+        .map(|&(c, tc)| build_core_label(c, core_count, theme, topology, tc).0.len())
         .max()
         .unwrap_or(0);
 
-    for (i, &logical_id) in ordered.iter().take(grid.shown).enumerate() {
-        let core = match cpu.cores.get(logical_id) {
-            Some(c) => c,
-            None => continue,
-        };
-        let topo_core = topology.and_then(|t| t.cores.get(logical_id));
+    for (i, &(core, topo_core)) in ordered.iter().take(grid.shown).enumerate() {
         let row_area = slot_area(i);
 
         let line = build_braille_bar_line(
@@ -1183,6 +1184,75 @@ mod tests {
             .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
             .map(|pos| buf[pos].symbol().to_string())
             .collect()
+    }
+
+    #[test]
+    fn test_core_bars_with_an_offline_cpu_pair_usage_and_label_by_logical_id() {
+        use raptop_core::models::{CoreTopology, CoreType, CpuTopology};
+
+        // cpu2 is offline: the snapshot holds cpu0, cpu1, cpu3, and the one
+        // performance core (cpu3) is listed first.
+        let core_snapshot = |id: usize, usr_percent: f32| CpuCoreSnapshot {
+            name: format!("cpu{id}"),
+            usr_percent,
+            ..Default::default()
+        };
+        let cpu = CpuSnapshot {
+            cores: vec![
+                core_snapshot(0, 11.0),
+                core_snapshot(1, 22.0),
+                core_snapshot(3, 77.0),
+            ],
+            ..Default::default()
+        };
+        let core = |logical_id: usize, physical_core_id: u32, core_type: CoreType| CoreTopology {
+            logical_id,
+            physical_core_id,
+            package_id: 0,
+            core_type,
+            smt_siblings: vec![logical_id],
+            is_smt_primary: true,
+            l2_size_kb: 0,
+            l3_size_kb: 0,
+        };
+        let topology = CpuTopology {
+            cores: vec![
+                core(0, 8, CoreType::Efficiency),
+                core(1, 9, CoreType::Efficiency),
+                core(3, 0, CoreType::Performance),
+            ],
+            is_hybrid: true,
+            p_core_count: 1,
+            e_core_count: 2,
+            total_l3_kb: 0,
+            sorted_indices: vec![2, 0, 1],
+        };
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(40, 3);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_cpu_bars_borderless(f, f.area(), &theme, &cpu, Some(&topology)))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            rows[0].trim_start().starts_with("P0") && rows[0].ends_with("77%"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[1].trim_start().starts_with("E0") && rows[1].ends_with("11%"),
+            "{rows:?}"
+        );
+        assert!(
+            rows[2].trim_start().starts_with("E1") && rows[2].ends_with("22%"),
+            "{rows:?}"
+        );
     }
 
     #[test]

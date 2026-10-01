@@ -1854,7 +1854,9 @@ fn snapshot_sensors_with_core_clocks() {
     let cpu = CpuSnapshot {
         cores: [4200u64, 3900, 2100, 2400]
             .iter()
-            .map(|&frequency_mhz| CpuCoreSnapshot {
+            .enumerate()
+            .map(|(id, &frequency_mhz)| CpuCoreSnapshot {
+                name: format!("cpu{id}"),
                 frequency_mhz,
                 ..Default::default()
             })

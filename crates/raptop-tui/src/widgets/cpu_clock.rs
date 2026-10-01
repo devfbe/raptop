@@ -55,7 +55,7 @@ pub(crate) fn sensor_clock_mhz(
     topology: Option<&CpuTopology>,
 ) -> Option<u64> {
     let lower = label.to_lowercase();
-    let frequency = |logical_id: usize| cpu.cores.get(logical_id).map(|c| c.frequency_mhz);
+    let frequency = |logical_id: usize| cpu.core(logical_id).map(|c| c.frequency_mhz);
 
     if let Some(core_index) = parse_core_index(&lower) {
         let Some(topo) = topology.filter(|topo| !topo.cores.is_empty()) else {
@@ -120,10 +120,12 @@ mod tests {
         let cpu = CpuSnapshot {
             cores: vec![
                 CpuCoreSnapshot {
+                    name: "cpu0".into(),
                     frequency_mhz: 4200,
                     ..Default::default()
                 },
                 CpuCoreSnapshot {
+                    name: "cpu1".into(),
                     frequency_mhz: 3100,
                     ..Default::default()
                 },
@@ -170,7 +172,9 @@ mod tests {
         let cpu = CpuSnapshot {
             cores: mhz
                 .iter()
-                .map(|&frequency_mhz| CpuCoreSnapshot {
+                .enumerate()
+                .map(|(id, &frequency_mhz)| CpuCoreSnapshot {
+                    name: format!("cpu{id}"),
                     frequency_mhz,
                     ..Default::default()
                 })
@@ -241,18 +245,22 @@ mod tests {
         let cpu = CpuSnapshot {
             cores: vec![
                 CpuCoreSnapshot {
+                    name: "cpu0".into(),
                     frequency_mhz: 3000,
                     ..Default::default()
                 },
                 CpuCoreSnapshot {
+                    name: "cpu1".into(),
                     frequency_mhz: 2000,
                     ..Default::default()
                 },
                 CpuCoreSnapshot {
+                    name: "cpu2".into(),
                     frequency_mhz: 4800,
                     ..Default::default()
                 },
                 CpuCoreSnapshot {
+                    name: "cpu3".into(),
                     frequency_mhz: 4400,
                     ..Default::default()
                 },
@@ -287,6 +295,52 @@ mod tests {
         assert_eq!(
             sensor_clock_mhz("coretemp Core 1", None, &cpu, Some(&topology)),
             Some(4800)
+        );
+    }
+
+    #[test]
+    fn test_sensor_clock_with_an_offline_cpu_maps_by_logical_id() {
+        // cpu2 is offline: /proc/stat and the topology list cpu0, cpu1, cpu3,
+        // so cpu3 sits at position 2 of the snapshot.
+        let core_snapshot = |id: usize, frequency_mhz: u64| CpuCoreSnapshot {
+            name: format!("cpu{id}"),
+            frequency_mhz,
+            ..Default::default()
+        };
+        let cpu = CpuSnapshot {
+            cores: vec![
+                core_snapshot(0, 1000),
+                core_snapshot(1, 2000),
+                core_snapshot(3, 4000),
+            ],
+            avg_frequency_mhz: 2333,
+            ..Default::default()
+        };
+        let core = |logical_id: usize, physical_core_id: u32| CoreTopology {
+            logical_id,
+            physical_core_id,
+            package_id: 0,
+            core_type: CoreType::Unknown,
+            is_smt_primary: true,
+            smt_siblings: vec![logical_id],
+            l2_size_kb: 0,
+            l3_size_kb: 0,
+        };
+        let topology = CpuTopology {
+            cores: vec![core(0, 0), core(1, 1), core(3, 3)],
+            is_hybrid: false,
+            p_core_count: 3,
+            e_core_count: 0,
+            total_l3_kb: 0,
+            sorted_indices: vec![0, 1, 2],
+        };
+        assert_eq!(
+            sensor_clock_mhz("coretemp Core 3", None, &cpu, Some(&topology)),
+            Some(4000)
+        );
+        assert_eq!(
+            sensor_clock_mhz("coretemp Core 1", None, &cpu, Some(&topology)),
+            Some(2000)
         );
     }
 }

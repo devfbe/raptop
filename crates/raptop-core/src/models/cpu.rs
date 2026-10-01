@@ -26,7 +26,9 @@ pub enum CoreType {
 /// and `/sys/devices/system/cpu/cpuN/cache/`. Does not change at runtime.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreTopology {
-    /// Logical CPU index (0, 1, 2, …) — matches the index in [`CpuSnapshot::cores`].
+    /// Logical CPU number (the `N` of `cpuN`). With CPUs offline the
+    /// numbers have gaps, so look the core up with [`CpuSnapshot::core`]
+    /// rather than indexing [`CpuSnapshot::cores`] with it.
     pub logical_id: usize,
     /// Physical core ID from `topology/core_id`.
     pub physical_core_id: u32,
@@ -126,7 +128,9 @@ pub struct CpuSnapshot {
     /// Global steal percentage (time stolen by hypervisor from this VM).
     pub global_steal_percent: f32,
 
-    /// Per-core metrics. Index corresponds to core ID.
+    /// Per-core metrics of the online CPUs, in ascending CPU order. The
+    /// position is not the CPU number once a CPU is offline — use
+    /// [`CpuSnapshot::core`] to find a core by its logical ID.
     pub cores: Vec<CpuCoreSnapshot>,
 
     /// Average CPU frequency across all cores in MHz.
@@ -162,6 +166,44 @@ pub struct CpuCoreSnapshot {
 
     /// Current frequency in MHz.
     pub frequency_mhz: u64,
+}
+
+impl CpuSnapshot {
+    /// The core whose logical CPU number is `logical_id` (`cpuN`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::{CpuCoreSnapshot, CpuSnapshot};
+    ///
+    /// // cpu2 is offline, so cpu3 is the third entry.
+    /// let cpu = CpuSnapshot {
+    ///     cores: ["cpu0", "cpu1", "cpu3"]
+    ///         .map(|name| CpuCoreSnapshot { name: name.into(), ..Default::default() })
+    ///         .into(),
+    ///     ..Default::default()
+    /// };
+    /// assert_eq!(cpu.core(3).map(|core| core.name.as_str()), Some("cpu3"));
+    /// assert!(cpu.core(2).is_none());
+    /// ```
+    pub fn core(&self, logical_id: usize) -> Option<&CpuCoreSnapshot> {
+        // Usually nothing is offline and the position is the number.
+        self.cores
+            .get(logical_id)
+            .filter(|core| core.logical_id() == Some(logical_id))
+            .or_else(|| {
+                self.cores
+                    .iter()
+                    .find(|core| core.logical_id() == Some(logical_id))
+            })
+    }
+}
+
+impl CpuCoreSnapshot {
+    /// The logical CPU number taken from [`name`](Self::name) (`cpu3` → 3).
+    pub fn logical_id(&self) -> Option<usize> {
+        self.name.strip_prefix("cpu")?.parse().ok()
+    }
 }
 
 /// 📊 Raw CPU time counters from `/proc/stat`.
