@@ -15,8 +15,11 @@
 //! - `Up`/`Down`/`j`/`k` — Navigate settings fields.
 //! - `Enter` — Toggle booleans, start editing text/numeric fields.
 //! - `Left`/`Right` — Cycle enum values (theme, sort direction).
-//! - `Esc` — Cancel editing or close overlay.
+//! - `Esc` — Cancel editing or close overlay (asks to save or discard
+//!   first when there are unsaved changes).
 //! - `Ctrl+S` — Save settings to disk.
+//!
+//! Every change takes effect immediately; discarding reverts it.
 
 use ratatui::{
     layout::{Alignment, Constraint, Flex, Layout, Rect},
@@ -33,14 +36,20 @@ use raptop_core::models::{
 
 use crate::theme::{Theme, ThemeName};
 
-/// Total number of settings fields.
-pub(crate) const SETTINGS_FIELD_COUNT: usize = 15;
-
 /// Get the settings field at a given index.
 ///
-/// Panics if `index >= SETTINGS_FIELD_COUNT`.
+/// Panics if `index >= SettingsField::ALL.len()`.
 pub(crate) fn settings_field_at(index: usize) -> SettingsField {
     SettingsField::ALL[index]
+}
+
+/// Position of `field` in the overlay, so tests survive new settings.
+#[cfg(test)]
+pub(crate) fn index_of(field: SettingsField) -> usize {
+    SettingsField::ALL
+        .iter()
+        .position(|&f| f == field)
+        .expect("field should be listed in SettingsField::ALL")
 }
 
 /// Index of each settings field, matching the order displayed.
@@ -66,7 +75,7 @@ pub(crate) enum SettingsField {
 
 impl SettingsField {
     /// All fields in display order.
-    const ALL: &'static [Self] = &[
+    pub(crate) const ALL: &'static [Self] = &[
         // Grouped in display order — see `group()`.
         Self::Theme,
         Self::DefaultView,
@@ -132,6 +141,7 @@ impl SettingsField {
         matches!(
             self,
             Self::ShowKernelThreads
+                | Self::ShowThreads
                 | Self::MouseEnabled
                 | Self::ShowHeader
                 | Self::ShowCpuIdle
@@ -169,7 +179,8 @@ pub(crate) struct SettingsState {
     pub(crate) status_message: Option<(String, bool)>,
     /// Working copy of config (changes are staged here until saved).
     pub(crate) config: AppConfig,
-    /// The config as it was loaded, to tell changed fields from untouched ones.
+    /// The settings when the overlay was opened or last saved, to tell
+    /// changed fields from untouched ones (and to revert on discard).
     pub(crate) saved_config: AppConfig,
     /// Where the config is read from and saved to; `None` when no config
     /// directory could be determined (and in tests, so they never touch the
@@ -180,28 +191,34 @@ pub(crate) struct SettingsState {
     pub(crate) backup_before_save: bool,
     /// Why the config file failed to load, shown when the overlay opens.
     pub(crate) load_error: Option<String>,
+    /// Closing was asked for with unsaved changes: waiting for save,
+    /// discard or cancel.
+    pub(crate) confirm_close: bool,
 }
 
 impl SettingsState {
-    /// Open the settings overlay, loading current config from disk.
-    pub(crate) fn open(&mut self) {
+    /// Open the settings overlay on `current`, the settings in effect.
+    ///
+    /// The overlay starts from what the app is running with — including
+    /// CLI overrides and live key presses — rather than re-reading the file,
+    /// so editing one field never resets another. Unsaved markers are
+    /// relative to `current`.
+    pub(crate) fn open(&mut self, current: AppConfig) {
         self.visible = true;
         self.selected = 0;
         self.scroll_offset = 0;
         self.editing = false;
+        self.confirm_close = false;
         self.edit_buffer.clear();
-        self.status_message = None;
-        self.config = match &self.location {
-            Some(location) => match AppConfig::load_from(location) {
-                Ok(config) => config,
-                Err(e) => {
-                    self.note_load_error(&e);
-                    self.status_message = Some((format!("{e} — showing defaults"), false));
-                    AppConfig::default()
-                }
-            },
-            None => AppConfig::default(),
-        };
+        self.status_message = self.load_error.as_ref().map(|e| {
+            let hint = if self.backup_before_save {
+                " — showing defaults; saving keeps the old file as .bak"
+            } else {
+                " — showing defaults"
+            };
+            (format!("{e}{hint}"), false)
+        });
+        self.config = current;
         self.saved_config = self.config.clone();
     }
 
@@ -216,7 +233,7 @@ impl SettingsState {
         self.load_error = Some(error.to_string());
     }
 
-    /// Whether `field` differs from what is on disk.
+    /// Whether `field` was changed since the overlay opened or last saved.
     pub(crate) fn is_modified(&self, field: SettingsField) -> bool {
         Self::value_of(&self.config, field) != Self::value_of(&self.saved_config, field)
     }
@@ -232,6 +249,7 @@ impl SettingsState {
     pub(crate) fn close(&mut self) {
         self.visible = false;
         self.editing = false;
+        self.confirm_close = false;
         self.edit_buffer.clear();
         self.status_message = None;
     }
@@ -324,15 +342,23 @@ impl SettingsState {
         }
     }
 
+    /// Position of the working theme in [`ThemeName::ALL`], resolving
+    /// aliases like `"catppuccin"`; an unknown name counts as the first.
+    fn theme_index(&self) -> usize {
+        self.config
+            .theme
+            .parse::<ThemeName>()
+            .ok()
+            .and_then(|theme| ThemeName::ALL.iter().position(|&t| t == theme))
+            .unwrap_or(0)
+    }
+
     /// Cycle a cycleable field forward.
     pub(crate) fn cycle_forward(&mut self) {
         match self.selected_field() {
             SettingsField::Theme => {
                 let all = ThemeName::ALL;
-                let idx = all
-                    .iter()
-                    .position(|t| t.to_string() == self.config.theme)
-                    .unwrap_or(0);
+                let idx = self.theme_index();
                 self.config.theme = all[(idx + 1) % all.len()].to_string();
             }
             SettingsField::ProcessSortField => {
@@ -369,10 +395,7 @@ impl SettingsState {
         match self.selected_field() {
             SettingsField::Theme => {
                 let all = ThemeName::ALL;
-                let idx = all
-                    .iter()
-                    .position(|t| t.to_string() == self.config.theme)
-                    .unwrap_or(0);
+                let idx = self.theme_index();
                 self.config.theme = if idx == 0 {
                     all[all.len() - 1]
                 } else {
@@ -499,11 +522,6 @@ impl SettingsState {
             }
         }
     }
-
-    /// Get a clone of the working config for applying to the running app.
-    pub(crate) fn working_config(&self) -> &AppConfig {
-        &self.config
-    }
 }
 
 /// Render the settings overlay.
@@ -566,6 +584,17 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
     let mut selected_line = 0usize;
     // Label column: wide enough for the longest label plus its type hint.
     let label_width = 30usize;
+
+    // Asked to close with unsaved changes: say what the keys do.
+    if state.confirm_close {
+        lines.push(Line::from(Span::styled(
+            "  Unsaved changes — s: save   d: discard   Esc: keep editing",
+            Style::default()
+                .fg(theme.alert_careful)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(""));
+    }
 
     // Status message at top if present
     if let Some((ref msg, is_success)) = state.status_message {
@@ -724,14 +753,6 @@ mod tests {
         assert!(state.edit_buffer.is_empty());
     }
 
-    /// Position of a field in the overlay, so tests survive new settings.
-    fn index_of(field: SettingsField) -> usize {
-        SettingsField::ALL
-            .iter()
-            .position(|&f| f == field)
-            .expect("field should be listed in SettingsField::ALL")
-    }
-
     #[test]
     fn test_every_field_belongs_to_a_group() {
         for field in SettingsField::ALL {
@@ -762,7 +783,7 @@ mod tests {
     #[test]
     fn test_modified_fields_are_tracked_until_saved() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         assert!(!state.has_unsaved_changes());
 
         state.selected = index_of(SettingsField::ShowThreads);
@@ -788,13 +809,16 @@ mod tests {
     }
 
     #[test]
-    fn test_settings_open_loads_config() {
+    fn test_settings_open_starts_from_given_config() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig {
+            refresh_ms: 750,
+            ..AppConfig::default()
+        });
         assert!(state.visible);
         assert_eq!(state.selected, 0);
-        // Config should be loaded (defaults in test env)
-        assert_eq!(state.config.refresh_ms, 1000);
+        assert_eq!(state.config.refresh_ms, 750);
+        assert!(!state.has_unsaved_changes());
     }
 
     /// A config location below a fresh temporary `$XDG_CONFIG_HOME`.
@@ -811,7 +835,7 @@ mod tests {
     #[test]
     fn test_settings_save_without_location_fails_without_writing() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         assert!(!state.save());
         let (msg, ok) = state.status_message.clone().expect("status shown");
         assert!(!ok);
@@ -825,7 +849,7 @@ mod tests {
             location: Some(location.clone()),
             ..SettingsState::default()
         };
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ShowCpuIdle);
         state.toggle_boolean();
         assert!(state.save());
@@ -846,7 +870,7 @@ mod tests {
         };
         let error = AppConfig::load_from(&location).expect_err("broken file");
         state.note_load_error(&error);
-        state.open();
+        state.open(AppConfig::default());
         assert!(state.save());
 
         let mut backup = location.path().as_os_str().to_owned();
@@ -865,7 +889,7 @@ mod tests {
     #[test]
     fn test_settings_close_resets_state() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ShowHeader);
         state.editing = true;
         state.edit_buffer = "test".to_string();
@@ -878,7 +902,7 @@ mod tests {
     #[test]
     fn test_settings_navigation() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         assert_eq!(state.selected, 0);
 
         state.select_next();
@@ -905,7 +929,7 @@ mod tests {
     #[test]
     fn test_settings_toggle_boolean() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
 
         // Navigate to ShowKernelThreads (index 3)
         state.selected = index_of(SettingsField::ShowKernelThreads);
@@ -919,7 +943,7 @@ mod tests {
     #[test]
     fn test_settings_cycle_theme() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::Theme);
         assert_eq!(state.config.theme, "cyberpunk");
 
@@ -934,9 +958,24 @@ mod tests {
     }
 
     #[test]
+    fn test_settings_cycle_theme_from_alias() {
+        let mut state = SettingsState::default();
+        state.open(AppConfig::default());
+        state.selected = index_of(SettingsField::Theme);
+        // "catppuccin" is an alias of catppuccin-mocha, which is followed by matrix.
+        state.config.theme = "catppuccin".to_string();
+        state.cycle_forward();
+        assert_eq!(state.config.theme, "matrix");
+
+        state.config.theme = "Catppuccin".to_string();
+        state.cycle_backward();
+        assert_eq!(state.config.theme, "tokyo-night");
+    }
+
+    #[test]
     fn test_settings_cycle_sort_direction() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::SortDirection);
         assert_eq!(state.config.sort_direction, SortDirection::Descending);
 
@@ -950,7 +989,7 @@ mod tests {
     #[test]
     fn test_settings_cycle_sort_field_and_export_format() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ProcessSortField);
         assert_eq!(
             state.config.process_sort_field,
@@ -977,7 +1016,7 @@ mod tests {
     #[test]
     fn test_settings_cycle_default_view() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::DefaultView);
         assert_eq!(state.config.default_view, 1);
 
@@ -997,7 +1036,7 @@ mod tests {
     #[test]
     fn test_settings_text_edit_flow() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ExportDir);
 
         // Start editing
@@ -1017,7 +1056,7 @@ mod tests {
     #[test]
     fn test_settings_edit_cancel() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ExportDir);
         let original = state.config.export_dir.clone();
 
@@ -1032,7 +1071,7 @@ mod tests {
     #[test]
     fn test_settings_refresh_ms_validation() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::RefreshMs);
 
         // Valid value
@@ -1058,7 +1097,7 @@ mod tests {
     #[test]
     fn test_settings_hidden_interfaces_parsing() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::HiddenInterfaces);
 
         state.editing = true;
@@ -1079,7 +1118,7 @@ mod tests {
     #[test]
     fn test_settings_boolean_fields_no_text_edit() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::ShowKernelThreads);
         state.start_edit();
         assert!(
@@ -1091,7 +1130,7 @@ mod tests {
     #[test]
     fn test_settings_cycleable_fields_no_text_edit() {
         let mut state = SettingsState::default();
-        state.open();
+        state.open(AppConfig::default());
         state.selected = index_of(SettingsField::Theme);
         state.start_edit();
         assert!(

@@ -200,8 +200,11 @@ pub struct App {
     /// View to return to when pressing Esc from ProcessDetailView / ContainerDetailView.
     previous_view: Option<View>,
 
-    /// 📂 Export directory for JSON snapshot dumps.
-    export_dir: String,
+    /// Settings that have no live state of their own elsewhere in the app
+    /// (export directory and format, hidden interfaces, …). The live ones —
+    /// theme, refresh rate, process list toggles, sort order — are kept in
+    /// their own fields and merged back in by [`App::runtime_config`].
+    config: AppConfig,
 
     /// Whether to show the idle line chart in CPU breakdown graphs.
     show_cpu_idle: bool,
@@ -278,7 +281,10 @@ impl App {
             process_detail_state: process_detail::ProcessDetailState::default(),
             selected_container_detail: None,
             previous_view: None,
-            export_dir,
+            config: AppConfig {
+                export_dir,
+                ..AppConfig::default()
+            },
             show_cpu_idle,
             show_threads: false,
             show_kernel_threads: false,
@@ -297,8 +303,30 @@ impl App {
     /// Called once at startup and again whenever the settings overlay saves,
     /// so a change takes effect without a restart.
     pub fn apply_config(&mut self, config: &AppConfig) {
+        self.config = config.clone();
+        self.show_cpu_idle = config.show_cpu_idle;
         self.show_threads = config.show_threads;
         self.show_kernel_threads = config.show_kernel_threads;
+        self.process_state.sort_field = config.process_sort_field;
+        self.process_state.sort_direction = config.sort_direction;
+    }
+
+    /// The settings as they are in effect right now.
+    ///
+    /// Includes everything changed at runtime — `--theme`/`--refresh`, `F3`,
+    /// `+`/`-`, `H`, a click on a column header — so the settings overlay
+    /// starts from what the user sees, not from what is on disk.
+    fn runtime_config(&self) -> AppConfig {
+        AppConfig {
+            theme: self.theme_name.to_string(),
+            refresh_ms: self.refresh_interval.as_millis() as u64,
+            show_cpu_idle: self.show_cpu_idle,
+            show_threads: self.show_threads,
+            show_kernel_threads: self.show_kernel_threads,
+            process_sort_field: self.process_state.sort_field,
+            sort_direction: self.process_state.sort_direction,
+            ..self.config.clone()
+        }
     }
 
     /// Tell the app where its config file lives and whether loading it failed.
@@ -602,7 +630,8 @@ impl App {
 
             // ─── Settings (F2, global) ────────────────────────
             KeyCode::F(2) => {
-                self.settings_state.open();
+                let current = self.runtime_config();
+                self.settings_state.open(current);
             }
 
             // ─── Theme cycling (F3, global) ───────────────────
@@ -1258,9 +1287,28 @@ impl App {
     /// Otherwise, handles navigation, toggling, and save operations.
     fn handle_settings_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         // Ctrl+S saves the config
+        // Changes are applied as they are made, so saving only writes them.
         if code == KeyCode::Char('s') && modifiers.contains(KeyModifiers::CONTROL) {
-            if self.settings_state.save() {
-                self.apply_settings_to_app();
+            self.settings_state.confirm_close = false;
+            self.settings_state.save();
+            return;
+        }
+
+        // Closing with unsaved changes asked: save, discard or keep editing.
+        if self.settings_state.confirm_close {
+            match code {
+                KeyCode::Char('s') | KeyCode::Char('y') => {
+                    self.settings_state.confirm_close = false;
+                    if self.settings_state.save() {
+                        self.settings_state.close();
+                    }
+                }
+                KeyCode::Char('d') | KeyCode::Char('n') => {
+                    self.revert_settings();
+                    self.settings_state.close();
+                }
+                KeyCode::Esc | KeyCode::Char('c') => self.settings_state.confirm_close = false,
+                _ => {}
             }
             return;
         }
@@ -1271,7 +1319,7 @@ impl App {
                 KeyCode::Esc => self.settings_state.cancel_edit(),
                 KeyCode::Enter => {
                     self.settings_state.confirm_edit();
-                    self.apply_settings_to_app();
+                    self.apply_selected_setting();
                 }
                 KeyCode::Backspace => {
                     self.settings_state.edit_buffer.pop();
@@ -1287,24 +1335,28 @@ impl App {
         // Normal settings navigation mode
         match code {
             KeyCode::Esc | KeyCode::F(2) | KeyCode::Char('q') => {
-                self.settings_state.close();
+                if self.settings_state.has_unsaved_changes() {
+                    self.settings_state.confirm_close = true;
+                } else {
+                    self.settings_state.close();
+                }
             }
             KeyCode::Down | KeyCode::Char('j') => self.settings_state.select_next(),
             KeyCode::Up | KeyCode::Char('k') => self.settings_state.select_prev(),
             KeyCode::Home | KeyCode::Char('g') => self.settings_state.selected = 0,
             KeyCode::End | KeyCode::Char('G') => {
-                self.settings_state.selected = settings::SETTINGS_FIELD_COUNT.saturating_sub(1);
+                self.settings_state.selected = settings::SettingsField::ALL.len() - 1;
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
                 self.handle_settings_enter();
             }
             KeyCode::Right | KeyCode::Char('l') => {
                 self.settings_state.cycle_forward();
-                self.apply_settings_to_app();
+                self.apply_selected_setting();
             }
             KeyCode::Left | KeyCode::Char('h') => {
                 self.settings_state.cycle_backward();
-                self.apply_settings_to_app();
+                self.apply_selected_setting();
             }
             _ => {}
         }
@@ -1316,53 +1368,68 @@ impl App {
         let field = settings::settings_field_at(self.settings_state.selected);
         if field.is_boolean() {
             self.settings_state.toggle_boolean();
-            self.apply_settings_to_app();
+            self.apply_selected_setting();
         } else if field.is_cycleable() {
             self.settings_state.cycle_forward();
-            self.apply_settings_to_app();
+            self.apply_selected_setting();
         } else {
             self.settings_state.start_edit();
         }
     }
 
-    /// Apply the working config from the settings overlay to the running app.
+    /// Apply the setting under the cursor in the settings overlay.
     ///
-    /// Updates all runtime-relevant fields immediately so the user sees
-    /// the effect without restarting.
-    fn apply_settings_to_app(&mut self) {
-        let cfg = self.settings_state.working_config();
+    /// Only that one field is applied, so runtime state the overlay did not
+    /// touch (a live `F3` theme, `+`/`-`, `H`) is left alone.
+    fn apply_selected_setting(&mut self) {
+        let field = settings::settings_field_at(self.settings_state.selected);
+        let config = self.settings_state.config.clone();
+        self.apply_setting(field, &config);
+    }
 
-        // Update theme if changed
-        if let Ok(new_theme) = cfg.theme.parse::<ThemeName>() {
-            if new_theme != self.theme_name {
-                self.theme_name = new_theme;
-                self.theme = new_theme.to_theme();
+    /// Undo every change made in the settings overlay since it was opened
+    /// or last saved.
+    fn revert_settings(&mut self) {
+        let baseline = self.settings_state.saved_config.clone();
+        for &field in settings::SettingsField::ALL {
+            if self.settings_state.is_modified(field) {
+                self.apply_setting(field, &baseline);
             }
         }
+        self.settings_state.config = baseline;
+    }
 
-        // Update refresh rate
-        let new_interval = Duration::from_millis(cfg.refresh_ms);
-        if new_interval != self.refresh_interval {
-            self.refresh_interval = new_interval;
+    /// Make `field` of `config` take effect in the running app.
+    fn apply_setting(&mut self, field: settings::SettingsField, config: &AppConfig) {
+        use settings::SettingsField as F;
+        match field {
+            F::Theme => {
+                if let Ok(theme) = config.theme.parse::<ThemeName>() {
+                    self.theme_name = theme;
+                    self.theme = theme.to_theme();
+                }
+            }
+            F::RefreshMs => {
+                self.refresh_interval = Duration::from_millis(clamp_refresh_ms(config.refresh_ms));
+            }
+            F::ShowCpuIdle => self.show_cpu_idle = config.show_cpu_idle,
+            F::ShowThreads => self.show_threads = config.show_threads,
+            F::ShowKernelThreads => self.show_kernel_threads = config.show_kernel_threads,
+            F::ProcessSortField => self.process_state.sort_field = config.process_sort_field,
+            F::SortDirection => self.process_state.sort_direction = config.sort_direction,
+            F::DefaultView => self.config.default_view = config.default_view,
+            F::MouseEnabled => self.config.mouse_enabled = config.mouse_enabled,
+            F::ShowHeader => self.config.show_header = config.show_header,
+            F::ExportFormat => self.config.export_format = config.export_format,
+            F::ExportDir => self.config.export_dir.clone_from(&config.export_dir),
+            F::DockerSocket => self.config.docker_socket.clone_from(&config.docker_socket),
+            F::DockerGrouping => self.config.docker_grouping = config.docker_grouping,
+            F::HiddenInterfaces => self
+                .config
+                .hidden_interfaces
+                .clone_from(&config.hidden_interfaces),
+            F::HiddenMounts => self.config.hidden_mounts.clone_from(&config.hidden_mounts),
         }
-
-        // Update show_cpu_idle
-        self.show_cpu_idle = cfg.show_cpu_idle;
-
-        // Update what the process list is allowed to show
-        self.show_threads = cfg.show_threads;
-        self.show_kernel_threads = cfg.show_kernel_threads;
-
-        // Update export directory
-        self.export_dir.clone_from(&cfg.export_dir);
-
-        // Update process sort field
-        if cfg.process_sort_field != self.process_state.sort_field {
-            self.process_state.set_sort_field(cfg.process_sort_field);
-        }
-
-        // Update sort direction
-        self.process_state.sort_direction = cfg.sort_direction;
     }
 
     /// 📤 Export the current system snapshot to a JSON file.
@@ -1372,10 +1439,10 @@ impl App {
     fn export_snapshot(&mut self) {
         let timestamp = Local::now().format("%Y%m%d_%H%M%S");
         let filename = format!("raptop_{timestamp}.json");
-        let path = std::path::PathBuf::from(&self.export_dir).join(&filename);
+        let path = std::path::PathBuf::from(&self.config.export_dir).join(&filename);
 
         // Ensure the export directory exists
-        if let Err(e) = std::fs::create_dir_all(&self.export_dir) {
+        if let Err(e) = std::fs::create_dir_all(&self.config.export_dir) {
             self.export_message = Some((
                 format!("Export failed: {e}"),
                 false,
@@ -2759,13 +2826,13 @@ mod tests {
         states.push(("help", app));
 
         let mut app = new_app();
-        app.settings_state.open();
+        app.settings_state.open(AppConfig::default());
         states.push(("settings", app));
 
         let mut app = new_app();
-        app.settings_state.open();
+        app.settings_state.open(AppConfig::default());
         while !app.settings_state.editing
-            && app.settings_state.selected < settings::SETTINGS_FIELD_COUNT
+            && app.settings_state.selected < settings::SettingsField::ALL.len()
         {
             app.settings_state.start_edit();
             if !app.settings_state.editing {
@@ -3745,6 +3812,101 @@ mod tests {
         assert!(!app.settings_state.visible);
     }
 
+    /// Open the settings overlay and put the cursor on `field`.
+    fn open_settings_at(app: &mut App, field: settings::SettingsField) {
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        assert!(app.settings_state.visible);
+        app.settings_state.selected = settings::index_of(field);
+    }
+
+    #[test]
+    fn test_settings_enter_toggles_show_threads() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert!(!app.show_threads);
+        open_settings_at(&mut app, settings::SettingsField::ShowThreads);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            !app.settings_state.editing,
+            "a boolean must not open the text editor"
+        );
+        assert!(app.show_threads, "Enter toggles the setting");
+    }
+
+    #[test]
+    fn test_settings_end_selects_last_field() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(
+            app.settings_state.selected,
+            settings::SettingsField::ALL.len() - 1
+        );
+    }
+
+    #[test]
+    fn test_settings_open_keeps_runtime_overrides() {
+        // As if started with `--theme nord --refresh 500`.
+        let mut app = App::new(ThemeName::Nord, 500, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
+        assert!(app.show_threads);
+
+        // Changing an unrelated setting must not reset any of that.
+        open_settings_at(&mut app, settings::SettingsField::ShowCpuIdle);
+        assert_eq!(app.settings_state.config.theme, "nord");
+        assert_eq!(app.settings_state.config.refresh_ms, 500);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+
+        assert!(!app.show_cpu_idle, "the toggled setting applies");
+        assert_eq!(app.theme_name, ThemeName::Nord);
+        assert_eq!(app.refresh_interval, Duration::from_millis(500));
+        assert!(app.show_threads, "the live H toggle survives");
+    }
+
+    #[test]
+    fn test_settings_close_with_unsaved_changes_asks_first() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        open_settings_at(&mut app, settings::SettingsField::ShowCpuIdle);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!app.show_cpu_idle);
+
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(
+            app.settings_state.visible,
+            "unsaved changes: ask, don't close"
+        );
+        assert!(app.settings_state.confirm_close);
+
+        // Esc again goes back to editing.
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.settings_state.visible);
+        assert!(!app.settings_state.confirm_close);
+        assert!(!app.show_cpu_idle, "still the edited value");
+    }
+
+    #[test]
+    fn test_settings_discard_reverts_live_changes() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        open_settings_at(&mut app, settings::SettingsField::ShowCpuIdle);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        app.settings_state.selected = settings::index_of(settings::SettingsField::Theme);
+        app.handle_key(KeyCode::Right, KeyModifiers::NONE);
+        assert_ne!(app.theme_name, ThemeName::Cyberpunk);
+
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('d'), KeyModifiers::NONE);
+        assert!(!app.settings_state.visible);
+        assert!(app.show_cpu_idle, "discard restores the value from before");
+        assert_eq!(app.theme_name, ThemeName::Cyberpunk);
+    }
+
+    #[test]
+    fn test_settings_close_without_changes_closes_at_once() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.settings_state.visible);
+    }
+
     #[test]
     fn test_settings_navigation() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
@@ -3815,7 +3977,7 @@ mod tests {
     #[test]
     fn test_draw_with_settings_overlay() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
-        app.settings_state.open();
+        app.settings_state.open(AppConfig::default());
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
@@ -3859,7 +4021,7 @@ mod tests {
                     app.show_help = overlay == "help";
                     app.tree_mode = overlay == "tree";
                     if overlay == "settings" {
-                        app.settings_state.open();
+                        app.settings_state.open(AppConfig::default());
                     } else {
                         app.settings_state.close();
                     }
