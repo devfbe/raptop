@@ -2313,7 +2313,7 @@ impl App {
         spans.push(Span::styled(" ?", Style::default().fg(self.theme.fg_dim)));
 
         // The clock is the first thing to give up its place on a narrow terminal.
-        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        let used = usize::from(spans_width(&spans));
         const CLOCK_WIDTH: usize = 9; // " 12:34:56"
         if area.width as usize >= used + CLOCK_WIDTH {
             spans.push(Span::styled(

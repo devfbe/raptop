@@ -52,8 +52,8 @@ use raptop_core::models::NetworkSnapshot;
 use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::table_layout::{
-        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
-        TABLE_COLUMN_SPACING,
+        display_width, fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis,
+        ColumnFit, TABLE_COLUMN_SPACING,
     },
 };
 
@@ -364,7 +364,7 @@ pub fn render_network(
         let extra = inner_width.saturating_sub(used + gaps);
         let longest = sorted_nets
             .iter()
-            .map(|net| net.interface_name.chars().count())
+            .map(|net| display_width(&net.interface_name))
             .max()
             .unwrap_or(0)
             .min(u16::MAX as usize) as u16;
@@ -519,6 +519,48 @@ pub fn render_network(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screen as one string per row.
+    fn screen_rows(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn test_wide_interface_names_get_room_or_an_ellipsis() {
+        // 10 characters, 20 cells wide.
+        let name = "ネットワーク接続一番";
+        let nets = vec![NetworkSnapshot {
+            interface_name: name.into(),
+            ..Default::default()
+        }];
+        let theme = Theme::cyberpunk();
+        let mut state = NetworkTableState::default();
+        let mut draw = |width: u16| {
+            let backend = ratatui::backend::TestBackend::new(width, 8);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|f| render_network(f, f.area(), &theme, &nets, &[], &[], &mut state, true))
+                .unwrap();
+            screen_rows(&terminal)
+                .into_iter()
+                .find(|r| r.contains('ネ'))
+                .expect("interface row")
+        };
+        let narrow = draw(40);
+        assert!(
+            narrow.contains('…'),
+            "the interface name is clipped without a mark: {narrow:?}"
+        );
+        // ratatui puts a blank cell after each wide character in the buffer.
+        let wide = draw(160).replace(' ', "");
+        assert!(
+            wide.contains(name),
+            "with room the whole name is shown: {wide:?}"
+        );
+    }
 
     #[test]
     fn test_network_widget_empty_no_panic() {

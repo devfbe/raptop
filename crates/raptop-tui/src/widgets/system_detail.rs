@@ -43,7 +43,10 @@ use ratatui::{
 
 use raptop_core::models::SystemInfo;
 
-use crate::theme::{format_bytes, Theme};
+use crate::{
+    theme::{format_bytes, Theme},
+    widgets::table_layout::display_width,
+};
 
 /// 🦖 ASCII art logo for the system detail panel.
 const RAPTOP_LOGO: &[&str] = &[
@@ -172,7 +175,7 @@ pub fn render_system_detail(
     ]));
 
     // Separator
-    let sep_len = info.hostname.len() + 1 + info.distro.len();
+    let sep_len = display_width(&info.hostname) + 1 + display_width(&info.distro);
     lines.push(Line::from(Span::styled(
         "─".repeat(sep_len.min(inner.width as usize)),
         Style::default().fg(theme.border),
@@ -217,6 +220,40 @@ pub fn render_system_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_separator_matches_the_title_width() {
+        let info = SystemInfo {
+            hostname: "ホスト".into(), // 9 bytes, 6 cells
+            distro: "Arch".into(),
+            ..Default::default()
+        };
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_system_detail(f, f.area(), &theme, &info, 0, 0, 0))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // The longest run of "─" below the title is the separator.
+        let longest_run = (1..buf.area.height - 1)
+            .map(|y| {
+                let mut best = 0;
+                let mut run = 0;
+                for x in 1..buf.area.width - 1 {
+                    if buf[(x, y)].symbol() == "─" {
+                        run += 1;
+                        best = best.max(run);
+                    } else {
+                        run = 0;
+                    }
+                }
+                best
+            })
+            .max()
+            .unwrap_or(0);
+        assert_eq!(longest_run, 6 + 1 + 4, "hostname@distro is 11 cells wide");
+    }
 
     #[test]
     fn test_raptop_logo_is_populated() {

@@ -943,7 +943,8 @@ mod tests {
     fn test_truncate_label_handles_non_ascii() {
         // Byte-based slicing used to panic here — hwmon labels are not all ASCII.
         assert_eq!(truncate_label("Lüfter_hinten", 6), "Lüfte…");
-        assert_eq!(truncate_label("温度ファン", 3), "温度…");
+        // Two cells per CJK character: 3 cells hold one of them and the ellipsis.
+        assert_eq!(truncate_label("温度ファン", 3), "温…");
     }
 
     #[test]

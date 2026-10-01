@@ -176,10 +176,17 @@ pub(crate) fn zone_at<T: Copy>(zones: &[(u16, u16, T)], x: u16) -> Option<T> {
         .map(|&(_, _, payload)| payload)
 }
 
-/// Shorten `text` to `max_chars` display cells, marking the cut with `…`.
+/// Width of `text` in terminal cells, the way ratatui lays it out: CJK
+/// characters and most emoji take two cells, combining marks none.
+pub(crate) fn display_width(text: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(text)
+}
+
+/// Shorten `text` to `max_width` display cells, marking the cut with `…`.
 ///
-/// Counts characters, never bytes: slicing a `String` at a byte offset that
-/// lands inside a multi-byte character panics, and process names and mount
+/// Measures in terminal cells — a CJK character or an emoji takes two — and
+/// cuts between characters, never inside one: slicing a `String` at a byte
+/// offset inside a multi-byte character panics, and process names and mount
 /// points are not guaranteed to be ASCII.
 ///
 /// # Examples
@@ -187,17 +194,29 @@ pub(crate) fn zone_at<T: Copy>(zones: &[(u16, u16, T)], x: u16) -> Option<T> {
 /// ```ignore
 /// assert_eq!(truncate_with_ellipsis("systemd-journald", 8), "systemd…");
 /// assert_eq!(truncate_with_ellipsis("nginx", 8), "nginx");
+/// assert_eq!(truncate_with_ellipsis("日本語のプロセス", 5), "日本…");
 /// ```
-pub(crate) fn truncate_with_ellipsis(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
+pub(crate) fn truncate_with_ellipsis(text: &str, max_width: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+
+    if max_width == 0 {
         return String::new();
     }
-    let char_count = text.chars().count();
-    if char_count <= max_chars {
+    if display_width(text) <= max_width {
         return text.to_string();
     }
-    let keep = max_chars - 1;
-    let mut out: String = text.chars().take(keep).collect();
+    // One cell goes to the ellipsis.
+    let budget = max_width - 1;
+    let mut out = String::with_capacity(budget + '…'.len_utf8());
+    let mut used = 0;
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0);
+        if used + width > budget {
+            break;
+        }
+        used += width;
+        out.push(ch);
+    }
     out.push('…');
     out
 }
@@ -313,11 +332,30 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate_with_ellipsis_counts_characters_not_bytes() {
+    fn test_truncate_with_ellipsis_never_splits_a_character() {
         // Byte slicing would panic in the middle of these characters.
         assert_eq!(truncate_with_ellipsis("Größenwahn", 5), "Größ…");
-        assert_eq!(truncate_with_ellipsis("日本語のプロセス", 4), "日本語…");
         assert_eq!(truncate_with_ellipsis("café", 4), "café");
+    }
+
+    #[test]
+    fn test_truncate_with_ellipsis_counts_display_cells() {
+        // CJK characters and most emoji take two cells each.
+        assert_eq!(truncate_with_ellipsis("日本語のプロセス", 4), "日…");
+        assert_eq!(truncate_with_ellipsis("日本語のプロセス", 5), "日本…");
+        assert_eq!(truncate_with_ellipsis("日本", 4), "日本");
+        assert_eq!(truncate_with_ellipsis("🦖raptor", 4), "🦖r…");
+        for max in 0..20 {
+            let cut = truncate_with_ellipsis("日本語のプロセス名🦖", max);
+            assert!(display_width(&cut) <= max, "{cut:?} wider than {max}");
+        }
+    }
+
+    #[test]
+    fn test_display_width_counts_cells() {
+        assert_eq!(display_width("abc"), 3);
+        assert_eq!(display_width("日本"), 4);
+        assert_eq!(display_width("🧠 cpu"), 6);
     }
 
     #[test]

@@ -1200,36 +1200,56 @@ fn make_kv_line<'a>(label: &'a str, value: &'a str, theme: &'a Theme) -> Line<'a
     ])
 }
 
-/// Wrap a string into lines of at most `width` characters.
+/// Cut `s` into lines at most `width` display cells wide, handing each to
+/// `emit` as a slice of `s` — nothing is copied. Stops early once `emit`
+/// returns `false`.
 ///
-/// Splits on character boundaries so multi-byte UTF-8 is never broken.
-/// Returns at least one element (empty string for empty input).
-fn wrap_str(s: &str, width: usize) -> Vec<String> {
+/// Splits between characters, never inside one, and measures in terminal
+/// cells (a CJK character takes two). A character wider than `width` still
+/// gets a line of its own. An empty `s` or zero `width` is one empty line.
+fn for_each_wrapped_line<'a>(s: &'a str, width: usize, mut emit: impl FnMut(&'a str) -> bool) {
+    use unicode_width::UnicodeWidthChar;
+
     if s.is_empty() || width == 0 {
-        return vec![String::new()];
+        emit("");
+        return;
     }
-    let mut result = Vec::new();
-    let mut chars = s.chars();
-    loop {
-        let chunk: String = chars.by_ref().take(width).collect();
-        if chunk.is_empty() {
-            break;
+    let mut start = 0;
+    let mut used = 0;
+    for (index, ch) in s.char_indices() {
+        let ch_width = ch.width().unwrap_or(0);
+        if used + ch_width > width && index > start {
+            if !emit(&s[start..index]) {
+                return;
+            }
+            start = index;
+            used = 0;
         }
-        result.push(chunk);
+        used += ch_width;
     }
-    if result.is_empty() {
-        result.push(String::new());
-    }
-    result
+    emit(&s[start..]);
+}
+
+/// Wrap a string into lines of at most `width` display cells.
+///
+/// Returns at least one element (empty string for empty input).
+fn wrap_str(s: &str, width: usize) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for_each_wrapped_line(s, width, |line| {
+        lines.push(line);
+        true
+    });
+    lines
 }
 
 /// Count how many wrapped lines a string requires at the given width.
 fn wrapped_line_count(s: &str, width: usize) -> usize {
-    if s.is_empty() || width == 0 {
-        return 1;
-    }
-    let char_count = s.chars().count();
-    char_count.div_ceil(width)
+    let mut count = 0;
+    for_each_wrapped_line(s, width, |_| {
+        count += 1;
+        true
+    });
+    count
 }
 
 /// Build a gauge bar line for OOM score (0-1000).
@@ -1342,6 +1362,19 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn test_wrap_str_wraps_by_display_width() {
+        let text = "日本語のコマンドライン引数がとても長い";
+        for line in wrap_str(text, 10) {
+            assert!(
+                crate::widgets::table_layout::display_width(line) <= 10,
+                "{line:?} is wider than 10 cells"
+            );
+        }
+        assert_eq!(wrap_str(text, 10).concat(), text, "nothing is lost");
+        assert_eq!(wrapped_line_count(text, 10), wrap_str(text, 10).len());
+    }
 
     #[test]
     fn test_render_multibyte_paths_at_any_width_does_not_panic() {

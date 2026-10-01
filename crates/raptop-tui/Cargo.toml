@@ -10,6 +10,7 @@ description = "🦖 Terminal UI frontend for raptop — a blazing-fast system mo
 raptop-core = { path = "../raptop-core" }
 ratatui.workspace = true
 crossterm.workspace = true
+unicode-width.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

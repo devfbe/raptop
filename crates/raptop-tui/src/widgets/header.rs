@@ -44,10 +44,38 @@ use ratatui::{
 
 use raptop_core::models::{LoadAverage, MemorySnapshot, SystemInfo};
 
-use crate::theme::{format_uptime, Theme};
+use crate::{
+    theme::{format_uptime, Theme},
+    widgets::table_layout::display_width,
+};
 
 /// 🖥️ Render the system information header bar.
 ///
+/// How much of the hostname / OS / CPU summary the header has room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfoParts {
+    /// Just the hostname, which is always shown.
+    HostnameOnly,
+    /// Hostname and OS.
+    HostnameAndOs,
+    /// Hostname, OS and CPU brand.
+    All,
+}
+
+/// Decide which parts fit into `avail` cells. The CPU brand goes first,
+/// then the OS. Measured in display cells: a CJK hostname takes two per
+/// character, the 🧠 in front of the CPU brand two as well.
+fn info_parts_that_fit(hostname: &str, os: &str, cpu: &str, avail: usize) -> InfoParts {
+    let host_and_os = display_width(hostname) + display_width(os);
+    if host_and_os + display_width(cpu) <= avail {
+        InfoParts::All
+    } else if host_and_os <= avail {
+        InfoParts::HostnameAndOs
+    } else {
+        InfoParts::HostnameOnly
+    }
+}
+
 /// Displays hostname, OS, CPU brand, CPU usage mini-bar, MEM usage mini-bar,
 /// process and thread counts, load averages, and system uptime.
 #[allow(clippy::too_many_arguments)]
@@ -105,24 +133,16 @@ pub fn render_header(
     let os_str = format!("{} {} ", system_info.os_name, system_info.os_version);
     let cpu_str = format!("🧠 {}", system_info.cpu_brand);
 
-    // emoji "🧠" is 2 display columns wide, so account for that
-    let cpu_display_len = cpu_str.len() + 1; // rough estimate for emoji width
-
+    let parts = info_parts_that_fit(&hostname_str, &os_str, &cpu_str, avail);
     let mut spans = vec![Span::styled(
-        hostname_str.clone(),
+        hostname_str,
         Style::default().fg(theme.fg_highlight).bold(),
     )];
-
-    let hostname_len = hostname_str.len();
-    let os_len = os_str.len();
-
-    // Show CPU brand only if everything fits
-    if hostname_len + os_len + cpu_display_len <= avail {
+    if parts != InfoParts::HostnameOnly {
         spans.push(Span::styled(os_str, Style::default().fg(theme.fg_dim)));
+    }
+    if parts == InfoParts::All {
         spans.push(Span::styled(cpu_str, Style::default().fg(theme.fg)));
-    } else if hostname_len + os_len <= avail {
-        // Hide CPU brand, show OS
-        spans.push(Span::styled(os_str, Style::default().fg(theme.fg_dim)));
     }
     // Otherwise: only hostname is shown
 
@@ -231,66 +251,31 @@ mod tests {
         assert_eq!(pct, 0.0);
     }
 
-    /// Verify the responsive logic: when all three parts fit, all are shown.
     #[test]
     fn test_responsive_shows_all_when_wide_enough() {
-        let hostname_str = "myhost ";
-        let os_str = "Linux 6.1 ";
-        let cpu_str = "X CPU";
-        let cpu_display_len = cpu_str.len() + 1; // rough emoji width
-        let avail = hostname_str.len() + os_str.len() + cpu_display_len + 5;
-
-        // Mimic the render_header logic
-        let mut shown = vec!["hostname"];
-        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
-            shown.push("os");
-            shown.push("cpu");
-        } else if hostname_str.len() + os_str.len() <= avail {
-            shown.push("os");
-        }
-
-        assert_eq!(shown, vec!["hostname", "os", "cpu"]);
+        let parts = info_parts_that_fit("myhost ", "Linux 6.1 ", "🧠 X CPU", 40);
+        assert_eq!(parts, InfoParts::All);
     }
 
-    /// Verify CPU brand is hidden first when space is tight.
     #[test]
     fn test_responsive_hides_cpu_brand_first() {
-        let hostname_str = "devbox ";
-        let os_str = "Linux 6.1 ";
-        let cpu_str = "AMD Ryzen 9 7950X";
-        let cpu_display_len = cpu_str.len() + 1;
-        // Just enough for hostname + os, but NOT cpu brand
-        let avail = hostname_str.len() + os_str.len() + 2;
-
-        let mut shown = vec!["hostname"];
-        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
-            shown.push("os");
-            shown.push("cpu");
-        } else if hostname_str.len() + os_str.len() <= avail {
-            shown.push("os");
-        }
-
-        assert_eq!(shown, vec!["hostname", "os"]);
+        // 7 + 10 cells for hostname and OS, 20 more for the CPU brand.
+        let parts = info_parts_that_fit("devbox ", "Linux 6.1 ", "🧠 AMD Ryzen 9 7950X", 19);
+        assert_eq!(parts, InfoParts::HostnameAndOs);
+        let parts = info_parts_that_fit("devbox ", "Linux 6.1 ", "🧠 AMD Ryzen 9 7950X", 37);
+        assert_eq!(parts, InfoParts::All, "exactly enough room");
     }
 
-    /// Verify only hostname is shown when the column is very narrow.
     #[test]
     fn test_responsive_shows_only_hostname_when_narrow() {
-        let hostname_str = "devbox ";
-        let os_str = "Ubuntu 24.04 LTS ";
-        let cpu_str = "Intel i9-13900K";
-        let cpu_display_len = cpu_str.len() + 1;
-        // Barely enough for hostname only
-        let avail = hostname_str.len() + 1;
+        let parts = info_parts_that_fit("devbox ", "Ubuntu 24.04 LTS ", "🧠 Intel i9-13900K", 8);
+        assert_eq!(parts, InfoParts::HostnameOnly);
+    }
 
-        let mut shown = vec!["hostname"];
-        if hostname_str.len() + os_str.len() + cpu_display_len <= avail {
-            shown.push("os");
-            shown.push("cpu");
-        } else if hostname_str.len() + os_str.len() <= avail {
-            shown.push("os");
-        }
-
-        assert_eq!(shown, vec!["hostname"]);
+    #[test]
+    fn test_responsive_measures_display_cells_not_bytes() {
+        // "サーバー " is 13 bytes but 9 cells; "🧠 x" is 6 bytes, 4 cells.
+        let parts = info_parts_that_fit("サーバー ", "Linux ", "🧠 x", 19);
+        assert_eq!(parts, InfoParts::All);
     }
 }

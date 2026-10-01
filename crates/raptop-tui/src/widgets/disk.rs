@@ -54,8 +54,8 @@ use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::key_hints::hint_line,
     widgets::table_layout::{
-        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
-        TABLE_COLUMN_SPACING,
+        display_width, fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis,
+        ColumnFit, TABLE_COLUMN_SPACING,
     },
 };
 
@@ -391,7 +391,7 @@ fn render_disk_table(
         let longest = |f: fn(&DiskSnapshot) -> &str| -> u16 {
             disks
                 .iter()
-                .map(|disk| f(disk).chars().count())
+                .map(|disk| display_width(f(disk)))
                 .max()
                 .unwrap_or(0)
                 .min(u16::MAX as usize) as u16
@@ -403,7 +403,7 @@ fn render_disk_table(
                 COLUMN_FITS[1].min_width,
                 disks
                     .iter()
-                    .map(|disk| mount_label(disk).chars().count())
+                    .map(|disk| display_width(&mount_label(disk)))
                     .max()
                     .unwrap_or(0)
                     .min(u16::MAX as usize) as u16,
@@ -718,6 +718,50 @@ pub fn render_disk_io_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The screen as one string per row.
+    fn screen_rows(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> Vec<String> {
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn test_wide_mount_points_get_room_or_an_ellipsis() {
+        // 17 characters, but 33 cells wide.
+        let mount = "/mnt/写真/バックアップ/二〇二四年";
+        let disks = vec![DiskSnapshot {
+            name: "sdb1".into(),
+            mount_point: mount.into(),
+            total_bytes: 100,
+            ..Default::default()
+        }];
+        let theme = Theme::cyberpunk();
+        let mut state = DiskTableState::default();
+        let draw = |width: u16, state: &mut DiskTableState| {
+            let backend = ratatui::backend::TestBackend::new(width, 6);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|f| render_disks(f, f.area(), &theme, &disks, state, true))
+                .unwrap();
+            screen_rows(&terminal)
+                .into_iter()
+                .find(|r| r.contains("sdb1"))
+                .expect("disk row")
+        };
+        let narrow = draw(70, &mut state);
+        assert!(
+            narrow.contains(mount) || narrow.contains('…'),
+            "the mount point is clipped without a mark: {narrow:?}"
+        );
+        // ratatui puts a blank cell after each wide character in the buffer.
+        let wide = draw(220, &mut state).replace(' ', "");
+        assert!(
+            wide.contains(&mount.replace(' ', "")),
+            "with room to spare the whole mount point is shown: {wide:?}"
+        );
+    }
 
     #[test]
     fn test_mount_label_plain_when_mounted_once() {
