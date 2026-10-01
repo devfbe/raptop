@@ -292,7 +292,7 @@ CLI arguments override config values.
 ```toml
 theme = "cyberpunk"
 refresh_ms = 1000
-default_view = 1                    # 1=Dashboard, 2=CPU, ... 9=Cgroup
+default_view = 1                    # 1=Dashboard … 9=Cgroup, 10=Connections, 11=Docker
 show_kernel_threads = false
 mouse_enabled = true
 show_header = true

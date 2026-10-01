@@ -100,6 +100,26 @@ pub enum View {
 }
 
 impl View {
+    /// The view numbered `number` in the config's `default_view`
+    /// (1 = Dashboard … 9 = Cgroup, 10 = Connections, 11 = Docker — the
+    /// number keys, with 0 counted as 10 and `D` as 11).
+    pub fn from_config_number(number: u8) -> Option<Self> {
+        Some(match number {
+            1 => Self::Dashboard,
+            2 => Self::Cpu,
+            3 => Self::Memory,
+            4 => Self::Disk,
+            5 => Self::Network,
+            6 => Self::Process,
+            7 => Self::Health,
+            8 => Self::System,
+            9 => Self::CgroupExplorer,
+            10 => Self::Connections,
+            11 => Self::Docker,
+            _ => return None,
+        })
+    }
+
     /// Cycle to the next view (skips ProcessDetailView — that's only via Enter).
     pub fn next(self) -> Self {
         match self {
@@ -298,10 +318,11 @@ impl App {
         }
     }
 
-    /// Take over the persisted settings that decide what the process list shows.
+    /// Take over the persisted settings at startup.
     ///
-    /// Called once at startup and again whenever the settings overlay saves,
-    /// so a change takes effect without a restart.
+    /// Applies everything except the theme and refresh rate, which `main`
+    /// resolves against the command line and passes to [`App::new`], and
+    /// switches to the configured default view.
     pub fn apply_config(&mut self, config: &AppConfig) {
         self.config = config.clone();
         self.show_cpu_idle = config.show_cpu_idle;
@@ -309,6 +330,7 @@ impl App {
         self.show_kernel_threads = config.show_kernel_threads;
         self.process_state.sort_field = config.process_sort_field;
         self.process_state.sort_direction = config.sort_direction;
+        self.set_view(View::from_config_number(config.default_view).unwrap_or_default());
     }
 
     /// The settings as they are in effect right now.
@@ -3698,6 +3720,43 @@ mod tests {
             app.handle_key(KeyCode::Char('-'), KeyModifiers::NONE);
         }
         assert_eq!(app.refresh_interval, Duration::from_millis(REFRESH_MS_MAX));
+    }
+
+    #[test]
+    fn test_apply_config_sets_startup_sort_order() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.apply_config(&AppConfig {
+            process_sort_field: ProcessSortField::MemoryBytes,
+            sort_direction: raptop_core::models::SortDirection::Ascending,
+            ..AppConfig::default()
+        });
+        assert_eq!(app.process_state.sort_field, ProcessSortField::MemoryBytes);
+        assert_eq!(
+            app.process_state.sort_direction,
+            raptop_core::models::SortDirection::Ascending
+        );
+    }
+
+    #[test]
+    fn test_apply_config_opens_default_view() {
+        for (number, view) in [(1, View::Dashboard), (6, View::Process), (11, View::Docker)] {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.apply_config(&AppConfig {
+                default_view: number,
+                ..AppConfig::default()
+            });
+            assert_eq!(app.view, view, "default_view = {number}");
+        }
+    }
+
+    #[test]
+    fn test_apply_config_with_unknown_default_view_shows_dashboard() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.apply_config(&AppConfig {
+            default_view: 42,
+            ..AppConfig::default()
+        });
+        assert_eq!(app.view, View::Dashboard);
     }
 
     #[test]

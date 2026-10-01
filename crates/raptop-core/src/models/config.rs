@@ -60,7 +60,8 @@ pub struct AppConfig {
     )]
     pub refresh_ms: u64,
 
-    /// Default view on startup (1=Dashboard, 2=CPU, ..., 9=Cgroup).
+    /// View shown on startup: 1=Dashboard, 2=CPU, 3=Memory, 4=Disk, 5=Network,
+    /// 6=Process, 7=Health, 8=System, 9=Cgroup, 10=Connections, 11=Docker.
     #[serde(default = "default_view")]
     pub default_view: u8,
 
