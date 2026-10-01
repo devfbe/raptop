@@ -698,10 +698,10 @@ fn render_single_chart(
 /// grid, giving sub-character resolution for the bar endpoints.
 ///
 /// **Adaptive multi-column layout**: When the available height is not
-/// sufficient to show all cores in a single column, the widget
-/// automatically switches to 2 columns (if width ≥ 50) or even 3
-/// columns (if width ≥ 80 and still not enough rows). This ensures
-/// all 16+ cores remain visible even in small terminals.
+/// sufficient to show all cores in a single column, the bars are spread
+/// over as many (narrower) columns as it takes — see [`core_grid`]. If the
+/// panel is too small even for that, the last slot reports how many cores
+/// were left out.
 ///
 /// Segments are color-coded:
 /// - **Usr** (cyan-green): user-space CPU time
@@ -759,10 +759,26 @@ fn render_segmented_bar_chart_inner(
     let core_count = cpu.cores.len();
     let rows = inner.height as usize;
 
-    // Determine how many columns we need so every core is visible.
-    let num_cols = compute_column_count(core_count, rows, inner.width);
+    // Lay the bars out so every core is visible, or say how many are not.
+    let grid = core_grid(core_count, rows, inner.width);
+    let num_cols = grid.columns;
     let col_width = inner.width / num_cols as u16;
-    let rows_per_col = core_count.div_ceil(num_cols);
+    let rows_per_col = grid.rows_per_column;
+    let slot_area = |slot: usize| {
+        let col = slot / rows_per_col;
+        let row = slot % rows_per_col;
+        Rect {
+            x: inner.x + (col as u16 * col_width),
+            y: inner.y + row as u16,
+            width: if col == num_cols - 1 {
+                // Last column gets remaining width to avoid 1-char gaps.
+                inner.width - (col as u16 * col_width)
+            } else {
+                col_width
+            },
+            height: 1,
+        }
+    };
 
     // Build ordered list of core indices: topology-sorted if available, else natural.
     let ordered: Vec<usize> = topology
@@ -782,31 +798,13 @@ fn render_segmented_bar_chart_inner(
         .max()
         .unwrap_or(0);
 
-    for (i, &logical_id) in ordered.iter().enumerate() {
+    for (i, &logical_id) in ordered.iter().take(grid.shown).enumerate() {
         let core = match cpu.cores.get(logical_id) {
             Some(c) => c,
             None => continue,
         };
         let topo_core = topology.and_then(|t| t.cores.get(logical_id));
-
-        let col = i / rows_per_col;
-        let row = i % rows_per_col;
-
-        if row >= rows || col >= num_cols {
-            break; // safety: shouldn't happen with correct column math
-        }
-
-        let row_area = Rect {
-            x: inner.x + (col as u16 * col_width),
-            y: inner.y + row as u16,
-            width: if col == num_cols - 1 {
-                // Last column gets remaining width to avoid 1-char gaps.
-                inner.width - (col as u16 * col_width)
-            } else {
-                col_width
-            },
-            height: 1,
-        };
+        let row_area = slot_area(i);
 
         let line = build_braille_bar_line(
             core,
@@ -820,41 +818,63 @@ fn render_segmented_bar_chart_inner(
         let paragraph = Paragraph::new(line);
         frame.render_widget(paragraph, row_area);
     }
+
+    if grid.shown < core_count {
+        let note = Paragraph::new(Span::styled(
+            format!(" +{} more", core_count - grid.shown),
+            Style::default()
+                .fg(theme.fg_dim)
+                .add_modifier(Modifier::ITALIC),
+        ));
+        frame.render_widget(note, slot_area(grid.shown));
+    }
 }
 
-/// Compute the number of columns needed for the per-core bar chart.
+/// Narrowest column a core bar still reads in: label, a few cells of bar,
+/// and the percentage.
+const MIN_CORE_COLUMN_WIDTH: u16 = 12;
+
+/// How the per-core bars are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CoreGrid {
+    /// Number of side-by-side columns.
+    columns: usize,
+    /// Bars per column (the last column may hold fewer).
+    rows_per_column: usize,
+    /// How many cores get a bar. When this is less than the core count,
+    /// the slot after the last bar says how many were left out.
+    shown: usize,
+}
+
+/// Lay out `core_count` bars in `available_rows` × `available_width` cells.
 ///
-/// Prefers a single column. Switches to 2 columns if vertical space
-/// is insufficient and horizontal space allows it (≥ 50 cols), or 3
-/// columns if still not enough rows and width ≥ 80.
-fn compute_column_count(core_count: usize, available_rows: usize, available_width: u16) -> usize {
-    if core_count <= available_rows {
-        return 1;
+/// Uses as few columns as hold every core, letting them get as narrow as
+/// [`MIN_CORE_COLUMN_WIDTH`]. If even that is not enough, every slot but the
+/// last is filled and the last one is kept for a "+N more" note — cores
+/// silently missing from the chart would read as cores that do not exist.
+fn core_grid(core_count: usize, available_rows: usize, available_width: u16) -> CoreGrid {
+    let rows = available_rows.max(1);
+    if core_count <= rows {
+        return CoreGrid {
+            columns: 1,
+            rows_per_column: core_count.max(1),
+            shown: core_count,
+        };
     }
-    // Minimum useful column width: label (4) + bar (10) + pct (5) = ~19 chars
-    // Use 25 as comfortable minimum per column.
-    let max_cols_by_width = (available_width as usize / 25).max(1);
-
-    // Try 2 columns first.
-    if max_cols_by_width >= 2 {
-        let rows_needed_2col = core_count.div_ceil(2);
-        if rows_needed_2col <= available_rows {
-            return 2;
-        }
+    let max_columns = usize::from(available_width / MIN_CORE_COLUMN_WIDTH).max(1);
+    let needed_columns = core_count.div_ceil(rows);
+    if needed_columns <= max_columns {
+        return CoreGrid {
+            columns: needed_columns,
+            rows_per_column: core_count.div_ceil(needed_columns),
+            shown: core_count,
+        };
     }
-
-    // Try 3 columns.
-    if max_cols_by_width >= 3 {
-        let rows_needed_3col = core_count.div_ceil(3);
-        if rows_needed_3col <= available_rows {
-            return 3;
-        }
+    CoreGrid {
+        columns: max_columns,
+        rows_per_column: rows,
+        shown: (max_columns * rows).saturating_sub(1),
     }
-
-    // Still doesn't fit: use as many columns as width allows.
-    // Some cores may still be clipped, but this is the best we can do.
-    let ideal_cols = core_count.div_ceil(available_rows);
-    ideal_cols.clamp(1, max_cols_by_width)
 }
 
 /// Braille characters for horizontal bar rendering.
@@ -1263,56 +1283,101 @@ mod tests {
 
     // ─── Multi-column layout tests ───────────────────────────────
 
-    #[test]
-    fn test_column_count_single_when_enough_rows() {
-        // 16 cores, 20 rows available → 1 column
-        assert_eq!(compute_column_count(16, 20, 120), 1);
+    /// Render the borderless per-core bars for `count` cores and return the
+    /// screen as text.
+    fn render_core_bars(count: usize, width: u16, height: u16) -> String {
+        let cpu = CpuSnapshot {
+            cores: (0..count)
+                .map(|i| CpuCoreSnapshot {
+                    name: format!("cpu{i}"),
+                    usr_percent: 10.0,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_cpu_bars_borderless(f, f.area(), &theme, &cpu, None))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect()
     }
 
     #[test]
-    fn test_column_count_single_when_exact_fit() {
-        // 16 cores, exactly 16 rows → 1 column
-        assert_eq!(compute_column_count(16, 16, 120), 1);
+    fn test_many_cores_all_get_a_bar_when_narrower_columns_fit() {
+        // 128 threads, 23 rows, 80 wide: six narrower columns hold them all.
+        let text = render_core_bars(128, 80, 23);
+        assert_eq!(text.matches('%').count(), 128, "{text}");
     }
 
     #[test]
-    fn test_column_count_two_when_height_insufficient() {
-        // 16 cores, only 10 rows → 2 columns (8 per column)
-        assert_eq!(compute_column_count(16, 10, 120), 2);
+    fn test_cores_that_cannot_fit_are_counted_not_dropped() {
+        // 128 threads in 10 rows of 80 cells cannot all be shown.
+        let text = render_core_bars(128, 80, 10);
+        let shown = text.matches('%').count();
+        assert!(shown < 128);
+        let more = format!("+{} more", 128 - shown);
+        assert!(text.contains(&more), "expected {more:?} in {text}");
     }
 
     #[test]
-    fn test_column_count_two_columns_need_enough_width() {
-        // 16 cores, 10 rows, but only 40 cols → width allows 40/25 = 1 col max
-        // Falls back to 1 column (some cores clipped — best effort).
-        assert_eq!(compute_column_count(16, 10, 40), 1);
+    fn test_core_grid_packs_narrower_columns_before_giving_up() {
+        let grid = core_grid(128, 23, 80);
+        assert_eq!(grid.shown, 128);
+        assert!(grid.columns * grid.rows_per_column >= 128);
+        assert!(grid.rows_per_column <= 23);
     }
 
     #[test]
-    fn test_column_count_three_for_many_cores() {
-        // 32 cores, only 12 rows, 120 cols wide
-        // 2 cols: ceil(32/2)=16 > 12 → not enough
-        // 3 cols: ceil(32/3)=11 ≤ 12 → fits
-        assert_eq!(compute_column_count(32, 12, 120), 3);
+    fn test_core_grid_reserves_a_slot_for_the_overflow_note() {
+        let grid = core_grid(128, 10, 80);
+        assert_eq!(grid.shown, grid.columns * grid.rows_per_column - 1);
     }
 
     #[test]
-    fn test_column_count_two_sufficient_for_16_cores_8_rows() {
-        // 16 cores, 8 rows, 80 cols → ceil(16/2)=8, fits in 8 rows
-        assert_eq!(compute_column_count(16, 8, 80), 2);
+    fn test_core_grid_single_column_when_enough_rows() {
+        assert_eq!(core_grid(16, 20, 120).columns, 1);
+        assert_eq!(core_grid(16, 16, 120).columns, 1, "exact fit");
     }
 
     #[test]
-    fn test_column_count_falls_back_gracefully_narrow() {
-        // 16 cores, 4 rows, only 30 cols → width allows 1 col only
-        // Can't fit all cores; returns 1 (best effort with clipping).
-        assert_eq!(compute_column_count(16, 4, 30), 1);
+    fn test_core_grid_two_columns_when_height_insufficient() {
+        let grid = core_grid(16, 10, 120);
+        assert_eq!((grid.columns, grid.rows_per_column, grid.shown), (2, 8, 16));
+        assert_eq!(core_grid(16, 8, 80).columns, 2);
     }
 
     #[test]
-    fn test_column_count_zero_cores() {
-        // Edge case: 0 cores → 1 column (no-op, but shouldn't panic)
-        assert_eq!(compute_column_count(0, 20, 120), 1);
+    fn test_core_grid_narrow_columns_beat_clipping() {
+        // 40 cells are too few for two comfortable columns, but two 20-wide
+        // ones still show every core.
+        let grid = core_grid(16, 10, 40);
+        assert_eq!((grid.columns, grid.shown), (2, 16));
+    }
+
+    #[test]
+    fn test_core_grid_three_for_many_cores() {
+        // 2 columns: 16 rows needed > 12; 3 columns: 11 rows fit.
+        assert_eq!(core_grid(32, 12, 120).columns, 3);
+    }
+
+    #[test]
+    fn test_core_grid_too_small_shows_what_fits() {
+        // 16 cores, 4 rows, 30 cells: two 15-wide columns of 4 → 7 bars
+        // and the "+9 more" note.
+        let grid = core_grid(16, 4, 30);
+        assert_eq!((grid.columns, grid.rows_per_column, grid.shown), (2, 4, 7));
+    }
+
+    #[test]
+    fn test_core_grid_zero_cores() {
+        assert_eq!(core_grid(0, 20, 120).shown, 0);
     }
 
     #[test]
