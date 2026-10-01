@@ -106,7 +106,8 @@ pub struct AppConfig {
     #[serde(default = "default_docker_socket")]
     pub docker_socket: String,
 
-    /// Whether to group Docker container processes.
+    /// Whether the process list keeps each container's processes together
+    /// (placed where the container's top process ranks).
     #[serde(default)]
     pub docker_grouping: bool,
 

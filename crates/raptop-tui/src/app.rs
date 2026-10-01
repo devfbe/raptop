@@ -2435,12 +2435,72 @@ impl App {
             self.process_state.sort_field,
             self.process_state.sort_direction,
         );
+        if self.config.docker_grouping {
+            procs = group_container_processes(procs, &self.snapshot.containers);
+        }
 
         // Restore selection to the tracked PID's new position
         self.process_state.restore_selection_by_pid(&procs);
 
         procs
     }
+}
+
+/// Pull each container's processes together (`docker_grouping`).
+///
+/// `procs` is already sorted; every container's processes are moved up to
+/// sit right after the first (best-sorted) of them, keeping their order,
+/// so a busy container still ranks where its busiest process does. Host
+/// processes keep their place. Threads go with their process.
+fn group_container_processes(
+    procs: Vec<ProcessSnapshot>,
+    containers: &[raptop_core::models::Container],
+) -> Vec<ProcessSnapshot> {
+    if containers.is_empty() {
+        return procs;
+    }
+    let container_of: std::collections::HashMap<u32, usize> = containers
+        .iter()
+        .enumerate()
+        .flat_map(|(index, container)| container.process_pids.iter().map(move |&pid| (pid, index)))
+        .collect();
+    let group = |proc: &ProcessSnapshot| {
+        container_of
+            .get(&proc.pid)
+            .or_else(|| container_of.get(&proc.tgid))
+            .copied()
+    };
+
+    // Each container's processes in sorted order, collected up front.
+    let mut members: Vec<Vec<ProcessSnapshot>> = vec![Vec::new(); containers.len()];
+    let mut host = Vec::with_capacity(procs.len());
+    // The output order: `None` for the next host process, `Some(container)`
+    // for that container's group, placed where its first member was.
+    let mut order: Vec<Option<usize>> = Vec::with_capacity(procs.len());
+    for proc in procs {
+        match group(&proc) {
+            Some(index) => {
+                if members[index].is_empty() {
+                    order.push(Some(index));
+                }
+                members[index].push(proc);
+            }
+            None => {
+                order.push(None);
+                host.push(proc);
+            }
+        }
+    }
+
+    let mut host = host.into_iter();
+    let mut grouped = Vec::with_capacity(order.len());
+    for slot in order {
+        match slot {
+            None => grouped.extend(host.next()),
+            Some(index) => grouped.append(&mut members[index]),
+        }
+    }
+    grouped
 }
 
 /// Height of a bordered list panel showing `rows` items (border + header +
@@ -3722,6 +3782,78 @@ mod tests {
             app.collector.docker_socket(),
             std::path::Path::new("/srv/docker.sock")
         );
+    }
+
+    fn grouped_proc(pid: u32, cpu: f32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid,
+            tgid: pid,
+            name: format!("p{pid}"),
+            cpu_percent: cpu,
+            ..ProcessSnapshot::default()
+        }
+    }
+
+    fn container_with(id: &str, pids: &[u32]) -> raptop_core::models::Container {
+        raptop_core::models::Container {
+            id: id.to_string(),
+            process_pids: pids.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_group_container_processes_pulls_each_container_together() {
+        let procs = vec![
+            grouped_proc(1, 90.0),  // host
+            grouped_proc(10, 80.0), // container x
+            grouped_proc(2, 70.0),  // host
+            grouped_proc(20, 60.0), // container y
+            grouped_proc(11, 50.0), // container x
+        ];
+        let containers = [container_with("x", &[10, 11]), container_with("y", &[20])];
+        let grouped: Vec<u32> = group_container_processes(procs, &containers)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        // A container's processes follow its first (best-sorted) one.
+        assert_eq!(grouped, [1, 10, 11, 2, 20]);
+    }
+
+    #[test]
+    fn test_group_container_processes_keeps_threads_with_their_process() {
+        let mut thread = grouped_proc(12, 10.0);
+        thread.tgid = 10;
+        let procs = vec![grouped_proc(10, 80.0), grouped_proc(1, 50.0), thread];
+        let grouped: Vec<u32> = group_container_processes(procs, &[container_with("x", &[10])])
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(grouped, [10, 12, 1]);
+    }
+
+    #[test]
+    fn test_docker_grouping_setting_groups_the_process_list() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.apply_config(&AppConfig {
+            docker_grouping: true,
+            ..AppConfig::default()
+        });
+        app.apply_snapshot(SystemSnapshot {
+            processes: vec![
+                grouped_proc(10, 80.0),
+                grouped_proc(1, 70.0),
+                grouped_proc(11, 60.0),
+            ],
+            containers: vec![container_with("x", &[10, 11])],
+            ..SystemSnapshot::default()
+        });
+        let pids: Vec<u32> = app
+            .filter_and_sort_processes()
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(pids, [10, 11, 1]);
     }
 
     #[test]

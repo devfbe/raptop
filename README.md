@@ -301,7 +301,7 @@ sort_direction = "desc"
 export_format = "json"
 export_dir = "/tmp"
 docker_socket = "/var/run/docker.sock"
-docker_grouping = false
+docker_grouping = false              # keep each container's processes together in the process list
 hidden_interfaces = ["lo", "veth*"]  # exact names, or a prefix ending in *
 hidden_mounts = ["/snap", "/boot/efi"] # these mount points and everything below
 ```
