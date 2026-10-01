@@ -338,6 +338,7 @@ impl App {
         self.process_state.sort_direction = config.sort_direction;
         self.set_view(View::from_config_number(config.default_view).unwrap_or_default());
         self.hide_configured_devices();
+        self.collector.set_docker_socket(&config.docker_socket);
     }
 
     /// The settings as they are in effect right now.
@@ -1487,7 +1488,10 @@ impl App {
             F::ShowHeader => self.config.show_header = config.show_header,
             F::ExportFormat => self.config.export_format = config.export_format,
             F::ExportDir => self.config.export_dir.clone_from(&config.export_dir),
-            F::DockerSocket => self.config.docker_socket.clone_from(&config.docker_socket),
+            F::DockerSocket => {
+                self.config.docker_socket.clone_from(&config.docker_socket);
+                self.collector.set_docker_socket(&config.docker_socket);
+            }
             F::DockerGrouping => self.config.docker_grouping = config.docker_grouping,
             F::HiddenInterfaces => {
                 self.config
@@ -3705,6 +3709,19 @@ mod tests {
             .map(|d| d.mount_point.as_str())
             .collect();
         assert_eq!(mounts, ["/"]);
+    }
+
+    #[test]
+    fn test_docker_socket_setting_reaches_the_collector() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.apply_config(&AppConfig {
+            docker_socket: "/srv/docker.sock".to_string(),
+            ..AppConfig::default()
+        });
+        assert_eq!(
+            app.collector.docker_socket(),
+            std::path::Path::new("/srv/docker.sock")
+        );
     }
 
     #[test]

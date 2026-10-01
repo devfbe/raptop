@@ -101,7 +101,8 @@ pub struct AppConfig {
     #[serde(default = "default_export_dir")]
     pub export_dir: String,
 
-    /// Docker socket path.
+    /// Docker API socket queried for container names and images (Podman's
+    /// sockets are tried after it).
     #[serde(default = "default_docker_socket")]
     pub docker_socket: String,
 
@@ -150,7 +151,7 @@ fn default_export_dir() -> String {
     "/tmp".to_string()
 }
 fn default_docker_socket() -> String {
-    "/var/run/docker.sock".to_string()
+    crate::collector::DEFAULT_DOCKER_SOCKET.to_string()
 }
 
 impl Default for AppConfig {

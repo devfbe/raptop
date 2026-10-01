@@ -113,6 +113,9 @@ pub struct SystemCollector {
 
     /// Maximum number of historical data points to retain.
     history_depth: usize,
+
+    /// Docker API socket, tried before the Podman sockets.
+    docker_socket: std::path::PathBuf,
 }
 
 /// Cached metadata for a container obtained from the Docker/Podman socket API.
@@ -235,6 +238,7 @@ impl SystemCollector {
             container_meta_cache: std::collections::HashMap::new(),
             last_refresh: std::time::Instant::now(),
             history_depth,
+            docker_socket: std::path::PathBuf::from(DEFAULT_DOCKER_SOCKET),
         }
     }
 
@@ -300,6 +304,22 @@ impl SystemCollector {
             pressure,
             entropy_avail,
             entropy_pool_size,
+        }
+    }
+
+    /// The Docker API socket queried for container names and images.
+    pub fn docker_socket(&self) -> &std::path::Path {
+        &self.docker_socket
+    }
+
+    /// Query container metadata from `path` instead of
+    /// [`DEFAULT_DOCKER_SOCKET`] (Podman's sockets are still tried after it).
+    pub fn set_docker_socket(&mut self, path: impl Into<std::path::PathBuf>) {
+        let path = path.into();
+        if path != self.docker_socket {
+            self.docker_socket = path;
+            // Names and images came from the old socket; ask the new one.
+            self.container_meta_cache.clear();
         }
     }
 
@@ -1370,7 +1390,10 @@ impl SystemCollector {
                 .keys()
                 .any(|id| !self.container_meta_cache.contains_key(id));
             if needs_refresh {
-                let fresh = query_container_metadata_from_socket();
+                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
+                let sockets =
+                    container_socket_candidates(&self.docker_socket, runtime_dir.as_deref());
+                let fresh = query_container_metadata_from_socket(&sockets);
                 self.container_meta_cache.extend(fresh);
             }
 
@@ -2768,23 +2791,32 @@ fn parse_proc_net_line_from_str(
 
 // ─── Container socket API helpers ──────────────────────────────────────
 
+/// Docker API socket used unless the config names another one.
+pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
+
+/// Sockets to ask for container metadata, in order: the Docker socket,
+/// then rootless Podman (`$XDG_RUNTIME_DIR/podman/podman.sock`, only when
+/// `XDG_RUNTIME_DIR` is set), then root Podman.
+fn container_socket_candidates(
+    docker_socket: &std::path::Path,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+) -> Vec<std::path::PathBuf> {
+    let mut sockets = vec![docker_socket.to_path_buf()];
+    if let Some(dir) = xdg_runtime_dir.filter(|dir| !dir.is_empty()) {
+        sockets.push(std::path::Path::new(dir).join("podman/podman.sock"));
+    }
+    sockets.push(std::path::PathBuf::from("/run/podman/podman.sock"));
+    sockets
+}
+
 /// Query the Docker or Podman socket API for container metadata.
 ///
-/// Tries Docker first (`/var/run/docker.sock`), then rootless Podman
-/// (`$XDG_RUNTIME_DIR/podman/podman.sock`), then root Podman. Returns a
-/// map of full container ID → metadata.
-fn query_container_metadata_from_socket() -> std::collections::HashMap<String, ContainerMeta> {
-    let sockets: Vec<std::path::PathBuf> = vec![
-        std::path::PathBuf::from("/var/run/docker.sock"),
-        // Rootless Podman
-        std::env::var("XDG_RUNTIME_DIR")
-            .map(|dir| std::path::PathBuf::from(dir).join("podman/podman.sock"))
-            .unwrap_or_default(),
-        // Root Podman
-        std::path::PathBuf::from("/run/podman/podman.sock"),
-    ];
-
-    for sock_path in &sockets {
+/// Tries `sockets` in order and returns the first non-empty map of full
+/// container ID → metadata.
+fn query_container_metadata_from_socket(
+    sockets: &[std::path::PathBuf],
+) -> std::collections::HashMap<String, ContainerMeta> {
+    for sock_path in sockets {
         if !sock_path.exists() {
             continue;
         }
@@ -2895,6 +2927,44 @@ fn parse_container_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_container_sockets_try_configured_docker_socket_first() {
+        let sockets = container_socket_candidates(
+            std::path::Path::new("/srv/docker.sock"),
+            Some(std::ffi::OsStr::new("/run/user/1000")),
+        );
+        assert_eq!(
+            sockets,
+            vec![
+                std::path::PathBuf::from("/srv/docker.sock"),
+                std::path::PathBuf::from("/run/user/1000/podman/podman.sock"),
+                std::path::PathBuf::from("/run/podman/podman.sock"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_container_sockets_skip_rootless_podman_without_runtime_dir() {
+        let sockets =
+            container_socket_candidates(std::path::Path::new("/var/run/docker.sock"), None);
+        assert!(!sockets.iter().any(|p| p.as_os_str().is_empty()));
+        assert_eq!(sockets.len(), 2);
+    }
+
+    #[test]
+    fn test_collector_docker_socket_is_configurable() {
+        let mut collector = SystemCollector::new(5);
+        assert_eq!(
+            collector.docker_socket(),
+            std::path::Path::new(DEFAULT_DOCKER_SOCKET)
+        );
+        collector.set_docker_socket("/srv/docker.sock");
+        assert_eq!(
+            collector.docker_socket(),
+            std::path::Path::new("/srv/docker.sock")
+        );
+    }
 
     #[test]
     fn test_collector_creation() {
