@@ -91,7 +91,7 @@ fn test_evil_process_renders_without_control_chars() {
         .filter(|p| p.pid == pid)
         .collect();
     assert_eq!(procs.len(), 1, "spawned process is in the snapshot");
-    let detail = collector.collect_process_detail(pid);
+    let detail = SystemCollector::collect_process_detail(pid);
     let theme = Theme::cyberpunk();
 
     let table = render(200, 8, |frame| {

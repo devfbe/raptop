@@ -87,8 +87,7 @@ fn test_collected_process_strings_have_no_control_chars() {
 #[test]
 fn test_collected_process_detail_has_no_control_chars() {
     let evil = spawn_evil_process("detail");
-    let collector = SystemCollector::new();
-    let detail = collector.collect_process_detail(evil.child.id());
+    let detail = SystemCollector::collect_process_detail(evil.child.id());
 
     assert!(detail.cwd.contains("]0;cwd"), "{:?}", detail.cwd);
     assert!(detail.environ.iter().any(|e| e.starts_with("EVIL=")));

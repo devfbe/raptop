@@ -23,11 +23,12 @@ use raptop_core::{
     history::History,
     models::{
         clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
-        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection,
-        SystemSnapshot,
+        ContainerDetail, CpuTopology, ProcessDetail, ProcessSnapshot, ProcessSortField,
+        SortDirection, SystemSnapshot,
     },
 };
 
+use crate::collector_thread::{run_job, CollectorThread, Done, Job};
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::table_layout::contains_ignore_case;
 use crate::widgets::{
@@ -44,6 +45,21 @@ pub const STARTUP_NOTICE_DURATION: Duration = Duration::from_secs(15);
 
 /// Longest the event loop sleeps before checking for termination signals.
 const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How often the event loop looks for a result while the collector thread
+/// is working.
+const RESULT_CHECK_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Where the snapshots come from.
+enum Collector {
+    /// Collected on the UI thread: before [`App::run`] starts the collector
+    /// thread, and in tests.
+    Inline(Box<SystemCollector>),
+    /// Collected on the collector thread.
+    Thread(CollectorThread),
+    /// Briefly, while the collector moves to its thread.
+    Stopped,
+}
 
 /// Focusable panel within the Dashboard view.
 ///
@@ -154,8 +170,11 @@ impl View {
 /// Owns the system collector, alert engine, theme, and all widget states.
 /// The [`App::run`] method enters the event loop and drives the entire UI.
 pub struct App {
-    /// System data collector (owns sysinfo state + history).
-    collector: SystemCollector,
+    /// Where snapshots come from: the collector, on its own thread once
+    /// [`App::run`] started it.
+    collector: Collector,
+    /// CPU topology, read once with the first snapshot.
+    cpu_topology: Option<CpuTopology>,
     /// Most recent system snapshot.
     snapshot: SystemSnapshot,
     /// Recent values for the graphs, fed with every snapshot.
@@ -292,12 +311,14 @@ impl App {
     ) -> Self {
         let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
+        let cpu_topology = collector.cpu_topology().cloned();
         let mut history = History::new(HISTORY_DEPTH);
         history.record(&snapshot);
         let alert_engine = AlertEngine::default();
 
         Self {
-            collector,
+            collector: Collector::Inline(Box::new(collector)),
+            cpu_topology,
             snapshot,
             history,
             alert_engine,
@@ -361,7 +382,7 @@ impl App {
         self.process_state.sort_direction = config.sort_direction;
         self.set_view(View::from_config_number(config.default_view).unwrap_or_default());
         self.hide_configured_devices();
-        self.collector.set_docker_socket(&config.docker_socket);
+        self.set_docker_socket(&config.docker_socket);
     }
 
     /// The settings as they are in effect right now.
@@ -426,13 +447,85 @@ impl App {
     /// Switch to `view`, doing whatever entering that view requires.
     ///
     /// The cgroup tree is read from sysfs on demand instead of every tick, so
-    /// it has to be refreshed on entry — otherwise the explorer shows
-    /// "Loading cgroup tree..." until the user presses a key.
+    /// it has to be read on entry — otherwise the explorer shows "Loading
+    /// cgroup tree..." until the next refresh. Connections are only listed
+    /// while their view is open, so entering it asks for a snapshot with
+    /// them right away rather than at the next tick.
     fn set_view(&mut self, view: View) {
-        if view == View::CgroupExplorer && self.view != View::CgroupExplorer {
-            self.cgroup_state.refresh();
+        let previous = std::mem::replace(&mut self.view, view);
+        if view == View::CgroupExplorer && previous != View::CgroupExplorer {
+            let root = self.cgroup_state.root().to_string();
+            self.submit(Job::CgroupTree { root });
         }
-        self.view = view;
+        if view == View::Connections
+            && previous != View::Connections
+            && !self.paused
+            && matches!(self.collector, Collector::Thread(_))
+        {
+            self.request_snapshot();
+        }
+    }
+
+    /// Ask for a new snapshot. Returns whether a request went out (not if
+    /// the previous one is still being worked on).
+    fn request_snapshot(&mut self) -> bool {
+        let connections = self.view == View::Connections;
+        self.submit(Job::Snapshot { connections })
+    }
+
+    /// Have `job` done: right away while the collector runs on this thread,
+    /// else by the collector thread (unless a job of its kind is pending).
+    /// Returns whether the job was done or sent.
+    fn submit(&mut self, job: Job) -> bool {
+        let done = match &mut self.collector {
+            Collector::Inline(collector) => run_job(collector, job),
+            Collector::Thread(thread) => return thread.submit(job),
+            Collector::Stopped => return false,
+        };
+        self.take_done(done);
+        true
+    }
+
+    /// Take over the result of a collector job.
+    fn take_done(&mut self, done: Done) {
+        match done {
+            Done::Snapshot(snapshot) => {
+                self.apply_snapshot(*snapshot);
+                self.tick = self.tick.wrapping_add(1);
+            }
+            Done::CgroupTree { tree, read_at } => self.cgroup_state.apply_tree(tree, read_at),
+        }
+    }
+
+    /// The next finished job of the collector thread, if any.
+    fn take_ready(&mut self) -> Option<Done> {
+        match &mut self.collector {
+            Collector::Thread(thread) => thread.try_take(),
+            Collector::Inline(_) | Collector::Stopped => None,
+        }
+    }
+
+    /// Whether the collector thread is working on something for us.
+    fn collector_busy(&self) -> bool {
+        matches!(&self.collector, Collector::Thread(thread) if thread.is_busy())
+    }
+
+    /// Ask a different Docker API socket for container names and images.
+    fn set_docker_socket(&mut self, path: &str) {
+        match &mut self.collector {
+            Collector::Inline(collector) => collector.set_docker_socket(path),
+            Collector::Thread(thread) => thread.set_docker_socket(path.into()),
+            Collector::Stopped => {}
+        }
+    }
+
+    /// Move the collector onto its own thread (if it is not there yet).
+    fn start_collector_thread(&mut self) -> Result<()> {
+        self.collector = match std::mem::replace(&mut self.collector, Collector::Stopped) {
+            Collector::Inline(collector) => Collector::Thread(CollectorThread::spawn(*collector)?),
+            other => other,
+        };
+        Ok(())
     }
 
     /// 🚀 Run the main event loop.
@@ -441,6 +534,7 @@ impl App {
     /// until the user quits.
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         let mut last_tick = Instant::now();
+        self.start_collector_thread()?;
 
         if let Some(enabled) = self.take_mouse_capture_change() {
             crate::terminal::set_mouse_capture(enabled)?;
@@ -452,10 +546,16 @@ impl App {
         loop {
             // Sleep until the next tick or event. Wake up at least every
             // SIGNAL_CHECK_INTERVAL so SIGTERM & co. are noticed even with a
-            // long refresh interval.
+            // long refresh interval, and more often while the collector
+            // thread works, to pick up its result soon.
             let timeout = self.refresh_interval.saturating_sub(last_tick.elapsed());
+            let wake_up = if self.collector_busy() {
+                RESULT_CHECK_INTERVAL
+            } else {
+                SIGNAL_CHECK_INTERVAL
+            };
             let mut changed = false;
-            if event::poll(timeout.min(SIGNAL_CHECK_INTERVAL))? {
+            if event::poll(timeout.min(wake_up))? {
                 changed = self.handle_event(event::read()?);
             }
 
@@ -476,26 +576,20 @@ impl App {
                 changed = true;
             }
 
+            while let Some(done) = self.take_ready() {
+                self.take_done(done);
+                changed = true;
+            }
+
             let tick_due = last_tick.elapsed() >= self.refresh_interval;
             if tick_due {
                 last_tick = Instant::now();
             }
             let wake = Wake::plan(self.paused, tick_due, changed);
-            if wake.collect {
-                // The refresh can be expensive (sysinfo + /proc parsing), so
-                // drain the events that arrived meanwhile right away to keep
-                // Ctrl+C responsive even when it takes hundreds of milliseconds.
-                let snapshot = self.collector.refresh();
-                self.apply_snapshot(snapshot);
-                self.tick = self.tick.wrapping_add(1);
-                while event::poll(Duration::ZERO)? {
-                    self.handle_event(event::read()?);
-                }
-                if self.should_quit {
-                    break;
-                }
-            }
-            if wake.draw {
+            // A requested snapshot redraws when it arrives; drawing now as
+            // well would only show the same numbers twice.
+            let requested = wake.collect && self.request_snapshot();
+            if changed || (wake.draw && !requested) {
                 terminal.draw(|frame| self.draw(frame))?;
             }
         }
@@ -537,11 +631,12 @@ impl App {
     }
 
     /// Re-read data that only the current view needs and that is not part
-    /// of the snapshot: the cgroup tree while the explorer is open (it
-    /// throttles itself).
+    /// of the snapshot: the cgroup tree while the explorer is open, every
+    /// [`cgroup_explorer::CGROUP_REFRESH_INTERVAL`].
     fn refresh_open_views(&mut self, now: Instant) {
-        if self.view == View::CgroupExplorer {
-            self.cgroup_state.refresh_if_due(now);
+        if self.view == View::CgroupExplorer && self.cgroup_state.is_due(now) {
+            let root = self.cgroup_state.root().to_string();
+            self.submit(Job::CgroupTree { root });
         }
     }
 
@@ -805,7 +900,7 @@ impl App {
                 {
                     let sorted_procs = self.filter_and_sort_processes();
                     if let Some(pid) = self.selected_process_pid(&sorted_procs) {
-                        let detail = self.collector.collect_process_detail(pid);
+                        let detail = SystemCollector::collect_process_detail(pid);
                         self.selected_process_detail = Some(detail);
                         self.process_detail_state.reset();
                         self.previous_view = Some(self.view);
@@ -827,7 +922,7 @@ impl App {
                         .docker_state
                         .selected_container_id(&self.snapshot.containers)
                     {
-                        let detail = self.collector.collect_container_detail(
+                        let detail = SystemCollector::collect_container_detail(
                             &cid,
                             &self.snapshot.containers,
                             &self.snapshot.processes,
@@ -1541,7 +1636,7 @@ impl App {
             F::ExportDir => self.config.export_dir.clone_from(&config.export_dir),
             F::DockerSocket => {
                 self.config.docker_socket.clone_from(&config.docker_socket);
-                self.collector.set_docker_socket(&config.docker_socket);
+                self.set_docker_socket(&config.docker_socket);
             }
             F::DockerGrouping => self.config.docker_grouping = config.docker_grouping,
             F::HiddenInterfaces => {
@@ -1689,7 +1784,7 @@ impl App {
             self.history.idle(),
             self.history.iowait(),
             self.history.steal(),
-            self.collector.cpu_topology(),
+            self.cpu_topology.as_ref(),
             self.show_cpu_idle,
         );
 
@@ -1701,7 +1796,7 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.snapshot.cpu,
-            self.collector.cpu_topology(),
+            self.cpu_topology.as_ref(),
         );
 
         // Right column: Process table (top), Disks + Network (bottom)
@@ -1835,7 +1930,7 @@ impl App {
                     cpu_cols[0],
                     &self.theme,
                     &self.snapshot.cpu,
-                    self.collector.cpu_topology(),
+                    self.cpu_topology.as_ref(),
                 );
 
                 cpu::render_cpu_charts_borderless(
@@ -1895,7 +1990,7 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.snapshot.cpu,
-            self.collector.cpu_topology(),
+            self.cpu_topology.as_ref(),
         );
 
         self.network_area = row4_cols[1];
@@ -1923,7 +2018,7 @@ impl App {
             self.history.idle(),
             self.history.iowait(),
             self.history.steal(),
-            self.collector.cpu_topology(),
+            self.cpu_topology.as_ref(),
             self.show_cpu_idle,
         );
     }
@@ -2116,7 +2211,7 @@ impl App {
             &self.theme,
             &self.snapshot.sensors,
             &self.snapshot.cpu,
-            self.collector.cpu_topology(),
+            self.cpu_topology.as_ref(),
             &self.snapshot.batteries,
             &self.snapshot.fans,
             &self.snapshot.pressure,
@@ -3745,6 +3840,49 @@ mod tests {
         );
     }
 
+    /// Feed `app` the collector thread's results until `until` holds.
+    fn wait_for_collector(app: &mut App, until: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !until(app) {
+            assert!(
+                Instant::now() < deadline,
+                "the collector thread did not answer"
+            );
+            match app.take_ready() {
+                Some(done) => app.take_done(done),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    #[test]
+    fn test_snapshots_from_the_collector_thread_go_through_apply_snapshot() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.start_collector_thread()
+            .expect("spawn the collector thread");
+        let generation = app.snapshot_generation;
+        assert!(app.request_snapshot());
+        assert!(app.collector_busy());
+        assert!(!app.request_snapshot(), "one snapshot at a time");
+        wait_for_collector(&mut app, |app| app.snapshot_generation != generation);
+        assert_eq!(app.snapshot_generation, generation.wrapping_add(1));
+        assert!(!app.collector_busy());
+    }
+
+    #[test]
+    fn test_cgroup_tree_is_read_on_the_collector_thread() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("system.slice")).expect("mkdir");
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.cgroup_state = cgroup_explorer::CgroupExplorerState::with_root(root.path());
+        app.start_collector_thread()
+            .expect("spawn the collector thread");
+
+        app.set_view(View::CgroupExplorer);
+        wait_for_collector(&mut app, |app| app.cgroup_state.loaded);
+        assert_eq!(app.cgroup_state.tree.children[0].name, "system.slice");
+    }
+
     #[test]
     fn test_open_cgroup_explorer_keeps_refreshing() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
@@ -3975,8 +4113,11 @@ mod tests {
             docker_socket: "/srv/docker.sock".to_string(),
             ..AppConfig::default()
         });
+        let Collector::Inline(collector) = &app.collector else {
+            panic!("tests collect inline");
+        };
         assert_eq!(
-            app.collector.docker_socket(),
+            collector.docker_socket(),
             std::path::Path::new("/srv/docker.sock")
         );
     }

@@ -888,7 +888,7 @@ impl SystemCollector {
     /// other deep details. Text fields that cannot be read say why:
     /// `"(not visible without root)"` when access was denied (EACCES/EPERM),
     /// `"(not available)"` otherwise (e.g. the process has exited).
-    pub fn collect_process_detail(&self, pid: u32) -> ProcessDetail {
+    pub fn collect_process_detail(pid: u32) -> ProcessDetail {
         Self::process_detail_at(std::path::Path::new("/proc"), pid)
     }
 
@@ -1044,7 +1044,6 @@ impl SystemCollector {
     /// limits and counters (memory, CPU, PIDs — v2 or v1) and lists its
     /// processes. Whatever cannot be read is left `None`.
     pub fn collect_container_detail(
-        &self,
         container_id: &str,
         containers: &[Container],
         processes: &[ProcessSnapshot],

@@ -42,6 +42,7 @@
 //! ```
 
 pub mod app;
+mod collector_thread;
 pub mod terminal;
 pub mod theme;
 pub mod widgets;

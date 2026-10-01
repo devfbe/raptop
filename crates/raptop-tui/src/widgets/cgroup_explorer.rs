@@ -122,43 +122,59 @@ impl CgroupExplorerState {
         self.last_refresh
     }
 
+    /// The cgroup2 mount the tree is read from, for [`read_cgroup_tree`].
+    pub fn root(&self) -> &str {
+        &self.root
+    }
+
     /// Re-read the cgroup tree now.
     pub fn refresh(&mut self) {
         self.refresh_at(Instant::now());
     }
 
+    /// Whether [`CGROUP_REFRESH_INTERVAL`] has passed since the last reading
+    /// (`now` is the current time), or there was none yet.
+    pub fn is_due(&self, now: Instant) -> bool {
+        self.last_refresh
+            .is_none_or(|last| now.saturating_duration_since(last) >= CGROUP_REFRESH_INTERVAL)
+    }
+
     /// Re-read the tree if [`CGROUP_REFRESH_INTERVAL`] has passed since the
     /// last reading (`now` is the current time). Returns whether it did.
     pub fn refresh_if_due(&mut self, now: Instant) -> bool {
-        let due = self
-            .last_refresh
-            .is_none_or(|last| now.saturating_duration_since(last) >= CGROUP_REFRESH_INTERVAL);
+        let due = self.is_due(now);
         if due {
             self.refresh_at(now);
         }
         due
     }
 
-    /// Re-read the tree, taking `now` as the time of the reading: CPU rates
-    /// are the usage since the previous reading divided by the time between.
+    /// Re-read the tree, taking `now` as the time of the reading.
     pub fn refresh_at(&mut self, now: Instant) {
+        let tree = read_cgroup_tree(&self.root);
+        self.apply_tree(tree, now);
+    }
+
+    /// Take over a `tree` read (by [`read_cgroup_tree`]) at `read_at`: CPU
+    /// rates are the usage since the previous reading divided by the time
+    /// between.
+    pub fn apply_tree(&mut self, mut tree: CgroupNode, read_at: Instant) {
         // Keep the cursor on the same cgroup, not the same row: cgroups come
         // and go, and the rows shift with them.
         let selected_path = flatten_tree(&self.tree, &self.expanded)
             .get(self.selected)
             .map(|(_, node)| node.path.clone());
 
-        let mut tree = build_cgroup_tree(&self.root, 0);
         let elapsed = self
             .last_refresh
-            .map(|last| now.saturating_duration_since(last))
+            .map(|last| read_at.saturating_duration_since(last))
             .filter(|elapsed| !elapsed.is_zero());
         let mut usage = HashMap::with_capacity(self.previous_usage.len());
         apply_cpu_rates(&mut tree, &self.previous_usage, elapsed, &mut usage);
 
         self.tree = tree;
         self.previous_usage = usage;
-        self.last_refresh = Some(now);
+        self.last_refresh = Some(read_at);
         self.loaded = true;
 
         if let Some(path) = selected_path {
@@ -247,6 +263,12 @@ fn apply_cpu_rates(
     for child in &mut node.children {
         apply_cpu_rates(child, previous, elapsed, usage);
     }
+}
+
+/// Read the whole cgroup tree under the cgroup2 mount `root` — a few
+/// hundred small sysfs reads, so best done off the UI thread.
+pub fn read_cgroup_tree(root: &str) -> CgroupNode {
+    build_cgroup_tree(root, 0)
 }
 
 /// Recursively build a cgroup tree node from the filesystem.
