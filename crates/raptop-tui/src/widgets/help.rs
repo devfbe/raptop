@@ -301,7 +301,9 @@ fn entry_lines<'a>(theme: &Theme, entries: &[HelpEntry]) -> Vec<Line<'a>> {
 /// has to follow the layout or the user can scroll into empty space. Takes the
 /// terminal width and applies the same popup geometry as [`render_help`].
 pub fn help_line_count_for_width(width: u16) -> u16 {
-    let popup_width = width * POPUP_WIDTH_PERCENT / 100;
+    // In u32: `width * 70` overflows a u16 from 937 columns on. The result
+    // is at most `width`, so it fits back into a u16.
+    let popup_width = (u32::from(width) * u32::from(POPUP_WIDTH_PERCENT) / 100) as u16;
     let column_count = column_count_for_width(popup_width.saturating_sub(2));
     let tallest = balance_columns(section_blocks(help_entries()), column_count)
         .iter()
@@ -416,6 +418,14 @@ mod tests {
         let flat = balance_columns(section_blocks(entries.clone()), 1);
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[0].len(), entries.len());
+    }
+
+    #[test]
+    fn test_help_line_count_on_very_wide_terminals_does_not_overflow() {
+        // 937 * 70 no longer fits a u16.
+        for width in [936, 937, 2000, u16::MAX] {
+            assert!(help_line_count_for_width(width) > 2, "width {width}");
+        }
     }
 
     #[test]
