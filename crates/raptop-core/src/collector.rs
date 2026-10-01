@@ -16,6 +16,7 @@ mod battery;
 mod cgroup;
 mod containers;
 mod disks;
+mod topology;
 
 use std::collections::VecDeque;
 
@@ -29,12 +30,15 @@ use disks::DiskTracker;
 pub use disks::{compute_disk_io_rate, normalize_disk_name};
 
 use crate::models::{
-    BatterySnapshot, CgroupEntry, Container, ContainerDetail, CoreTopology, CoreType,
-    CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology, DiskSnapshot, FanSnapshot, LoadAverage,
-    MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
-    NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
-    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
+    BatterySnapshot, CgroupEntry, Container, ContainerDetail, CpuCoreSnapshot, CpuSnapshot,
+    CpuTimes, CpuTopology, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion,
+    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
+    ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
+    SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
 };
+
+/// Where the kernel describes the CPUs.
+const CPU_SYSFS_ROOT: &str = "/sys/devices/system/cpu";
 
 /// Where the kernel lists power supplies.
 const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
@@ -188,7 +192,8 @@ impl SystemCollector {
 
         // Collect topology once (static data, doesn't change at runtime).
         if self.cpu_topology.is_none() {
-            self.cpu_topology = Self::collect_cpu_topology(system_info.logical_cpu_count);
+            self.cpu_topology =
+                topology::collect_cpu_topology(std::path::Path::new(CPU_SYSFS_ROOT));
         }
 
         let cpu = self.collect_cpu();
@@ -257,263 +262,6 @@ impl SystemCollector {
     /// running inside a container, or non-Linux platform).
     pub fn cpu_topology(&self) -> Option<&CpuTopology> {
         self.cpu_topology.as_ref()
-    }
-
-    // ─── CPU Topology collection ─────────────────────────────────────
-
-    /// Collect CPU topology from `/sys/devices/system/cpu/cpuN/`.
-    ///
-    /// Parses core IDs, package IDs, SMT siblings, cache sizes, and
-    /// detects P/E core types via frequency clustering. Returns `None`
-    /// if sysfs is inaccessible or parsing fails for any CPU.
-    fn collect_cpu_topology(logical_cpu_count: usize) -> Option<CpuTopology> {
-        if logical_cpu_count == 0 {
-            return None;
-        }
-
-        let mut cores = Vec::with_capacity(logical_cpu_count);
-
-        for cpu_id in 0..logical_cpu_count {
-            let base = format!("/sys/devices/system/cpu/cpu{cpu_id}");
-
-            // ─── topology/core_id ─────────────────────────────
-            let core_id = Self::read_sysfs_u32(&format!("{base}/topology/core_id"))?;
-
-            // ─── topology/physical_package_id ──────────────────
-            let package_id = Self::read_sysfs_u32(&format!("{base}/topology/physical_package_id"))?;
-
-            // ─── topology/thread_siblings_list ─────────────────
-            let siblings_str =
-                std::fs::read_to_string(format!("{base}/topology/thread_siblings_list")).ok()?;
-            let smt_siblings = Self::parse_cpu_list(siblings_str.trim());
-
-            let is_smt_primary = smt_siblings.first().copied() == Some(cpu_id);
-
-            // ─── Cache sizes (L2, L3) ─────────────────────────
-            let (l2_size_kb, l3_size_kb) = Self::parse_cache_sizes(&base);
-
-            cores.push(CoreTopology {
-                logical_id: cpu_id,
-                physical_core_id: core_id,
-                package_id,
-                core_type: CoreType::Unknown, // determined below
-                smt_siblings,
-                is_smt_primary,
-                l2_size_kb,
-                l3_size_kb,
-            });
-        }
-
-        // ─── Detect P/E core types via frequency clustering ───
-        Self::detect_core_types(&mut cores);
-
-        // ─── Compute summary fields ───────────────────────────
-        let is_hybrid = cores.iter().any(|c| c.core_type == CoreType::Performance)
-            && cores.iter().any(|c| c.core_type == CoreType::Efficiency);
-
-        // Count distinct physical cores per type
-        let mut p_physical = std::collections::HashSet::new();
-        let mut e_physical = std::collections::HashSet::new();
-        for c in &cores {
-            let key = (c.package_id, c.physical_core_id);
-            match c.core_type {
-                CoreType::Performance => {
-                    p_physical.insert(key);
-                }
-                CoreType::Efficiency => {
-                    e_physical.insert(key);
-                }
-                CoreType::Unknown => {}
-            }
-        }
-
-        // Total L3: take the max seen across all cores (usually one shared value)
-        let total_l3_kb = cores.iter().map(|c| c.l3_size_kb).max().unwrap_or(0);
-
-        // ─── Build sorted_indices ─────────────────────────────
-        // P-cores first (SMT pairs together, sorted by physical core ID),
-        // then E-cores, then Unknown.
-        let mut sorted_indices: Vec<usize> = (0..cores.len()).collect();
-        sorted_indices.sort_by(|&a, &b| {
-            let ca = &cores[a];
-            let cb = &cores[b];
-            // Primary sort: core type (P < E < Unknown)
-            let type_ord = |ct: &CoreType| -> u8 {
-                match ct {
-                    CoreType::Performance => 0,
-                    CoreType::Efficiency => 1,
-                    CoreType::Unknown => 2,
-                }
-            };
-            type_ord(&ca.core_type)
-                .cmp(&type_ord(&cb.core_type))
-                // Secondary: package_id
-                .then(ca.package_id.cmp(&cb.package_id))
-                // Tertiary: physical core ID (keeps SMT siblings adjacent)
-                .then(ca.physical_core_id.cmp(&cb.physical_core_id))
-                // Quaternary: logical ID (primary thread first)
-                .then(ca.logical_id.cmp(&cb.logical_id))
-        });
-
-        Some(CpuTopology {
-            cores,
-            is_hybrid,
-            p_core_count: p_physical.len(),
-            e_core_count: e_physical.len(),
-            total_l3_kb,
-            sorted_indices,
-        })
-    }
-
-    /// Read a single u32 from a sysfs file. Returns `None` on any failure.
-    fn read_sysfs_u32(path: &str) -> Option<u32> {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-    }
-
-    /// Parse a CPU list like "0-3,8-11" or "0,2,4" into a Vec of CPU indices.
-    fn parse_cpu_list(s: &str) -> Vec<usize> {
-        let mut result = Vec::new();
-        for part in s.split(',') {
-            let part = part.trim();
-            if let Some((start_s, end_s)) = part.split_once('-') {
-                if let (Ok(start), Ok(end)) = (start_s.parse::<usize>(), end_s.parse::<usize>()) {
-                    result.extend(start..=end);
-                }
-            } else if let Ok(id) = part.parse::<usize>() {
-                result.push(id);
-            }
-        }
-        result
-    }
-
-    /// Parse L2 and L3 cache sizes from `/sys/devices/system/cpu/cpuN/cache/indexM/`.
-    ///
-    /// Returns `(l2_size_kb, l3_size_kb)`. Defaults to 0 if not found.
-    fn parse_cache_sizes(cpu_base: &str) -> (u32, u32) {
-        let mut l2_kb: u32 = 0;
-        let mut l3_kb: u32 = 0;
-
-        let cache_dir = format!("{cpu_base}/cache");
-        let Ok(entries) = std::fs::read_dir(&cache_dir) else {
-            return (0, 0);
-        };
-
-        for entry in entries.flatten() {
-            let idx_path = entry.path();
-            let level_str = std::fs::read_to_string(idx_path.join("level")).unwrap_or_default();
-            let level: u32 = level_str.trim().parse().unwrap_or(0);
-
-            if level != 2 && level != 3 {
-                continue;
-            }
-
-            let size_str = std::fs::read_to_string(idx_path.join("size")).unwrap_or_default();
-            let size_str = size_str.trim();
-            // Format: "512K", "12288K", "32M", etc.
-            let size_kb = Self::parse_cache_size_str(size_str);
-
-            match level {
-                2 => l2_kb = l2_kb.max(size_kb),
-                3 => l3_kb = l3_kb.max(size_kb),
-                _ => {}
-            }
-        }
-
-        (l2_kb, l3_kb)
-    }
-
-    /// Parse a cache size string like "512K" or "12M" into KiB.
-    fn parse_cache_size_str(s: &str) -> u32 {
-        let s = s.trim();
-        if s.is_empty() {
-            return 0;
-        }
-        if let Some(num_str) = s.strip_suffix('K') {
-            num_str.trim().parse::<u32>().unwrap_or(0)
-        } else if let Some(num_str) = s.strip_suffix('M') {
-            num_str.trim().parse::<u32>().unwrap_or(0) * 1024
-        } else if let Some(num_str) = s.strip_suffix('G') {
-            num_str.trim().parse::<u32>().unwrap_or(0) * 1024 * 1024
-        } else {
-            // No suffix: assume bytes, convert to KiB
-            s.parse::<u32>().unwrap_or(0) / 1024
-        }
-    }
-
-    /// Detect P/E core types by clustering cores based on max frequency.
-    ///
-    /// Strategy:
-    /// 1. Read `cpufreq/scaling_max_freq` for each physical core.
-    /// 2. Fallback: `acpi_cppc/highest_perf` if cpufreq is unavailable.
-    /// 3. Cluster by max frequency. If the difference between the highest
-    ///    and lowest cluster is < 15%, treat all cores as homogeneous.
-    /// 4. Highest cluster = Performance, lower = Efficiency.
-    fn detect_core_types(cores: &mut [CoreTopology]) {
-        // Collect max frequency per physical core (deduplicated by core_id+package_id).
-        // We only need one logical thread per physical core for frequency comparison.
-        let mut freq_map: std::collections::HashMap<(u32, u32), u64> =
-            std::collections::HashMap::new();
-
-        for core in cores.iter() {
-            let key = (core.package_id, core.physical_core_id);
-            if freq_map.contains_key(&key) {
-                continue;
-            }
-            let base = format!("/sys/devices/system/cpu/cpu{}", core.logical_id);
-
-            // Try cpufreq/scaling_max_freq first (in kHz)
-            let freq = std::fs::read_to_string(format!("{base}/cpufreq/scaling_max_freq"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                // Fallback: acpi_cppc/highest_perf (abstract performance units)
-                .or_else(|| {
-                    std::fs::read_to_string(format!("{base}/acpi_cppc/highest_perf"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                });
-
-            if let Some(f) = freq {
-                freq_map.insert(key, f);
-            }
-        }
-
-        if freq_map.is_empty() {
-            return; // Can't determine types, leave as Unknown
-        }
-
-        let max_freq = *freq_map.values().max().unwrap();
-        let min_freq = *freq_map.values().min().unwrap();
-
-        // If the difference between max and min frequency is < 15%,
-        // treat all cores as homogeneous (Unknown).
-        if max_freq == 0 || ((max_freq - min_freq) as f64 / max_freq as f64) < 0.15 {
-            return; // homogeneous
-        }
-
-        // Use midpoint as threshold between P and E clusters.
-        let threshold = (max_freq + min_freq) / 2;
-
-        // Build a map of physical core -> core type.
-        let mut type_map: std::collections::HashMap<(u32, u32), CoreType> =
-            std::collections::HashMap::new();
-        for (&key, &freq) in &freq_map {
-            let core_type = if freq >= threshold {
-                CoreType::Performance
-            } else {
-                CoreType::Efficiency
-            };
-            type_map.insert(key, core_type);
-        }
-
-        // Apply to all logical cores (including SMT siblings).
-        for core in cores.iter_mut() {
-            let key = (core.package_id, core.physical_core_id);
-            if let Some(&ct) = type_map.get(&key) {
-                core.core_type = ct;
-            }
-        }
     }
 
     // ─── Private collection methods ───────────────────────────────────
@@ -2222,120 +1970,6 @@ mod tests {
         let snapshot = collector.refresh();
         let json = serde_json::to_string(&snapshot);
         assert!(json.is_ok());
-    }
-
-    // ─── CPU topology helper tests ───────────────────────────────────
-
-    #[test]
-    fn test_parse_cpu_list_range() {
-        assert_eq!(SystemCollector::parse_cpu_list("0-3"), vec![0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn test_parse_cpu_list_comma_separated() {
-        assert_eq!(SystemCollector::parse_cpu_list("0,2,4"), vec![0, 2, 4]);
-    }
-
-    #[test]
-    fn test_parse_cpu_list_mixed() {
-        assert_eq!(
-            SystemCollector::parse_cpu_list("0-3,8-11"),
-            vec![0, 1, 2, 3, 8, 9, 10, 11]
-        );
-    }
-
-    #[test]
-    fn test_parse_cpu_list_single() {
-        assert_eq!(SystemCollector::parse_cpu_list("7"), vec![7]);
-    }
-
-    #[test]
-    fn test_parse_cpu_list_empty() {
-        assert!(SystemCollector::parse_cpu_list("").is_empty());
-    }
-
-    #[test]
-    fn test_parse_cpu_list_whitespace() {
-        assert_eq!(
-            SystemCollector::parse_cpu_list(" 0 , 2 , 4 "),
-            vec![0, 2, 4]
-        );
-    }
-
-    #[test]
-    fn test_parse_cpu_list_single_range_element() {
-        assert_eq!(SystemCollector::parse_cpu_list("5-5"), vec![5]);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_kib() {
-        assert_eq!(SystemCollector::parse_cache_size_str("512K"), 512);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_mib() {
-        assert_eq!(SystemCollector::parse_cache_size_str("12M"), 12 * 1024);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_gib() {
-        assert_eq!(SystemCollector::parse_cache_size_str("1G"), 1024 * 1024);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_empty() {
-        assert_eq!(SystemCollector::parse_cache_size_str(""), 0);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_no_suffix_bytes() {
-        // No suffix: assume bytes, convert to KiB
-        assert_eq!(SystemCollector::parse_cache_size_str("2048"), 2);
-    }
-
-    #[test]
-    fn test_parse_cache_size_str_whitespace() {
-        assert_eq!(SystemCollector::parse_cache_size_str("  256K  "), 256);
-    }
-
-    #[test]
-    fn test_detect_core_types_homogeneous() {
-        // All cores at the same frequency → should stay Unknown
-        let mut cores = vec![
-            CoreTopology {
-                logical_id: 0,
-                physical_core_id: 0,
-                package_id: 0,
-                core_type: CoreType::Unknown,
-                smt_siblings: vec![0, 1],
-                is_smt_primary: true,
-                l2_size_kb: 512,
-                l3_size_kb: 12288,
-            },
-            CoreTopology {
-                logical_id: 1,
-                physical_core_id: 0,
-                package_id: 0,
-                core_type: CoreType::Unknown,
-                smt_siblings: vec![0, 1],
-                is_smt_primary: false,
-                l2_size_kb: 512,
-                l3_size_kb: 12288,
-            },
-        ];
-        // detect_core_types reads from sysfs, which won't exist in test.
-        // It should return without modifying cores (no frequency data → stays Unknown).
-        SystemCollector::detect_core_types(&mut cores);
-        assert_eq!(cores[0].core_type, CoreType::Unknown);
-        assert_eq!(cores[1].core_type, CoreType::Unknown);
-    }
-
-    #[test]
-    fn test_detect_core_types_empty_cores() {
-        let mut cores: Vec<CoreTopology> = Vec::new();
-        // Should not panic on empty input.
-        SystemCollector::detect_core_types(&mut cores);
-        assert!(cores.is_empty());
     }
 
     #[test]
