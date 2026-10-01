@@ -523,6 +523,16 @@ impl App {
         // A tagged process that exited must not pass its tag on to the
         // next process that happens to get the same PID.
         self.process_state.prune_tags(&self.snapshot.processes);
+        self.refresh_open_views(Instant::now());
+    }
+
+    /// Re-read data that only the current view needs and that is not part
+    /// of the snapshot: the cgroup tree while the explorer is open (it
+    /// throttles itself).
+    fn refresh_open_views(&mut self, now: Instant) {
+        if self.view == View::CgroupExplorer {
+            self.cgroup_state.refresh_if_due(now);
+        }
     }
 
     /// Drop the network interfaces and mounts the config hides from the
@@ -3726,6 +3736,28 @@ mod tests {
         assert!(
             app.cgroup_state.loaded,
             "cgroup tree should be loaded on entry, not on the next keypress"
+        );
+    }
+
+    #[test]
+    fn test_open_cgroup_explorer_keeps_refreshing() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::CgroupExplorer);
+        let first = app.cgroup_state.last_refresh().expect("loaded on entry");
+
+        app.refresh_open_views(first + cgroup_explorer::CGROUP_REFRESH_INTERVAL);
+        assert!(
+            app.cgroup_state.last_refresh() > Some(first),
+            "the tree is re-read while the view is open"
+        );
+
+        let second = app.cgroup_state.last_refresh();
+        app.set_view(View::Cpu);
+        app.refresh_open_views(first + 10 * cgroup_explorer::CGROUP_REFRESH_INTERVAL);
+        assert_eq!(
+            app.cgroup_state.last_refresh(),
+            second,
+            "not while it is closed"
         );
     }
 

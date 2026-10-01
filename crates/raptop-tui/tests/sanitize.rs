@@ -113,19 +113,17 @@ fn test_evil_process_renders_without_control_chars() {
 fn test_cgroup_explorer_renders_evil_names_without_control_chars() {
     let evil_name = "evil\x1b]0;x\x07.scope";
     let evil_path = format!("/sys/fs/cgroup/{evil_name}");
-    let mut state = cgroup_explorer::CgroupExplorerState {
-        tree: cgroup_explorer::CgroupNode {
-            name: "cgroup".into(),
-            path: "/sys/fs/cgroup".into(),
-            children: vec![cgroup_explorer::CgroupNode {
-                name: evil_name.into(),
-                path: evil_path,
-                depth: 1,
-                ..Default::default()
-            }],
+    let mut state = cgroup_explorer::CgroupExplorerState::default();
+    state.loaded = true;
+    state.tree = cgroup_explorer::CgroupNode {
+        name: "cgroup".into(),
+        path: "/sys/fs/cgroup".into(),
+        children: vec![cgroup_explorer::CgroupNode {
+            name: evil_name.into(),
+            path: evil_path,
+            depth: 1,
             ..Default::default()
-        },
-        loaded: true,
+        }],
         ..Default::default()
     };
     // Select the evil child so the detail pane shows its name and path.

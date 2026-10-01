@@ -4,7 +4,15 @@
 //! Reads the live cgroup tree from `/sys/fs/cgroup/` and renders it
 //! as an interactive, collapsible tree with resource usage statistics.
 //!
+//! The tree is re-read every [`CGROUP_REFRESH_INTERVAL`] while the view is
+//! open, so the numbers stay current; CPU usage is shown as a rate over the
+//! time between two readings.
+//!
 //! Accessed via key `9` or the `View::CgroupExplorer` view.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use raptop_core::sanitize::sanitize_display;
 use ratatui::{
@@ -37,8 +45,11 @@ pub struct CgroupNode {
     pub memory_current: u64,
     /// Memory limit in bytes (from memory.max, 0 = unlimited).
     pub memory_max: u64,
-    /// CPU usage in microseconds (from cpu.stat "usage_usec").
+    /// CPU usage in microseconds (from cpu.stat "usage_usec"), cumulative.
     pub cpu_usage_usec: u64,
+    /// CPU usage between the last two readings, in percent of one CPU.
+    /// `None` until there are two readings.
+    pub cpu_percent: Option<f64>,
     /// Cgroup controllers enabled (from cgroup.controllers).
     pub controllers: String,
     /// Children nodes (sub-cgroups), sorted by name.
@@ -64,13 +75,34 @@ pub struct CgroupExplorerState {
     pub visible_count: usize,
     /// Whether the tree has been loaded at least once.
     pub loaded: bool,
+    /// The cgroup2 mount the tree is read from.
+    root: String,
+    /// When the tree was last read.
+    last_refresh: Option<Instant>,
+    /// `cpu_usage_usec` of every cgroup at the last reading, by path.
+    previous_usage: HashMap<String, u64>,
 }
+
+/// How often the open explorer re-reads the cgroup tree. Walking the whole
+/// hierarchy is a few hundred small file reads, so not on every tick.
+pub const CGROUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Where the cgroup v2 hierarchy is mounted.
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 
 impl Default for CgroupExplorerState {
     fn default() -> Self {
+        Self::with_root(Path::new(CGROUP_ROOT))
+    }
+}
+
+impl CgroupExplorerState {
+    /// An explorer for the cgroup2 hierarchy mounted at `root`.
+    pub fn with_root(root: &Path) -> Self {
+        let root = root.to_string_lossy().into_owned();
         let mut expanded = std::collections::HashSet::new();
         // Root is always expanded
-        expanded.insert("/sys/fs/cgroup".to_string());
+        expanded.insert(root.clone());
 
         Self {
             tree: CgroupNode::default(),
@@ -79,15 +111,62 @@ impl Default for CgroupExplorerState {
             scroll_offset: 0,
             visible_count: 0,
             loaded: false,
+            root,
+            last_refresh: None,
+            previous_usage: HashMap::new(),
         }
     }
-}
 
-impl CgroupExplorerState {
-    /// Refresh the cgroup tree by scanning `/sys/fs/cgroup/`.
+    /// When the tree was last read, if ever.
+    pub fn last_refresh(&self) -> Option<Instant> {
+        self.last_refresh
+    }
+
+    /// Re-read the cgroup tree now.
     pub fn refresh(&mut self) {
-        self.tree = build_cgroup_tree("/sys/fs/cgroup", 0);
+        self.refresh_at(Instant::now());
+    }
+
+    /// Re-read the tree if [`CGROUP_REFRESH_INTERVAL`] has passed since the
+    /// last reading (`now` is the current time). Returns whether it did.
+    pub fn refresh_if_due(&mut self, now: Instant) -> bool {
+        let due = self
+            .last_refresh
+            .is_none_or(|last| now.saturating_duration_since(last) >= CGROUP_REFRESH_INTERVAL);
+        if due {
+            self.refresh_at(now);
+        }
+        due
+    }
+
+    /// Re-read the tree, taking `now` as the time of the reading: CPU rates
+    /// are the usage since the previous reading divided by the time between.
+    pub fn refresh_at(&mut self, now: Instant) {
+        // Keep the cursor on the same cgroup, not the same row: cgroups come
+        // and go, and the rows shift with them.
+        let selected_path = flatten_tree(&self.tree, &self.expanded)
+            .get(self.selected)
+            .map(|(_, node)| node.path.clone());
+
+        let mut tree = build_cgroup_tree(&self.root, 0);
+        let elapsed = self
+            .last_refresh
+            .map(|last| now.saturating_duration_since(last))
+            .filter(|elapsed| !elapsed.is_zero());
+        let mut usage = HashMap::with_capacity(self.previous_usage.len());
+        apply_cpu_rates(&mut tree, &self.previous_usage, elapsed, &mut usage);
+
+        self.tree = tree;
+        self.previous_usage = usage;
+        self.last_refresh = Some(now);
         self.loaded = true;
+
+        if let Some(path) = selected_path {
+            let flat = flatten_tree(&self.tree, &self.expanded);
+            if let Some(index) = flat.iter().position(|(_, node)| node.path == path) {
+                self.selected = index;
+            }
+        }
     }
 
     /// Move selection up by one row.
@@ -133,7 +212,7 @@ impl CgroupExplorerState {
     /// Collapse all nodes (except root).
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
-        self.expanded.insert("/sys/fs/cgroup".to_string());
+        self.expanded.insert(self.root.clone());
         self.selected = 0;
         self.scroll_offset = 0;
     }
@@ -149,6 +228,26 @@ impl CgroupExplorerState {
 }
 
 // ─── Tree building (reads /sys/fs/cgroup/) ───────────────────────────
+
+/// Fill in every node's [`CgroupNode::cpu_percent`] from its usage now and
+/// at the previous reading (`previous`, by path) `elapsed` ago, and record
+/// the usage now in `usage` for the next round.
+fn apply_cpu_rates(
+    node: &mut CgroupNode,
+    previous: &HashMap<String, u64>,
+    elapsed: Option<Duration>,
+    usage: &mut HashMap<String, u64>,
+) {
+    node.cpu_percent = elapsed.and_then(|elapsed| {
+        let before = *previous.get(&node.path)?;
+        let used_usec = node.cpu_usage_usec.checked_sub(before)?;
+        Some(used_usec as f64 / elapsed.as_micros() as f64 * 100.0)
+    });
+    usage.insert(node.path.clone(), node.cpu_usage_usec);
+    for child in &mut node.children {
+        apply_cpu_rates(child, previous, elapsed, usage);
+    }
+}
 
 /// Recursively build a cgroup tree node from the filesystem.
 fn build_cgroup_tree(path: &str, depth: usize) -> CgroupNode {
@@ -185,6 +284,7 @@ fn build_cgroup_tree(path: &str, depth: usize) -> CgroupNode {
         memory_current,
         memory_max,
         cpu_usage_usec,
+        cpu_percent: None,
         controllers,
         children,
         depth,
@@ -412,6 +512,12 @@ pub fn render_cgroup_explorer(
             String::new()
         };
 
+        // CPU right now, when the cgroup is using any
+        let cpu_str = match node.cpu_percent {
+            Some(pct) if pct >= 0.1 => format!(" {pct:.1}% CPU"),
+            _ => String::new(),
+        };
+
         let name_color = if is_selected {
             theme.proc_selected_fg
         } else if has_children {
@@ -452,6 +558,12 @@ pub fn render_cgroup_explorer(
             ),
             Span::styled(mem_str, Style::default().fg(theme.mem_used).bg(bg)),
             Span::styled(proc_str, Style::default().fg(theme.fg_dim).bg(bg)),
+            Span::styled(
+                cpu_str,
+                Style::default()
+                    .fg(theme.cpu_color_for_percent(node.cpu_percent.unwrap_or(0.0) as f32))
+                    .bg(bg),
+            ),
         ];
 
         lines.push(Line::from(spans));
@@ -518,10 +630,7 @@ fn render_detail_panel(
     lines.push(make_kv_line("Name", &name, theme));
 
     // Path (relative to /sys/fs/cgroup)
-    let rel_path = node
-        .path
-        .strip_prefix("/sys/fs/cgroup")
-        .unwrap_or(&node.path);
+    let rel_path = node.path.strip_prefix(CGROUP_ROOT).unwrap_or(&node.path);
     let display_path = sanitize_display(if rel_path.is_empty() { "/" } else { rel_path });
     lines.push(make_kv_line("Path", &display_path, theme));
 
@@ -614,10 +723,13 @@ fn render_detail_panel(
 
     lines.push(Line::from(""));
 
-    // CPU time
-    let cpu_secs = node.cpu_usage_usec / 1_000_000;
-    let cpu_str = crate::theme::format_cpu_time(cpu_secs);
-    lines.push(make_kv_line("CPU Time", &cpu_str, theme));
+    // CPU now (a rate over the last refresh interval) and in total
+    let cpu_total = crate::theme::format_cpu_time(node.cpu_usage_usec / 1_000_000);
+    let cpu_str = match node.cpu_percent {
+        Some(pct) => format!("{pct:.1}% ({cpu_total} total)"),
+        None => format!("{cpu_total} total"),
+    };
+    lines.push(make_kv_line("CPU", &cpu_str, theme));
 
     // Children count
     let child_count = node.children.len();
@@ -667,6 +779,81 @@ fn make_kv_colored<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A fake cgroup2 mount: the root and one child with the given usage.
+    fn fake_cgroups(dir: &std::path::Path, usage_usec: u64, procs: &str) {
+        let child = dir.join("app.slice");
+        std::fs::create_dir_all(&child).expect("mkdir");
+        for cgroup in [dir, child.as_path()] {
+            std::fs::write(
+                cgroup.join("cpu.stat"),
+                format!("usage_usec {usage_usec}\nuser_usec 0\n"),
+            )
+            .expect("write cpu.stat");
+            std::fs::write(cgroup.join("cgroup.procs"), procs).expect("write procs");
+        }
+    }
+
+    fn child(state: &CgroupExplorerState) -> &CgroupNode {
+        &state.tree.children[0]
+    }
+
+    #[test]
+    fn test_refresh_if_due_rereads_the_tree_after_the_interval() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fake_cgroups(tmp.path(), 0, "1\n");
+        let mut state = CgroupExplorerState::with_root(tmp.path());
+        let start = Instant::now();
+        state.refresh_at(start);
+        assert_eq!(child(&state).process_count, 1);
+
+        fake_cgroups(tmp.path(), 0, "1\n2\n3\n");
+        assert!(
+            !state.refresh_if_due(start + Duration::from_millis(500)),
+            "throttled"
+        );
+        assert_eq!(child(&state).process_count, 1);
+        assert!(state.refresh_if_due(start + CGROUP_REFRESH_INTERVAL));
+        assert_eq!(child(&state).process_count, 3, "the numbers move on");
+    }
+
+    #[test]
+    fn test_cpu_usage_is_shown_as_a_rate() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fake_cgroups(tmp.path(), 1_000_000, "");
+        let mut state = CgroupExplorerState::with_root(tmp.path());
+        let start = Instant::now();
+        state.refresh_at(start);
+        assert_eq!(
+            child(&state).cpu_percent,
+            None,
+            "one reading is no rate yet"
+        );
+
+        // Half a CPU-second in two seconds: 25% of one CPU.
+        fake_cgroups(tmp.path(), 1_500_000, "");
+        state.refresh_at(start + Duration::from_secs(2));
+        let rate = child(&state).cpu_percent.expect("rate after two readings");
+        assert!((rate - 25.0).abs() < 0.01, "{rate}");
+    }
+
+    #[test]
+    fn test_refresh_keeps_the_selection_on_the_same_cgroup() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        fake_cgroups(tmp.path(), 0, "");
+        let mut state = CgroupExplorerState::with_root(tmp.path());
+        state.refresh_at(Instant::now());
+        state.visible_count = 2;
+        state.select_next();
+        assert_eq!(state.selected, 1);
+
+        // A new cgroup sorts in front of the selected one.
+        std::fs::create_dir_all(tmp.path().join("a-new.scope")).expect("mkdir");
+        state.refresh_at(Instant::now());
+        let flat = flatten_tree(&state.tree, &state.expanded);
+        assert_eq!(flat[state.selected].1.name, "app.slice");
+    }
 
     #[test]
     fn test_cgroup_node_default() {

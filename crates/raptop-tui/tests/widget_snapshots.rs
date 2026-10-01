@@ -1333,53 +1333,55 @@ fn snapshot_signal_dialog_with_result() {
 #[test]
 fn snapshot_cgroup_explorer_with_tree() {
     let theme = Theme::cyberpunk();
-    let mut state = cgroup_explorer::CgroupExplorerState {
-        tree: cgroup_explorer::CgroupNode {
-            name: "cgroup".into(),
-            path: "/sys/fs/cgroup".into(),
-            process_count: 150,
-            memory_current: 4_000_000_000,
-            memory_max: 0,
-            cpu_usage_usec: 50_000_000_000,
-            controllers: "cpu memory io pids".into(),
-            depth: 0,
-            children: vec![
-                cgroup_explorer::CgroupNode {
-                    name: "user.slice".into(),
-                    path: "/sys/fs/cgroup/user.slice".into(),
-                    process_count: 80,
-                    memory_current: 2_000_000_000,
-                    memory_max: 0,
-                    cpu_usage_usec: 30_000_000_000,
+    let mut state = cgroup_explorer::CgroupExplorerState::default();
+    state.loaded = true;
+    state.tree = cgroup_explorer::CgroupNode {
+        name: "cgroup".into(),
+        path: "/sys/fs/cgroup".into(),
+        process_count: 150,
+        memory_current: 4_000_000_000,
+        memory_max: 0,
+        cpu_usage_usec: 50_000_000_000,
+        cpu_percent: None,
+        controllers: "cpu memory io pids".into(),
+        depth: 0,
+        children: vec![
+            cgroup_explorer::CgroupNode {
+                name: "user.slice".into(),
+                path: "/sys/fs/cgroup/user.slice".into(),
+                process_count: 80,
+                memory_current: 2_000_000_000,
+                memory_max: 0,
+                cpu_usage_usec: 30_000_000_000,
+                cpu_percent: Some(12.5),
+                controllers: "cpu memory io pids".into(),
+                depth: 1,
+                children: vec![cgroup_explorer::CgroupNode {
+                    name: "user-1000.slice".into(),
+                    path: "/sys/fs/cgroup/user.slice/user-1000.slice".into(),
+                    process_count: 75,
+                    memory_current: 1_800_000_000,
+                    memory_max: 8_000_000_000,
+                    cpu_usage_usec: 28_000_000_000,
+                    cpu_percent: Some(12.0),
                     controllers: "cpu memory io pids".into(),
-                    depth: 1,
-                    children: vec![cgroup_explorer::CgroupNode {
-                        name: "user-1000.slice".into(),
-                        path: "/sys/fs/cgroup/user.slice/user-1000.slice".into(),
-                        process_count: 75,
-                        memory_current: 1_800_000_000,
-                        memory_max: 8_000_000_000,
-                        cpu_usage_usec: 28_000_000_000,
-                        controllers: "cpu memory io pids".into(),
-                        depth: 2,
-                        children: vec![],
-                    }],
-                },
-                cgroup_explorer::CgroupNode {
-                    name: "system.slice".into(),
-                    path: "/sys/fs/cgroup/system.slice".into(),
-                    process_count: 60,
-                    memory_current: 1_500_000_000,
-                    memory_max: 0,
-                    cpu_usage_usec: 15_000_000_000,
-                    controllers: "cpu memory io pids".into(),
-                    depth: 1,
+                    depth: 2,
                     children: vec![],
-                },
-            ],
-        },
-        loaded: true,
-        ..Default::default()
+                }],
+            },
+            cgroup_explorer::CgroupNode {
+                name: "system.slice".into(),
+                path: "/sys/fs/cgroup/system.slice".into(),
+                process_count: 60,
+                memory_current: 1_500_000_000,
+                memory_max: 0,
+                cpu_usage_usec: 15_000_000_000,
+                cpu_percent: Some(0.0),
+                controllers: "cpu memory io pids".into(),
+                depth: 1,
+                children: vec![],
+            },
+        ],
     };
     // Expand root and user.slice
     state
