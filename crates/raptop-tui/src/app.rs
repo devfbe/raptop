@@ -59,6 +59,14 @@ enum Collector {
     Thread(CollectorThread),
     /// Briefly, while the collector moves to its thread.
     Stopped,
+    /// Tests: hands out a fixed snapshot instead of reading the system.
+    #[cfg(test)]
+    Fixture {
+        /// The snapshot every refresh returns.
+        snapshot: Box<SystemSnapshot>,
+        /// The Docker socket last asked for.
+        docker_socket: std::path::PathBuf,
+    },
 }
 
 /// Focusable panel within the Dashboard view.
@@ -312,12 +320,58 @@ impl App {
         let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
         let cpu_topology = collector.cpu_topology().cloned();
+        Self::assemble(
+            Collector::Inline(Box::new(collector)),
+            snapshot,
+            cpu_topology,
+            theme_name,
+            refresh_ms,
+            export_dir,
+            show_cpu_idle,
+        )
+    }
+
+    /// An app that shows `snapshot` and gets it again on every refresh,
+    /// without reading anything from the system it runs on.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        snapshot: SystemSnapshot,
+        theme_name: ThemeName,
+        refresh_ms: u64,
+        export_dir: String,
+        show_cpu_idle: bool,
+    ) -> Self {
+        let collector = Collector::Fixture {
+            snapshot: Box::new(snapshot.clone()),
+            docker_socket: raptop_core::collector::DEFAULT_DOCKER_SOCKET.into(),
+        };
+        Self::assemble(
+            collector,
+            snapshot,
+            None,
+            theme_name,
+            refresh_ms,
+            export_dir,
+            show_cpu_idle,
+        )
+    }
+
+    /// The app around `collector`, showing its first `snapshot`.
+    fn assemble(
+        collector: Collector,
+        snapshot: SystemSnapshot,
+        cpu_topology: Option<CpuTopology>,
+        theme_name: ThemeName,
+        refresh_ms: u64,
+        export_dir: String,
+        show_cpu_idle: bool,
+    ) -> Self {
         let mut history = History::new(HISTORY_DEPTH);
         history.record(&snapshot);
         let alert_engine = AlertEngine::default();
 
         Self {
-            collector: Collector::Inline(Box::new(collector)),
+            collector,
             cpu_topology,
             snapshot,
             history,
@@ -481,6 +535,14 @@ impl App {
             Collector::Inline(collector) => run_job(collector, job),
             Collector::Thread(thread) => return thread.submit(job),
             Collector::Stopped => return false,
+            #[cfg(test)]
+            Collector::Fixture { snapshot, .. } => match job {
+                Job::Snapshot { .. } => Done::Snapshot(snapshot.clone()),
+                Job::CgroupTree { .. } => Done::CgroupTree {
+                    tree: cgroup_explorer::CgroupNode::default(),
+                    read_at: Instant::now(),
+                },
+            },
         };
         self.take_done(done);
         true
@@ -501,7 +563,7 @@ impl App {
     fn take_ready(&mut self) -> Option<Done> {
         match &mut self.collector {
             Collector::Thread(thread) => thread.try_take(),
-            Collector::Inline(_) | Collector::Stopped => None,
+            _ => None,
         }
     }
 
@@ -516,6 +578,8 @@ impl App {
             Collector::Inline(collector) => collector.set_docker_socket(path),
             Collector::Thread(thread) => thread.set_docker_socket(path.into()),
             Collector::Stopped => {}
+            #[cfg(test)]
+            Collector::Fixture { docker_socket, .. } => *docker_socket = path.into(),
         }
     }
 
@@ -2769,6 +2833,167 @@ fn list_panel_height(rows: u16, max: u16) -> u16 {
 mod tests {
     use super::*;
     use raptop_core::models::ProcessIdentity;
+    use raptop_core::models::{
+        CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot, MemorySnapshot, NetworkSnapshot,
+        ProcessState, SystemInfo,
+    };
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// A small, made-up system: the app tests run against it instead of
+    /// the machine they happen to run on.
+    fn fixture_snapshot() -> SystemSnapshot {
+        let process =
+            |pid: u32, ppid: u32, name: &str, user: &str, cpu: f32, mem_mib: u64| ProcessSnapshot {
+                pid,
+                ppid: (ppid != 0).then_some(ppid),
+                tgid: pid,
+                name: name.to_string(),
+                command: format!("/usr/bin/{name} --flag"),
+                exe: format!("/usr/bin/{name}"),
+                user: user.to_string(),
+                cpu_percent: cpu,
+                memory_bytes: mem_mib * 1024 * 1024,
+                mem_percent: mem_mib as f32 / 16384.0 * 100.0,
+                virtual_memory_bytes: mem_mib * 4 * 1024 * 1024,
+                state: ProcessState::Sleeping,
+                thread_count: 1,
+                start_time_secs: 1_700_000_000 + u64::from(pid),
+                cpu_time_secs: u64::from(pid) * 7,
+                ..ProcessSnapshot::default()
+            };
+        let kthreadd = ProcessSnapshot {
+            is_kernel_thread: true,
+            command: String::new(),
+            exe: String::new(),
+            ..process(2, 0, "kthreadd", "root", 0.0, 0)
+        };
+        let kworker = ProcessSnapshot {
+            is_kernel_thread: true,
+            command: String::new(),
+            exe: String::new(),
+            state: ProcessState::Idle,
+            ..process(3, 2, "kworker/0:0", "root", 0.0, 0)
+        };
+        let browser_thread = ProcessSnapshot {
+            tgid: 300,
+            ..process(301, 300, "browser", "alice", 3.0, 900)
+        };
+        let busy = ProcessSnapshot {
+            state: ProcessState::Running,
+            thread_count: 2,
+            ..process(300, 200, "browser", "alice", 42.5, 900)
+        };
+        SystemSnapshot {
+            system_info: SystemInfo {
+                hostname: "fixture".to_string(),
+                os_name: "Linux".to_string(),
+                kernel_version: "6.1.0".to_string(),
+                physical_core_count: 2,
+                logical_cpu_count: 4,
+                total_ram_bytes: 16 * GIB,
+                ..SystemInfo::default()
+            },
+            cpu: CpuSnapshot {
+                global_usage_percent: 25.0,
+                global_usr_percent: 15.0,
+                global_sys_percent: 10.0,
+                global_idle_percent: 75.0,
+                cores: (0..4)
+                    .map(|id| CpuCoreSnapshot {
+                        name: format!("cpu{id}"),
+                        usage_percent: 10.0 * id as f32,
+                        usr_percent: 5.0 * id as f32,
+                        sys_percent: 5.0 * id as f32,
+                        idle_percent: 100.0 - 10.0 * id as f32,
+                        frequency_mhz: 3000,
+                        ..CpuCoreSnapshot::default()
+                    })
+                    .collect(),
+                avg_frequency_mhz: 3000,
+                ..CpuSnapshot::default()
+            },
+            memory: MemorySnapshot {
+                total_bytes: 16 * GIB,
+                used_bytes: 6 * GIB,
+                available_bytes: 10 * GIB,
+                free_bytes: 4 * GIB,
+                cached_bytes: 5 * GIB,
+                buffers_bytes: GIB,
+                swap_total_bytes: 4 * GIB,
+                swap_used_bytes: GIB / 2,
+                ..MemorySnapshot::default()
+            },
+            disks: vec![
+                DiskSnapshot {
+                    name: "nvme0n1p2".to_string(),
+                    mount_point: "/".to_string(),
+                    fs_type: "ext4".to_string(),
+                    kind: DiskKind::Ssd,
+                    total_bytes: 500 * GIB,
+                    available_bytes: 200 * GIB,
+                    free_bytes: 220 * GIB,
+                    read_bytes_per_sec: 1_000_000,
+                    write_bytes_per_sec: 500_000,
+                    ..DiskSnapshot::default()
+                },
+                DiskSnapshot {
+                    name: "sda1".to_string(),
+                    mount_point: "/data".to_string(),
+                    fs_type: "xfs".to_string(),
+                    kind: DiskKind::Hdd,
+                    total_bytes: 2000 * GIB,
+                    available_bytes: 1500 * GIB,
+                    free_bytes: 1500 * GIB,
+                    ..DiskSnapshot::default()
+                },
+            ],
+            networks: vec![
+                NetworkSnapshot {
+                    interface_name: "eth0".to_string(),
+                    rx_bytes_per_sec: 120_000,
+                    tx_bytes_per_sec: 30_000,
+                    total_rx_bytes: 9 * GIB,
+                    total_tx_bytes: GIB,
+                    ..NetworkSnapshot::default()
+                },
+                NetworkSnapshot {
+                    interface_name: "lo".to_string(),
+                    ..NetworkSnapshot::default()
+                },
+            ],
+            processes: vec![
+                process(1, 0, "systemd", "root", 0.1, 12),
+                kthreadd,
+                kworker,
+                process(100, 1, "sshd", "root", 0.0, 8),
+                process(200, 1, "bash", "alice", 0.5, 6),
+                busy,
+                browser_thread,
+                process(400, 200, "editor", "alice", 7.0, 300),
+                process(500, 1, "postgres", "postgres", 1.2, 1200),
+                process(501, 500, "postgres", "postgres", 0.3, 200),
+            ],
+            uptime_secs: 3 * 86_400 + 3_600,
+            ..SystemSnapshot::default()
+        }
+    }
+
+    /// An app showing [`fixture_snapshot`].
+    fn test_app(
+        theme_name: ThemeName,
+        refresh_ms: u64,
+        export_dir: String,
+        show_cpu_idle: bool,
+    ) -> App {
+        App::for_test(
+            fixture_snapshot(),
+            theme_name,
+            refresh_ms,
+            export_dir,
+            show_cpu_idle,
+        )
+    }
 
     #[test]
     fn test_view_cycling() {
@@ -2786,6 +3011,7 @@ mod tests {
 
     #[test]
     fn test_app_creation() {
+        // The real constructor, reading the real system.
         let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.theme_name, ThemeName::Cyberpunk);
         assert!(!app.should_quit);
@@ -2797,7 +3023,7 @@ mod tests {
 
     #[test]
     fn test_app_show_cpu_idle_enabled() {
-        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(
             app.show_cpu_idle,
             "show_cpu_idle should be true when passed true"
@@ -2806,7 +3032,7 @@ mod tests {
 
     #[test]
     fn test_app_show_cpu_idle_disabled() {
-        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), false);
+        let app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), false);
         assert!(
             !app.show_cpu_idle,
             "show_cpu_idle should be false when passed false"
@@ -2815,7 +3041,7 @@ mod tests {
 
     #[test]
     fn test_theme_cycling_forward() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.cycle_theme_forward();
         assert_eq!(app.theme_name, ThemeName::Dracula);
         assert_eq!(app.theme.name, "Dracula");
@@ -2823,21 +3049,21 @@ mod tests {
 
     #[test]
     fn test_theme_cycling_backward() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.cycle_theme_backward();
         assert_eq!(app.theme_name, ThemeName::Matrix);
     }
 
     #[test]
     fn test_key_handling_quit() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('q'), KeyModifiers::NONE);
         assert!(app.should_quit);
     }
 
     #[test]
     fn test_key_handling_view_switch() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('2'), KeyModifiers::NONE);
         assert_eq!(app.view, View::Cpu);
 
@@ -2847,7 +3073,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_pause() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!app.paused);
         app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
         assert!(app.paused);
@@ -2857,7 +3083,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_help_toggle() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!app.show_help);
         app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(app.show_help);
@@ -2867,7 +3093,7 @@ mod tests {
 
     #[test]
     fn test_key_handling_refresh_rate() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let initial = app.refresh_interval;
 
         app.handle_key(KeyCode::Char('+'), KeyModifiers::NONE);
@@ -2880,7 +3106,7 @@ mod tests {
 
     #[test]
     fn test_filter_mode() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
 
         // Enter filter mode
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
@@ -2905,7 +3131,7 @@ mod tests {
 
     #[test]
     fn test_filter_and_sort_processes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let procs = app.filter_and_sort_processes();
         // Should return sorted processes (may be empty in test environment)
         let _ = procs;
@@ -2913,7 +3139,7 @@ mod tests {
 
     #[test]
     fn test_arrow_keys_navigate_process_table() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
 
         // Simulate what the draw loop does: filter_and_sort + set visible_count
@@ -2959,7 +3185,7 @@ mod tests {
 
     #[test]
     fn test_esc_from_process_detail_returns_to_process() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::ProcessDetail;
         app.previous_view = Some(View::Process);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
@@ -2968,7 +3194,7 @@ mod tests {
 
     #[test]
     fn test_esc_from_container_detail_returns_to_docker() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::ContainerDetail;
         app.previous_view = Some(View::Docker);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
@@ -2977,7 +3203,7 @@ mod tests {
 
     #[test]
     fn test_esc_from_cgroup_explorer_goes_dashboard() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::CgroupExplorer;
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.view, View::Dashboard);
@@ -2985,14 +3211,14 @@ mod tests {
 
     #[test]
     fn test_ctrl_c_quits() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(app.should_quit);
     }
 
     /// Put `app` into each state that captures keys for itself.
     fn modal_states() -> Vec<(&'static str, App)> {
-        let new_app = || App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let new_app = || test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let mut states = Vec::new();
 
         let mut app = new_app();
@@ -3058,7 +3284,7 @@ mod tests {
 
     #[test]
     fn test_uppercase_q_quits() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('Q'), KeyModifiers::NONE);
         assert!(app.should_quit);
     }
@@ -3096,7 +3322,7 @@ mod tests {
 
     #[test]
     fn test_process_list_hides_threads_by_default() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
         app.snapshot_generation += 1;
 
@@ -3107,7 +3333,7 @@ mod tests {
 
     #[test]
     fn test_h_key_reveals_threads() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
         app.snapshot_generation += 1;
 
@@ -3120,7 +3346,7 @@ mod tests {
 
     #[test]
     fn test_kernel_threads_follow_their_setting() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
         app.snapshot_generation += 1;
 
@@ -3144,7 +3370,7 @@ mod tests {
 
     #[test]
     fn test_text_filter_still_applies_with_threads_hidden() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
         app.snapshot_generation += 1;
         app.process_state.filter = "nothing-matches".to_string();
@@ -3154,7 +3380,7 @@ mod tests {
 
     #[test]
     fn test_apply_config_takes_over_thread_settings() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let config = AppConfig {
             show_threads: true,
             show_kernel_threads: true,
@@ -3186,7 +3412,7 @@ mod tests {
 
     #[test]
     fn test_show_header_off_gives_the_rows_to_the_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 120, 30);
         assert_eq!(app.process_area.y, 3, "header takes the top three rows");
@@ -3199,7 +3425,7 @@ mod tests {
     #[test]
     fn test_every_view_draws_without_header() {
         for number in 1..=11 {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.config.show_header = false;
             app.set_view(View::from_config_number(number).expect("valid number"));
             drawn(&mut app, 100, 30);
@@ -3208,7 +3434,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_process_header_sorts_by_that_column() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 160, 30);
 
@@ -3232,7 +3458,7 @@ mod tests {
 
     #[test]
     fn test_clicking_the_active_header_again_flips_the_direction() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 160, 30);
 
@@ -3258,7 +3484,7 @@ mod tests {
 
     #[test]
     fn test_mouse_disabled_ignores_clicks() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 160, 30);
         app.config.mouse_enabled = false;
@@ -3282,7 +3508,7 @@ mod tests {
 
     #[test]
     fn test_mouse_capture_follows_the_setting() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         // terminal::init turns capture on; nothing to change by default.
         assert_eq!(app.take_mouse_capture_change(), None);
 
@@ -3301,7 +3527,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_data_row_still_selects_it() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 160, 30);
 
@@ -3321,7 +3547,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_disk_header_sorts_the_disk_table() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Disk);
         drawn(&mut app, 160, 30);
 
@@ -3345,7 +3571,7 @@ mod tests {
 
     #[test]
     fn test_header_hits_line_up_with_the_rendered_header() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
 
         let backend = ratatui::backend::TestBackend::new(160, 30);
@@ -3371,7 +3597,7 @@ mod tests {
 
     #[test]
     fn test_tagging_several_processes_targets_them_all_with_one_signal() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![
             ProcessSnapshot {
@@ -3410,7 +3636,7 @@ mod tests {
 
     #[test]
     fn test_capital_v_clears_the_tags() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         for pid in [1, 2, 3] {
             app.process_state
@@ -3423,7 +3649,7 @@ mod tests {
 
     #[test]
     fn test_a_single_tag_still_opens_the_plain_dialog() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![ProcessSnapshot {
             pid: 11,
@@ -3455,7 +3681,7 @@ mod tests {
 
     #[test]
     fn test_refresh_drops_the_tag_of_a_recycled_pid() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let original = proc_with(99_999_911, None, "original", 0.0);
         app.process_state.toggle_tag_process(&original);
 
@@ -3474,7 +3700,7 @@ mod tests {
 
     #[test]
     fn test_signal_targets_carry_the_process_start_time() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![proc_with(99_999_911, None, "a", 0.0)];
         app.snapshot_generation += 1;
@@ -3493,7 +3719,7 @@ mod tests {
 
     #[test]
     fn test_enter_sends_once_and_a_second_enter_closes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         // A PID above pid_max: the send fails harmlessly with "exited".
         app.signal_dialog_state
             .open(vec![signal_dialog::SignalTarget::of(&proc_with(
@@ -3515,7 +3741,7 @@ mod tests {
 
     #[test]
     fn test_raptop_refuses_to_signal_itself() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![proc_with(std::process::id(), None, "raptop", 0.0)];
         app.snapshot_generation += 1;
@@ -3530,7 +3756,7 @@ mod tests {
 
     #[test]
     fn test_signalling_pid_1_takes_two_enters() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         // Start time 1001 is not init's real one, so even the second Enter
         // is refused by the identity check and nothing is signalled.
@@ -3568,7 +3794,7 @@ mod tests {
 
     #[test]
     fn test_single_tag_is_targeted_even_after_the_cursor_moved_on() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![
             proc_with(99_999_911, None, "tagged", 30.0),
@@ -3590,7 +3816,7 @@ mod tests {
 
     #[test]
     fn test_tree_mode_tags_the_process_selected_in_the_tree() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.tree_mode = true;
         // Flat CPU order: c, b, a. Tree order: c, a, └ b.
@@ -3622,7 +3848,7 @@ mod tests {
 
     #[test]
     fn test_dashboard2_selection_follows_the_process_when_it_resorts() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Dashboard2);
         app.focused_panel = DashboardPanel::Process;
         app.snapshot.processes = vec![
@@ -3651,7 +3877,7 @@ mod tests {
 
     #[test]
     fn test_tree_selection_follows_the_process_when_siblings_resort() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.tree_mode = true;
         app.snapshot.processes = vec![
@@ -3679,7 +3905,7 @@ mod tests {
 
     #[test]
     fn test_tree_selection_is_clamped_after_collapse_all() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.tree_mode = true;
         app.snapshot.processes = vec![
@@ -3706,7 +3932,7 @@ mod tests {
 
     #[test]
     fn test_f5_switches_the_process_view_to_a_tree() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         assert!(!app.tree_mode);
 
@@ -3724,7 +3950,7 @@ mod tests {
 
     #[test]
     fn test_tree_mode_takes_over_collapse_and_expand_keys() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
         drawn(&mut app, 120, 24);
@@ -3743,7 +3969,7 @@ mod tests {
 
     #[test]
     fn test_space_still_pauses_outside_the_tree() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
         assert!(app.paused, "the table view keeps Space as pause");
@@ -3751,7 +3977,7 @@ mod tests {
 
     #[test]
     fn test_tree_selection_drives_the_signal_dialog() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
         drawn(&mut app, 120, 24);
@@ -3767,7 +3993,7 @@ mod tests {
 
     #[test]
     fn test_irix_toggle_switches_between_per_core_and_whole_machine() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let cores = app.snapshot.cpu.cores.len().max(1) as f32;
         assert_eq!(app.process_state.cpu_divisor, 1.0);
 
@@ -3780,7 +4006,7 @@ mod tests {
 
     #[test]
     fn test_status_bar_announces_pause() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!status_bar_text(&mut app, 140).contains("PAUSED"));
 
         app.handle_key(KeyCode::Char(' '), KeyModifiers::NONE);
@@ -3789,14 +4015,14 @@ mod tests {
 
     #[test]
     fn test_status_bar_shows_active_filter() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.process_state.filter = "nginx".to_string();
         assert!(status_bar_text(&mut app, 140).contains("/nginx"));
     }
 
     #[test]
     fn test_status_bar_flags_visible_threads() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!status_bar_text(&mut app, 140).contains(" thr"));
 
         app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
@@ -3805,7 +4031,7 @@ mod tests {
 
     #[test]
     fn test_status_bar_drops_the_clock_when_cramped() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         // A clock reads as "12:34:56" — two colons between digits.
         let has_clock = |text: &str| {
             text.as_bytes().windows(8).any(|w| {
@@ -3826,7 +4052,7 @@ mod tests {
 
     #[test]
     fn test_cgroup_tree_loads_when_entered_via_tab() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         // Tab around until the cgroup explorer comes up — it must arrive loaded,
         // not stuck on "Loading cgroup tree...".
         for _ in 0..20 {
@@ -3887,7 +4113,7 @@ mod tests {
 
     #[test]
     fn test_open_cgroup_explorer_keeps_refreshing() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::CgroupExplorer);
         let first = app.cgroup_state.last_refresh().expect("loaded on entry");
 
@@ -3909,7 +4135,7 @@ mod tests {
 
     #[test]
     fn test_tab_cycles_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
         app.handle_key(KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(app.view, View::Dashboard2);
@@ -3919,7 +4145,7 @@ mod tests {
 
     #[test]
     fn test_backtab_cycles_focused_panel_on_dashboard() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
         assert_eq!(app.focused_panel, DashboardPanel::Process);
         app.handle_key(KeyCode::BackTab, KeyModifiers::SHIFT);
@@ -3930,14 +4156,14 @@ mod tests {
 
     #[test]
     fn test_f2_opens_settings() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
         assert!(app.settings_state.visible);
     }
 
     #[test]
     fn test_f3_cycles_theme() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let original = app.theme_name;
         app.handle_key(KeyCode::F(3), KeyModifiers::NONE);
         assert_ne!(app.theme_name, original);
@@ -3958,7 +4184,7 @@ mod tests {
             ('0', View::Connections),
         ];
         for (key, view) in expected {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.handle_key(KeyCode::Char(key), KeyModifiers::NONE);
             assert_eq!(app.view, view, "key '{key}' should switch to {view:?}");
         }
@@ -3966,7 +4192,7 @@ mod tests {
 
     #[test]
     fn test_direct_view_shortcuts() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('B'), KeyModifiers::NONE);
         assert_eq!(app.view, View::Health);
 
@@ -3976,7 +4202,7 @@ mod tests {
 
     #[test]
     fn test_theme_keys_t_and_shift_t() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let t1 = app.theme_name;
         app.handle_key(KeyCode::Char('t'), KeyModifiers::NONE);
         let t2 = app.theme_name;
@@ -3987,7 +4213,7 @@ mod tests {
 
     #[test]
     fn test_help_scroll_navigation() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(app.show_help);
 
@@ -4011,7 +4237,7 @@ mod tests {
 
     #[test]
     fn test_app_new_clamps_zero_refresh_interval() {
-        let app = App::new(ThemeName::Cyberpunk, 0, "/tmp".to_string(), true);
+        let app = test_app(ThemeName::Cyberpunk, 0, "/tmp".to_string(), true);
         assert_eq!(
             app.refresh_interval,
             Duration::from_millis(raptop_core::models::REFRESH_MS_MIN)
@@ -4021,7 +4247,7 @@ mod tests {
     #[test]
     fn test_refresh_keys_stay_within_allowed_range() {
         use raptop_core::models::{REFRESH_MS_MAX, REFRESH_MS_MIN};
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         for _ in 0..1000 {
             app.handle_key(KeyCode::Char('+'), KeyModifiers::NONE);
         }
@@ -4034,7 +4260,7 @@ mod tests {
 
     #[test]
     fn test_apply_config_sets_startup_sort_order() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.apply_config(&AppConfig {
             process_sort_field: ProcessSortField::MemoryBytes,
             sort_direction: raptop_core::models::SortDirection::Ascending,
@@ -4050,7 +4276,7 @@ mod tests {
     #[test]
     fn test_apply_config_opens_default_view() {
         for (number, view) in [(1, View::Dashboard), (6, View::Process), (11, View::Docker)] {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.apply_config(&AppConfig {
                 default_view: number,
                 ..AppConfig::default()
@@ -4061,7 +4287,7 @@ mod tests {
 
     #[test]
     fn test_apply_config_with_unknown_default_view_shows_dashboard() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.apply_config(&AppConfig {
             default_view: 42,
             ..AppConfig::default()
@@ -4072,7 +4298,7 @@ mod tests {
     #[test]
     fn test_hidden_interfaces_and_mounts_are_filtered_from_snapshots() {
         use raptop_core::models::{DiskSnapshot, NetworkSnapshot};
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.apply_config(&AppConfig {
             hidden_interfaces: vec!["lo".to_string()],
             hidden_mounts: vec!["/snap".to_string()],
@@ -4110,18 +4336,15 @@ mod tests {
 
     #[test]
     fn test_docker_socket_setting_reaches_the_collector() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.apply_config(&AppConfig {
             docker_socket: "/srv/docker.sock".to_string(),
             ..AppConfig::default()
         });
-        let Collector::Inline(collector) = &app.collector else {
-            panic!("tests collect inline");
+        let Collector::Fixture { docker_socket, .. } = &app.collector else {
+            panic!("tests collect from the fixture");
         };
-        assert_eq!(
-            collector.docker_socket(),
-            std::path::Path::new("/srv/docker.sock")
-        );
+        assert_eq!(docker_socket, std::path::Path::new("/srv/docker.sock"));
     }
 
     fn grouped_proc(pid: u32, cpu: f32) -> ProcessSnapshot {
@@ -4174,7 +4397,7 @@ mod tests {
 
     #[test]
     fn test_docker_grouping_setting_groups_the_process_list() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.apply_config(&AppConfig {
             docker_grouping: true,
             ..AppConfig::default()
@@ -4208,7 +4431,7 @@ mod tests {
     fn test_export_key() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let dir = tmp.path().join("exports");
-        let mut app = App::new(
+        let mut app = test_app(
             ThemeName::Cyberpunk,
             1000,
             dir.to_string_lossy().into_owned(),
@@ -4225,7 +4448,7 @@ mod tests {
     #[test]
     fn test_export_key_writes_csv_when_configured() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let mut app = App::new(
+        let mut app = test_app(
             ThemeName::Cyberpunk,
             1000,
             tmp.path().to_string_lossy().into_owned(),
@@ -4242,7 +4465,7 @@ mod tests {
 
     #[test]
     fn test_navigation_in_connections_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Connections;
         // Down/Up should not panic even with empty data
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
@@ -4258,7 +4481,7 @@ mod tests {
 
     #[test]
     fn test_navigation_in_docker_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Docker;
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -4268,7 +4491,7 @@ mod tests {
 
     #[test]
     fn test_navigation_in_network_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Network;
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -4278,7 +4501,7 @@ mod tests {
 
     #[test]
     fn test_navigation_in_disk_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Disk;
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -4288,7 +4511,7 @@ mod tests {
 
     #[test]
     fn test_navigation_in_cgroup_explorer() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::CgroupExplorer;
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -4299,7 +4522,7 @@ mod tests {
 
     #[test]
     fn test_horizontal_scroll() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Process;
         app.handle_key(KeyCode::Right, KeyModifiers::NONE);
         assert!(app.process_state.column_offset > 0);
@@ -4312,7 +4535,7 @@ mod tests {
 
     #[test]
     fn test_process_sort_shortcuts() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.view = View::Process;
         app.handle_key(KeyCode::Char('<'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('>'), KeyModifiers::NONE);
@@ -4330,7 +4553,7 @@ mod tests {
 
     #[test]
     fn test_refresh_rate_equals_key() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let before = app.refresh_interval;
         app.handle_key(KeyCode::Char('='), KeyModifiers::NONE);
         assert!(app.refresh_interval < before);
@@ -4338,7 +4561,7 @@ mod tests {
 
     #[test]
     fn test_settings_esc_closes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
         assert!(app.settings_state.visible);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
@@ -4354,7 +4577,7 @@ mod tests {
 
     #[test]
     fn test_settings_enter_toggles_show_threads() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert!(!app.show_threads);
         open_settings_at(&mut app, settings::SettingsField::ShowThreads);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
@@ -4367,7 +4590,7 @@ mod tests {
 
     #[test]
     fn test_settings_end_selects_last_field() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
         app.handle_key(KeyCode::End, KeyModifiers::NONE);
         assert_eq!(
@@ -4379,7 +4602,7 @@ mod tests {
     #[test]
     fn test_settings_open_keeps_runtime_overrides() {
         // As if started with `--theme nord --refresh 500`.
-        let mut app = App::new(ThemeName::Nord, 500, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Nord, 500, "/tmp".to_string(), true);
         app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
         assert!(app.show_threads);
 
@@ -4397,7 +4620,7 @@ mod tests {
 
     #[test]
     fn test_settings_close_with_unsaved_changes_asks_first() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         open_settings_at(&mut app, settings::SettingsField::ShowCpuIdle);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert!(!app.show_cpu_idle);
@@ -4418,7 +4641,7 @@ mod tests {
 
     #[test]
     fn test_settings_discard_reverts_live_changes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         open_settings_at(&mut app, settings::SettingsField::ShowCpuIdle);
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         app.settings_state.selected = settings::index_of(settings::SettingsField::Theme);
@@ -4434,7 +4657,7 @@ mod tests {
 
     #[test]
     fn test_settings_close_without_changes_closes_at_once() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert!(!app.settings_state.visible);
@@ -4442,7 +4665,7 @@ mod tests {
 
     #[test]
     fn test_settings_navigation() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.handle_key(KeyCode::F(2), KeyModifiers::NONE);
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         app.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -4452,14 +4675,14 @@ mod tests {
 
     #[test]
     fn test_is_process_view() {
-        let app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         // Dashboard is a process view (has process table)
         assert!(app.is_process_view());
     }
 
     #[test]
     fn test_esc_on_dashboard_quits() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         assert_eq!(app.view, View::Dashboard);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert!(app.should_quit);
@@ -4467,7 +4690,7 @@ mod tests {
 
     #[test]
     fn test_draw_dashboard_no_panic() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let backend = ratatui::backend::TestBackend::new(120, 40);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
@@ -4490,7 +4713,7 @@ mod tests {
             View::Docker,
         ];
         for view in views {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.view = view;
             let backend = ratatui::backend::TestBackend::new(120, 40);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -4500,7 +4723,7 @@ mod tests {
 
     #[test]
     fn test_draw_with_help_overlay() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.show_help = true;
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -4509,7 +4732,7 @@ mod tests {
 
     #[test]
     fn test_draw_with_settings_overlay() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.settings_state.open(AppConfig::default());
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
@@ -4519,7 +4742,7 @@ mod tests {
     #[test]
     fn test_draw_dashboard2_on_short_terminals_does_not_panic() {
         for (width, height) in [(80, 23), (20, 5)] {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.view = View::Dashboard2;
             drawn(&mut app, width, height);
         }
@@ -4546,7 +4769,7 @@ mod tests {
         let sizes = [(1, 1), (10, 3), (20, 5), (40, 10), (80, 23), (200, 4)];
         let mut failures = Vec::new();
         // One App for all combinations: building one collects a full snapshot.
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         for view in views {
             for overlay in ["none", "help", "settings", "tree"] {
                 for (width, height) in sizes {
@@ -4579,7 +4802,7 @@ mod tests {
             View::System,
             View::Disk,
         ] {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.set_view(view);
             app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
             assert!(!app.process_state.filter_active, "{view:?}");
@@ -4593,7 +4816,7 @@ mod tests {
 
     #[test]
     fn test_slash_on_dashboard_filters_only_with_the_process_panel_focused() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.focused_panel = DashboardPanel::Disk;
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
         assert!(!app.process_state.filter_active);
@@ -4605,7 +4828,7 @@ mod tests {
     #[test]
     fn test_connections_filter_has_a_visible_prompt_and_filters() {
         use raptop_core::models::NetConnection;
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Connections);
         app.snapshot.connections = vec![
             NetConnection {
@@ -4648,7 +4871,7 @@ mod tests {
 
     #[test]
     fn test_esc_in_filter_mode_clears_the_filter_and_does_not_quit() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
@@ -4660,7 +4883,7 @@ mod tests {
 
     #[test]
     fn test_esc_clears_an_applied_filter_before_quitting() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.process_state.filter = "nginx".into();
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
@@ -4672,7 +4895,7 @@ mod tests {
 
     #[test]
     fn test_esc_clears_the_connections_filter_before_leaving_the_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Connections);
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
@@ -4685,7 +4908,7 @@ mod tests {
 
     #[test]
     fn test_f5_only_switches_the_tree_in_the_process_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Cpu);
         app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
         assert!(
@@ -4697,7 +4920,7 @@ mod tests {
     #[test]
     fn test_process_sort_keys_do_nothing_in_unrelated_views() {
         for view in [View::Cpu, View::Memory, View::Health, View::System] {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.set_view(view);
             let field = app.process_state.sort_field;
             let direction = app.process_state.sort_direction;
@@ -4712,7 +4935,7 @@ mod tests {
     #[test]
     fn test_navigation_keys_leave_the_hidden_process_table_alone() {
         for view in [View::Cpu, View::Memory, View::Health, View::System] {
-            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.snapshot.processes =
                 vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
             app.snapshot_generation += 1;
@@ -4755,7 +4978,7 @@ mod tests {
 
     #[test]
     fn test_mouse_wheel_in_cpu_view_does_not_scroll_the_hidden_process_table() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
         app.snapshot_generation += 1;
         app.set_view(View::Process);
@@ -4772,7 +4995,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_row_in_the_full_disk_view_selects_it() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         three_disks_and_interfaces(&mut app);
         // The process view leaves its area behind; it must not steal the click.
         app.set_view(View::Process);
@@ -4786,7 +5009,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_row_in_the_full_network_view_selects_it() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         three_disks_and_interfaces(&mut app);
         app.set_view(View::Network);
         drawn(&mut app, 120, 30);
@@ -4797,7 +5020,7 @@ mod tests {
 
     #[test]
     fn test_clicking_the_tree_header_does_not_sort_the_hidden_table() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         drawn(&mut app, 160, 30);
         app.tree_mode = true;
@@ -4816,7 +5039,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_tree_row_selects_it_in_the_tree() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.tree_mode = true;
         app.snapshot.processes = vec![
@@ -4837,7 +5060,7 @@ mod tests {
 
     #[test]
     fn test_clicking_the_status_bar_cycles_the_theme() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         drawn(&mut app, 200, 30);
         let theme = app.theme_name;
         // Far right of the bottom line: the status part, not a tab.
@@ -4853,7 +5076,7 @@ mod tests {
 
     #[test]
     fn test_clicking_a_tab_switches_to_its_view() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let backend = ratatui::backend::TestBackend::new(200, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
@@ -4872,7 +5095,7 @@ mod tests {
     #[test]
     fn test_pointer_motion_does_not_cause_a_redraw() {
         use crossterm::event::{KeyEvent, MouseEvent};
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let mouse = |kind| {
             Event::Mouse(MouseEvent {
                 kind,
@@ -4892,7 +5115,7 @@ mod tests {
 
     #[test]
     fn test_process_list_is_cached_until_something_it_depends_on_changes() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.apply_snapshot(SystemSnapshot {
             processes: vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)],
@@ -4961,7 +5184,7 @@ mod tests {
 
     #[test]
     fn test_draw_narrow_terminal() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         let backend = ratatui::backend::TestBackend::new(40, 15);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();

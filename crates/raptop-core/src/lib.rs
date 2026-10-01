@@ -34,10 +34,9 @@
 //! ## 🐧 Platform
 //!
 //! Linux only: the collector reads `/proc`, `/sys` and the cgroup v2
-//! hierarchy, and signals use pidfds where the kernel has them. Building for
-//! another target
-//! fails with a compile error rather than producing a binary that shows
-//! nothing.
+//! hierarchy, and signals use pidfds where the kernel has them. Building
+//! for another target fails with a compile error rather than producing a
+//! binary that shows nothing.
 
 #![warn(missing_docs)]
 
