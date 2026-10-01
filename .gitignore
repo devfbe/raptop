@@ -6,3 +6,11 @@
 
 # Nix / direnv
 .direnv/
+.envrc
+
+# Editor / assistant tooling
+.serena/
+
+# insta: snapshots waiting for review
+*.snap.new
+*.pending-snap
