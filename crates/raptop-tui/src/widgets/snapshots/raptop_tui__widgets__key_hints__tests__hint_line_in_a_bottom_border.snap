@@ -1,0 +1,7 @@
+---
+source: crates/raptop-tui/src/widgets/key_hints.rs
+expression: "screen.join(\"\\n\")"
+---
+┌──────────────────────────────────────────────────────────┐
+│                                                          │
+└ l:listen-only  s:sort  r:reverse  /:filter ──────────────┘

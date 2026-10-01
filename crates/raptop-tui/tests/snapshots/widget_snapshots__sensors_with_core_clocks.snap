@@ -1,0 +1,13 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🌡️  Sensors ──────────────────────────────────────────────────────────────────╮
+│Sensor                               Temp     MHz   Max      Critical   Status│
+│coretemp Package id 0                62.0°C   3150  72.0°C   100°C      OK    │
+│coretemp Core 0                      60.0°C   4200  70.0°C   100°C      OK    │
+│coretemp Core 1                      55.0°C   2400  65.0°C   100°C      OK    │
+│nvme Composite                       41.0°C   —     51.0°C   100°C      OK    │
+│                                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯

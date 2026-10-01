@@ -8,7 +8,8 @@
 //!
 //! Every public `render_*` function in `raptop_tui::widgets` has at least
 //! one snapshot test here, plus edge-case scenarios (empty data, boundary
-//! values, all-themes consistency).
+//! values, all-themes consistency). Crate-private widgets (the settings
+//! overlay, the key hint line) have theirs as unit tests next to the code.
 
 use std::collections::VecDeque;
 
@@ -16,17 +17,18 @@ use ratatui::{backend::TestBackend, Terminal};
 
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
-    ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot,
-    FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry,
-    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessIdentity,
-    ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot, SensorSnapshot,
-    SharedLibrary, SystemInfo,
+    ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion,
+    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
+    ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
+    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
     widgets::{
         cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
-        memory, network, process, process_detail, sensor, signal_dialog, system_detail,
+        memory, network, process, process_detail, process_tree, sensor, signal_dialog,
+        system_detail,
     },
 };
 
@@ -1734,4 +1736,186 @@ fn snapshot_disk_high_usage() {
     });
 
     insta::assert_snapshot!("disk_high_usage", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Process Tree Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+fn tree_process(pid: u32, ppid: Option<u32>, name: &str, user: &str, cpu: f32) -> ProcessSnapshot {
+    ProcessSnapshot {
+        pid,
+        tgid: pid,
+        ppid,
+        name: name.into(),
+        user: user.into(),
+        cpu_percent: cpu,
+        mem_percent: cpu / 10.0,
+        memory_bytes: u64::from(pid) * 1_000_000,
+        state: ProcessState::Sleeping,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn snapshot_process_tree() {
+    let theme = Theme::cyberpunk();
+    let procs = vec![
+        tree_process(1, None, "systemd", "root", 0.1),
+        tree_process(400, Some(1), "systemd-journal", "root", 0.3),
+        tree_process(500, Some(1), "sshd", "root", 0.0),
+        tree_process(510, Some(500), "sshd", "felix", 0.2),
+        tree_process(511, Some(510), "zsh", "felix", 0.0),
+        tree_process(600, Some(1), "firefox", "felix", 12.5),
+        tree_process(601, Some(600), "Web Content", "felix", 8.0),
+        tree_process(602, Some(600), "GPU Process", "felix", 3.0),
+    ];
+    let mut state = process_tree::ProcessTreeState::default();
+    let mut table = process::ProcessTableState::default();
+    table.toggle_tag_process(&procs[6]);
+    // Expand everything but sshd, so a collapsed node shows too.
+    state.expand_all(&procs);
+    let mut nodes = Vec::new();
+    let draw = |state: &mut process_tree::ProcessTreeState,
+                nodes: &mut Vec<process_tree::TreeNode>| {
+        render_to_string(90, 14, |frame| {
+            process_tree::render_process_tree(
+                frame,
+                frame.area(),
+                &theme,
+                &procs,
+                1,
+                state,
+                &table,
+                nodes,
+            );
+        })
+    };
+    draw(&mut state, &mut nodes);
+    // Collapse the outer sshd (the row after systemd-journal).
+    let sshd = nodes
+        .iter()
+        .position(|n| n.process.pid == 500)
+        .expect("sshd is listed");
+    state.select_index(sshd, &nodes);
+    state.toggle_expand(&nodes);
+    let output = draw(&mut state, &mut nodes);
+
+    insta::assert_snapshot!("process_tree", output);
+}
+
+#[test]
+fn snapshot_process_tree_empty() {
+    let theme = Theme::cyberpunk();
+    let mut state = process_tree::ProcessTreeState::default();
+    let table = process::ProcessTableState::default();
+    let output = render_to_string(60, 5, |frame| {
+        process_tree::render_process_tree(
+            frame,
+            frame.area(),
+            &theme,
+            &[],
+            0,
+            &mut state,
+            &table,
+            &mut Vec::new(),
+        );
+    });
+
+    insta::assert_snapshot!("process_tree_empty", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Sensor clocks (cpu_clock): per-core MHz next to the temperatures
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_sensors_with_core_clocks() {
+    let theme = Theme::cyberpunk();
+    let sensor = |label: &str, temp: f32| SensorSnapshot {
+        label: label.into(),
+        temperature_celsius: temp,
+        max_celsius: temp + 10.0,
+        critical_celsius: Some(100.0),
+    };
+    let sensors = vec![
+        sensor("coretemp Package id 0", 62.0),
+        sensor("coretemp Core 0", 60.0),
+        sensor("coretemp Core 1", 55.0),
+        sensor("nvme Composite", 41.0),
+    ];
+    // Two physical cores with two threads each; the faster sibling counts.
+    let cpu = CpuSnapshot {
+        cores: [4200u64, 3900, 2100, 2400]
+            .iter()
+            .map(|&frequency_mhz| CpuCoreSnapshot {
+                frequency_mhz,
+                ..Default::default()
+            })
+            .collect(),
+        avg_frequency_mhz: 3150,
+        ..Default::default()
+    };
+    let core = |logical_id: usize, physical_core_id: u32, siblings: Vec<usize>| CoreTopology {
+        logical_id,
+        physical_core_id,
+        package_id: 0,
+        core_type: CoreType::Unknown,
+        is_smt_primary: siblings.first() == Some(&logical_id),
+        smt_siblings: siblings,
+        l2_size_kb: 0,
+        l3_size_kb: 0,
+    };
+    let topology = CpuTopology {
+        cores: vec![
+            core(0, 0, vec![0, 1]),
+            core(1, 0, vec![0, 1]),
+            core(2, 1, vec![2, 3]),
+            core(3, 1, vec![2, 3]),
+        ],
+        is_hybrid: false,
+        p_core_count: 2,
+        e_core_count: 0,
+        total_l3_kb: 0,
+        sorted_indices: vec![0, 1, 2, 3],
+    };
+
+    let output = render_to_string(80, 9, |frame| {
+        sensor::render_sensors(
+            frame,
+            frame.area(),
+            &theme,
+            &sensors,
+            &[],
+            &cpu,
+            Some(&topology),
+        );
+    });
+
+    insta::assert_snapshot!("sensors_with_core_clocks", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Container detail (the Docker view's drill-down): a stopped container
+// ═══════════════════════════════════════════════════════════════════════
+
+#[test]
+fn snapshot_container_detail_exited_podman() {
+    let theme = Theme::cyberpunk();
+    let detail = ContainerDetail {
+        id: "0123456789ab0123456789ab0123456789ab0123456789ab0123456789ab0123".into(),
+        short_id: "0123456789ab".into(),
+        name: "nightly-backup".into(),
+        image: "registry.example.com/ops/backup:2024.10".into(),
+        state: ContainerState::Exited,
+        status: "Exited (1) 2 hours ago".into(),
+        runtime: ContainerRuntime::Podman,
+        ..Default::default()
+    };
+
+    let output = render_to_string(100, 24, |frame| {
+        container_detail::render_container_detail(frame, frame.area(), &theme, &detail);
+    });
+
+    insta::assert_snapshot!("container_detail_exited_podman", output);
 }

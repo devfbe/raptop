@@ -49,6 +49,35 @@ pub(crate) fn hint_line<'a>(theme: &Theme, hints: &[KeyHint<'a>]) -> Line<'a> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn snapshot_hint_line_in_a_bottom_border() {
+        use ratatui::widgets::{Block, Borders};
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(60, 3);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .title_bottom(hint_line(
+                        &theme,
+                        &[
+                            ("l", "listen-only"),
+                            ("s", "sort"),
+                            ("r", "reverse"),
+                            ("/", "filter"),
+                        ],
+                    ));
+                frame.render_widget(block, frame.area());
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let screen: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        insta::assert_snapshot!("hint_line_in_a_bottom_border", screen.join("\n"));
+    }
+
     fn rendered(line: &Line) -> String {
         line.spans.iter().map(|s| s.content.as_ref()).collect()
     }

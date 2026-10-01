@@ -1,0 +1,40 @@
+---
+source: crates/raptop-tui/src/widgets/settings.rs
+expression: settings_screen(&state)
+---
+
+
+
+
+                    ╔ Settings (Ctrl+S to save) ═══════════════════════════════╗
+                    ║  ── Appearance ──                                        ║
+                    ║ > Theme [</>]                    cyberpunk               ║
+                    ║   Default View [</>]             1 - Dashboard           ║
+                    ║   Show Header Bar [toggle]       ON                      ║
+                    ║   Show CPU Idle Line [toggle]    ON                      ║
+                    ║                                                          ║
+                    ║  ── Process list ──                                      ║
+                    ║   Show Kernel Threads [toggle]   OFF                     ║
+                    ║   Show Threads [toggle]          OFF                     ║
+                    ║   Process Sort Field [</>]       cpu                     ║
+                    ║   Sort Direction [</>]           desc                    ║
+                    ║                                                          ║
+                    ║  ── Data ──                                              ║
+                    ║   Refresh Rate (ms)              1000                    ║
+                    ║   Mouse Support [toggle]         ON                      ║
+                    ║   Hidden Interfaces              lo                      ║
+                    ║   Hidden Mounts                  (none)                  ║
+                    ║                                                          ║
+                    ║  ── Export ──                                            ║
+                    ║   Export Format [</>]            json                    ║
+                    ║   Export Directory               /srv/raptop/exports     ║
+                    ║                                                          ║
+                    ║  ── Docker ──                                            ║
+                    ║   Docker Socket                  /run/docker.sock        ║
+                    ║   Docker Grouping [toggle]       OFF                     ║
+                    ║                                                          ║
+                    ║                                                          ║
+                    ║                                                          ║
+                    ║                                                          ║
+                    ║                                                          ║
+                    ╚════ j/k navigate  Enter edit  Esc close  Ctrl+S save ════╝

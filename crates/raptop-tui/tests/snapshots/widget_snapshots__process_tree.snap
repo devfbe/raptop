@@ -1,0 +1,18 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🌳  Process Tree (8 procs) ─────────────────────────────────────────────────────────────╮
+│PID      User       CPU%    MEM%   MEM       State Name                                 │
+│1        root       0.1     0.0    976.6 KiB S     ▼ systemd                            │
+│600      felix      12.5    1.2    572.2 MiB S     ├─▼ firefox                          │
+│•601     felix      8.0     0.8    573.2 MiB S     │  ├── Web Content                   │
+│602      felix      3.0     0.3    574.1 MiB S     │  └── GPU Process                   │
+│400      root       0.3     0.0    381.5 MiB S     ├── systemd-journal                  │
+│500      root       0.0     0.0    476.8 MiB S     └─► sshd                             │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+╰ Space:expand/collapse e:expand-all c:collapse-all Enter:details F9/x:signal ───────────╯

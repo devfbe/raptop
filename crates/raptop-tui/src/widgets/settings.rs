@@ -588,7 +588,7 @@ pub(crate) fn render_settings(frame: &mut Frame, theme: &Theme, state: &Settings
     // Asked to close with unsaved changes: say what the keys do.
     if state.confirm_close {
         lines.push(Line::from(Span::styled(
-            "  Unsaved changes — s: save   d: discard   Esc: keep editing",
+            "  Unsaved — s: save   d: discard   Esc: keep editing",
             Style::default()
                 .fg(theme.alert_careful)
                 .add_modifier(Modifier::BOLD),
@@ -743,6 +743,54 @@ fn view_label(num: u8) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The overlay for `state`, drawn on a 100×40 screen.
+    fn settings_screen(state: &SettingsState) -> String {
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(100, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_settings(frame, &theme, state))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| {
+                let line: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                line.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A config that does not depend on the machine the test runs on.
+    fn fixed_config() -> AppConfig {
+        AppConfig {
+            export_dir: "/srv/raptop/exports".into(),
+            docker_socket: "/run/docker.sock".into(),
+            hidden_interfaces: vec!["lo".into()],
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn snapshot_settings_overlay() {
+        let mut state = SettingsState::default();
+        state.open(fixed_config());
+        insta::assert_snapshot!("settings_overlay", settings_screen(&state));
+    }
+
+    #[test]
+    fn snapshot_settings_overlay_with_unsaved_change_and_close_prompt() {
+        let mut state = SettingsState::default();
+        state.open(fixed_config());
+        state.selected = index_of(SettingsField::ShowThreads);
+        state.toggle_boolean();
+        state.confirm_close = true;
+        insta::assert_snapshot!(
+            "settings_overlay_unsaved_close_prompt",
+            settings_screen(&state)
+        );
+    }
 
     #[test]
     fn test_settings_state_default() {
