@@ -2050,13 +2050,16 @@ impl App {
             // header cells must not catch clicks meant for it.
             self.process_state.header_hits.clear();
             self.process_tree_state.show_kernel_threads = self.show_kernel_threads;
-            self.tree_nodes = process_tree::render_process_tree(
+            let list_version = self.process_list.builds;
+            process_tree::render_process_tree(
                 frame,
                 area,
                 &self.theme,
                 &sorted_procs,
+                list_version,
                 &mut self.process_tree_state,
                 &self.process_state,
+                &mut self.tree_nodes,
             );
             return;
         }
@@ -3616,13 +3619,13 @@ mod tests {
         let sort_before = app.process_state.sort_field;
         app.handle_key(KeyCode::Char('c'), KeyModifiers::NONE);
         assert!(
-            app.process_tree_state.expanded_pids.is_empty(),
+            app.process_tree_state.expanded_pids().is_empty(),
             "c should collapse the tree, not re-sort the table"
         );
         assert_eq!(app.process_state.sort_field, sort_before);
 
         app.handle_key(KeyCode::Char('e'), KeyModifiers::NONE);
-        assert!(!app.process_tree_state.expanded_pids.is_empty());
+        assert!(!app.process_tree_state.expanded_pids().is_empty());
     }
 
     #[test]

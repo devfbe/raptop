@@ -54,8 +54,8 @@ use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::key_hints::hint_line,
     widgets::table_layout::{
-        display_width, fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis,
-        ColumnFit, TABLE_COLUMN_SPACING,
+        display_width, fit_columns, fit_columns_from, header_hit_zones, row_window,
+        truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
     },
 };
 
@@ -207,8 +207,16 @@ fn mount_label(disk: &DiskSnapshot) -> String {
 }
 
 /// Sort disk snapshots according to the current sort configuration.
-fn sort_disks(disks: &mut [DiskSnapshot], field: DiskSortField, ascending: bool) {
+///
+/// Works on owned snapshots or references alike, so the views can sort
+/// references instead of cloning every disk on every frame.
+fn sort_disks<D: std::borrow::Borrow<DiskSnapshot>>(
+    disks: &mut [D],
+    field: DiskSortField,
+    ascending: bool,
+) {
     disks.sort_by(|a, b| {
+        let (a, b) = (a.borrow(), b.borrow());
         let ord = match field {
             DiskSortField::Device => a.name.cmp(&b.name),
             DiskSortField::Mount => a.mount_point.cmp(&b.mount_point),
@@ -238,8 +246,8 @@ pub fn render_disks(
     state: &mut DiskTableState,
     is_focused: bool,
 ) {
-    // Sort a local copy
-    let mut sorted_disks = disks.to_vec();
+    // Sort references; the snapshots themselves stay where they are.
+    let mut sorted_disks: Vec<&DiskSnapshot> = disks.iter().collect();
     sort_disks(&mut sorted_disks, state.sort_field, state.sort_ascending);
     state.visible_count = sorted_disks.len();
 
@@ -275,7 +283,7 @@ fn render_disk_table(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
-    disks: &[DiskSnapshot],
+    disks: &[&DiskSnapshot],
     state: &mut DiskTableState,
     is_focused: bool,
 ) {
@@ -424,98 +432,23 @@ fn render_disk_table(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows: Vec<Row> = disks
+    // Only the rows on screen are built: border, header and border take 3.
+    let window = row_window(
+        &mut state.table_state,
+        disks.len(),
+        usize::from(area.height.saturating_sub(3)),
+    );
+    let rows: Vec<Row> = disks[window.range()]
         .iter()
         .map(|disk| {
-            let pct = disk.used_percent();
-            let color = if pct >= 90.0 {
-                theme.alert_critical
-            } else if pct >= 75.0 {
-                theme.alert_warning
-            } else if pct >= 50.0 {
-                theme.alert_careful
-            } else {
-                theme.alert_ok
-            };
-
-            // Disk kind icon + label
-            let kind_str = match disk.kind {
-                raptop_core::models::DiskKind::Ssd => "SSD",
-                raptop_core::models::DiskKind::Hdd => "HDD",
-                raptop_core::models::DiskKind::Unknown => {
-                    if disk.is_removable {
-                        "USB"
-                    } else {
-                        "???"
-                    }
-                }
-            };
-            let kind_color = match disk.kind {
-                raptop_core::models::DiskKind::Ssd => theme.sparkline_primary,
-                raptop_core::models::DiskKind::Hdd => theme.fg_dim,
-                raptop_core::models::DiskKind::Unknown => {
-                    if disk.is_removable {
-                        theme.alert_warning
-                    } else {
-                        theme.fg_dim
-                    }
-                }
-            };
-
-            // Build a mini bar: 10 chars wide
-            let bar_width: usize = 10;
-            let filled = (pct / 100.0 * bar_width as f32) as usize;
-            let empty = bar_width.saturating_sub(filled);
-            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(empty));
-
-            // Build all 12 cells
-            let all_cells: Vec<Cell> = vec![
-                Cell::from(truncate_with_ellipsis(&disk.name, device_width as usize))
-                    .style(Style::default().fg(theme.fg)),
-                Cell::from(truncate_with_ellipsis(
-                    &mount_label(disk),
-                    mount_width as usize,
-                ))
-                .style(Style::default().fg(theme.fg)),
-                Cell::from(disk.fs_type.as_str()).style(Style::default().fg(theme.fg_dim)),
-                Cell::from(kind_str).style(Style::default().fg(kind_color)),
-                Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
-                Cell::from(format_bytes(disk.used_bytes())).style(Style::default().fg(color)),
-                Cell::from(format_bytes(disk.available_bytes)).style(Style::default().fg(theme.fg)),
-                Cell::from(format!("{:.1}%", pct))
-                    .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
-                Cell::from(bar).style(Style::default().fg(color)),
-                Cell::from(format_bytes_rate(disk.read_bytes_per_sec))
-                    .style(Style::default().fg(theme.disk_read)),
-                Cell::from(format_bytes_rate(disk.write_bytes_per_sec))
-                    .style(Style::default().fg(theme.disk_write)),
-                {
-                    let ip = disk.inodes_used_percent();
-                    let (inode_text, inode_color) = if disk.inodes_total == 0 {
-                        ("—".to_string(), theme.fg_dim)
-                    } else {
-                        let ic = if ip >= 90.0 {
-                            theme.alert_critical
-                        } else if ip >= 75.0 {
-                            theme.alert_warning
-                        } else if ip >= 50.0 {
-                            theme.alert_careful
-                        } else {
-                            theme.alert_ok
-                        };
-                        (format!("{:.1}%", ip), ic)
-                    };
-                    Cell::from(inode_text).style(Style::default().fg(inode_color))
-                },
-            ];
-
-            // Select only visible columns
-            let visible_cells: Vec<Cell> = visible_columns
-                .iter()
-                .map(|&i| all_cells[i].clone())
-                .collect();
-
-            Row::new(visible_cells)
+            Row::new(visible_columns.iter().map(|&i| {
+                let width = match i {
+                    0 => device_width,
+                    1 => mount_width,
+                    _ => COLUMN_FITS[i].min_width,
+                };
+                disk_cell(disk, i, width, theme)
+            }))
         })
         .collect();
 
@@ -552,7 +485,72 @@ fn render_disk_table(
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_stateful_widget(table, area, &mut state.table_state);
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, area, &mut window_state);
+}
+
+/// Colour for a fill level: green, then amber, orange and red as it fills.
+fn usage_color(percent: f32, theme: &Theme) -> ratatui::style::Color {
+    if percent >= 90.0 {
+        theme.alert_critical
+    } else if percent >= 75.0 {
+        theme.alert_warning
+    } else if percent >= 50.0 {
+        theme.alert_careful
+    } else {
+        theme.alert_ok
+    }
+}
+
+/// The cell for column `column` of `disk`'s row, cut to `width` cells where
+/// it is free text. Only the columns on screen are ever built.
+fn disk_cell(disk: &DiskSnapshot, column: usize, width: u16, theme: &Theme) -> Cell<'static> {
+    use raptop_core::models::DiskKind;
+
+    let pct = disk.used_percent();
+    let color = usage_color(pct, theme);
+    match column {
+        0 => Cell::from(truncate_with_ellipsis(&disk.name, usize::from(width)))
+            .style(Style::default().fg(theme.fg)),
+        1 => Cell::from(truncate_with_ellipsis(
+            &mount_label(disk),
+            usize::from(width),
+        ))
+        .style(Style::default().fg(theme.fg)),
+        2 => Cell::from(truncate_with_ellipsis(&disk.fs_type, usize::from(width)))
+            .style(Style::default().fg(theme.fg_dim)),
+        3 => {
+            let (kind, kind_color) = match disk.kind {
+                DiskKind::Ssd => ("SSD", theme.sparkline_primary),
+                DiskKind::Hdd => ("HDD", theme.fg_dim),
+                DiskKind::Unknown if disk.is_removable => ("USB", theme.alert_warning),
+                DiskKind::Unknown => ("???", theme.fg_dim),
+            };
+            Cell::from(kind).style(Style::default().fg(kind_color))
+        }
+        4 => Cell::from(format_bytes(disk.total_bytes)).style(Style::default().fg(theme.fg)),
+        5 => Cell::from(format_bytes(disk.used_bytes())).style(Style::default().fg(color)),
+        6 => Cell::from(format_bytes(disk.available_bytes)).style(Style::default().fg(theme.fg)),
+        7 => Cell::from(format!("{pct:.1}%"))
+            .style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+        8 => {
+            // A mini bar, 10 cells wide.
+            let bar_width: usize = 10;
+            let filled = ((pct / 100.0 * bar_width as f32) as usize).min(bar_width);
+            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(bar_width - filled));
+            Cell::from(bar).style(Style::default().fg(color))
+        }
+        9 => Cell::from(format_bytes_rate(disk.read_bytes_per_sec))
+            .style(Style::default().fg(theme.disk_read)),
+        10 => Cell::from(format_bytes_rate(disk.write_bytes_per_sec))
+            .style(Style::default().fg(theme.disk_write)),
+        _ if disk.inodes_total == 0 => Cell::from("—").style(Style::default().fg(theme.fg_dim)),
+        _ => {
+            let inodes = disk.inodes_used_percent();
+            Cell::from(format!("{inodes:.1}%"))
+                .style(Style::default().fg(usage_color(inodes, theme)))
+        }
+    }
 }
 
 /// 📈 Render I/O line chart for the currently selected disk.
@@ -572,7 +570,7 @@ pub fn render_disk_io_chart(
     // Find the selected disk name.
     let selected_disk = state.table_state.selected().and_then(|idx| {
         // We need to re-sort to match what the table shows.
-        let mut sorted = disks.to_vec();
+        let mut sorted: Vec<&DiskSnapshot> = disks.iter().collect();
         sort_disks(&mut sorted, state.sort_field, state.sort_ascending);
         sorted.get(idx).map(|d| d.name.clone())
     });

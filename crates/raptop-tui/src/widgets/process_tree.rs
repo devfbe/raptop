@@ -57,7 +57,10 @@ use raptop_core::models::ProcessSnapshot;
 
 use crate::{
     theme::{format_bytes, Theme},
-    widgets::process::{filter_spans, ProcessTableState},
+    widgets::{
+        process::{filter_spans, ProcessTableState},
+        table_layout::row_window,
+    },
 };
 
 /// 🌳 A node in the process tree.
@@ -85,18 +88,34 @@ pub struct ProcessTreeState {
     pub table_state: TableState,
     /// Total visible rows.
     pub visible_count: usize,
-    /// Set of expanded PIDs.
-    pub expanded_pids: std::collections::HashSet<u32>,
+    /// Set of expanded PIDs. Changed only through the methods below, which
+    /// keep the cached tree in step with it.
+    expanded_pids: std::collections::HashSet<u32>,
+    /// Bumped whenever `expanded_pids` changes.
+    expansion_revision: u64,
+    /// What the nodes handed out by the last render were built from.
+    built_from: Option<TreeKey>,
     /// Whether to show kernel threads.
     pub show_kernel_threads: bool,
     /// Whether roots have been auto-expanded on first render.
     has_been_expanded: bool,
     /// PID of the selected process.
     ///
-    /// The tree is rebuilt and its siblings re-sorted on every frame, so a
-    /// row index alone would slide to another process. After each rebuild
-    /// the selection is moved back to this PID.
+    /// The tree is rebuilt and its siblings re-sorted whenever the data
+    /// changes, so a row index alone would slide to another process. After
+    /// each rebuild the selection is moved back to this PID.
     pub tracked_pid: Option<u32>,
+}
+
+/// Everything a built tree depends on; while it stays the same the nodes
+/// from the last build are still right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TreeKey {
+    /// Version of the process list, as handed in by the caller.
+    list_version: u64,
+    /// [`ProcessTreeState::expansion_revision`] at build time.
+    expansion_revision: u64,
+    show_kernel_threads: bool,
 }
 
 impl ProcessTreeState {
@@ -145,11 +164,10 @@ impl ProcessTreeState {
             if idx < nodes.len() {
                 let pid = nodes[idx].process.pid;
                 if nodes[idx].has_children {
-                    if self.expanded_pids.contains(&pid) {
-                        self.expanded_pids.remove(&pid);
-                    } else {
+                    if !self.expanded_pids.remove(&pid) {
                         self.expanded_pids.insert(pid);
                     }
+                    self.expansion_revision += 1;
                 }
             }
         }
@@ -157,14 +175,19 @@ impl ProcessTreeState {
 
     /// Expand all nodes.
     pub fn expand_all(&mut self, processes: &[ProcessSnapshot]) {
-        for p in processes {
-            self.expanded_pids.insert(p.pid);
-        }
+        self.expanded_pids.extend(processes.iter().map(|p| p.pid));
+        self.expansion_revision += 1;
     }
 
     /// Collapse all nodes.
     pub fn collapse_all(&mut self) {
         self.expanded_pids.clear();
+        self.expansion_revision += 1;
+    }
+
+    /// The PIDs whose children are shown.
+    pub fn expanded_pids(&self) -> &std::collections::HashSet<u32> {
+        &self.expanded_pids
     }
 
     /// Get the PID of the currently selected node.
@@ -397,14 +420,22 @@ fn build_tree_prefix(node: &TreeNode, ancestor_is_last: &[bool]) -> String {
 ///
 /// `table` is the flat table's state, whose tags and filter the tree shares:
 /// tagged rows get the same bullet, and the filter prompt shows here too.
+///
+/// `nodes` holds the tree's rows and is kept between frames: it is only
+/// rebuilt when `list_version` (which the caller bumps whenever `processes`
+/// changes), the expanded nodes or the kernel-thread setting change, so
+/// redraws in between cost nothing. Only the rows on screen are drawn.
+#[allow(clippy::too_many_arguments)]
 pub fn render_process_tree(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     processes: &[ProcessSnapshot],
+    list_version: u64,
     state: &mut ProcessTreeState,
     table: &ProcessTableState,
-) -> Vec<TreeNode> {
+    nodes: &mut Vec<TreeNode>,
+) {
     // Auto-expand root processes on first render so the tree isn't empty
     if !state.has_been_expanded && !processes.is_empty() {
         state.has_been_expanded = true;
@@ -412,11 +443,20 @@ pub fn render_process_tree(
         state
             .expanded_pids
             .extend(root_pids(processes, state.show_kernel_threads));
+        state.expansion_revision += 1;
     }
 
-    let nodes = build_tree(processes, &state.expanded_pids, state.show_kernel_threads);
+    let key = TreeKey {
+        list_version,
+        expansion_revision: state.expansion_revision,
+        show_kernel_threads: state.show_kernel_threads,
+    };
+    if state.built_from != Some(key) {
+        *nodes = build_tree(processes, &state.expanded_pids, state.show_kernel_threads);
+        state.built_from = Some(key);
+    }
     state.visible_count = nodes.len();
-    state.restore_selection(&nodes);
+    state.restore_selection(nodes);
 
     let shown_count = processes
         .iter()
@@ -481,7 +521,7 @@ pub fn render_process_tree(
 
     if nodes.is_empty() {
         frame.render_widget(block, area);
-        return nodes;
+        return;
     }
 
     let header_cells = ["PID", "User", "CPU%", "MEM%", "MEM", "State", "Name"]
@@ -502,11 +542,18 @@ pub fn render_process_tree(
     } else {
         1.0
     };
-    let rows = nodes.iter().enumerate().map(|(index, node)| {
+    // Only the rows on screen are built: border, header and border take 3.
+    let window = row_window(
+        &mut state.table_state,
+        nodes.len(),
+        usize::from(area.height.saturating_sub(3)),
+    );
+    let rows = window.range().map(|index| {
+        let node = &nodes[index];
         let proc = &node.process;
 
         // Build proper tree-drawing prefix
-        let tree_prefix = build_tree_prefix(node, &ancestor_is_last(&nodes, index));
+        let tree_prefix = build_tree_prefix(node, &ancestor_is_last(nodes, index));
 
         // The same per-core / whole-machine reading (`I`) as the table.
         let shown_cpu = proc.cpu_percent / cpu_divisor;
@@ -570,8 +617,8 @@ pub fn render_process_tree(
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_stateful_widget(table, area, &mut state.table_state);
-    nodes
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, area, &mut window_state);
 }
 
 #[cfg(test)]
@@ -727,7 +774,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
+                render_process_tree(
+                    frame,
+                    frame.area(),
+                    &theme,
+                    &procs,
+                    0,
+                    &mut state,
+                    &table,
+                    &mut Vec::new(),
+                );
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -736,6 +792,52 @@ mod tests {
             .map(|pos| buf[pos].symbol().to_string())
             .collect();
         assert!(text.contains("100.0"), "800% over 8 cores: {text}");
+    }
+
+    #[test]
+    fn test_tree_is_only_rebuilt_when_its_inputs_change() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let procs = vec![proc(1, None), proc(2, Some(1))];
+        let table = ProcessTableState::default();
+        let mut state = ProcessTreeState::default();
+        let mut nodes = Vec::new();
+        let backend = ratatui::backend::TestBackend::new(80, 8);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut draw = |procs: &[ProcessSnapshot],
+                        version: u64,
+                        state: &mut ProcessTreeState,
+                        nodes: &mut Vec<TreeNode>| {
+            terminal
+                .draw(|frame| {
+                    render_process_tree(
+                        frame,
+                        frame.area(),
+                        &theme,
+                        procs,
+                        version,
+                        state,
+                        &table,
+                        nodes,
+                    );
+                })
+                .unwrap();
+        };
+        draw(&procs, 1, &mut state, &mut nodes);
+        assert_eq!(nodes.len(), 2);
+
+        // Same version: the nodes are reused as they are.
+        nodes[1].process.name = "marker".into();
+        draw(&procs, 1, &mut state, &mut nodes);
+        assert_eq!(nodes[1].process.name, "marker");
+
+        // A new list version rebuilds.
+        draw(&procs, 2, &mut state, &mut nodes);
+        assert_eq!(nodes[1].process.name, "p2");
+
+        // So does collapsing.
+        state.collapse_all();
+        draw(&procs, 2, &mut state, &mut nodes);
+        assert_eq!(nodes.len(), 1);
     }
 
     #[test]
@@ -750,7 +852,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
+                render_process_tree(
+                    frame,
+                    frame.area(),
+                    &theme,
+                    &procs,
+                    0,
+                    &mut state,
+                    &table,
+                    &mut Vec::new(),
+                );
             })
             .unwrap();
         let buf = terminal.backend().buffer();
@@ -815,7 +926,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
+                render_process_tree(
+                    frame,
+                    frame.area(),
+                    &theme,
+                    &procs,
+                    0,
+                    &mut state,
+                    &table,
+                    &mut Vec::new(),
+                );
             })
             .unwrap();
         let buf = terminal.backend().buffer();

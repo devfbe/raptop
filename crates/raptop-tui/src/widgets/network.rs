@@ -52,8 +52,8 @@ use raptop_core::models::NetworkSnapshot;
 use crate::{
     theme::{format_bytes, format_bytes_rate, Theme},
     widgets::table_layout::{
-        display_width, fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis,
-        ColumnFit, TABLE_COLUMN_SPACING,
+        display_width, fit_columns, fit_columns_from, header_hit_zones, row_window,
+        truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
     },
 };
 
@@ -215,8 +215,16 @@ fn total_drops(net: &NetworkSnapshot) -> u64 {
 }
 
 /// Sort network snapshots according to the current sort configuration.
-fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascending: bool) {
+///
+/// Works on owned snapshots or references alike, so the view can sort
+/// references instead of cloning every interface on every frame.
+fn sort_networks<N: std::borrow::Borrow<NetworkSnapshot>>(
+    nets: &mut [N],
+    field: NetworkSortField,
+    ascending: bool,
+) {
     nets.sort_by(|a, b| {
+        let (a, b) = (a.borrow(), b.borrow());
         let ord = match field {
             NetworkSortField::Interface => a.interface_name.cmp(&b.interface_name),
             NetworkSortField::RxRate => a.rx_bytes_per_sec.cmp(&b.rx_bytes_per_sec),
@@ -234,6 +242,41 @@ fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascendin
             ord.reverse()
         }
     });
+}
+
+/// The cell for column `column` of `net`'s row; the interface name is cut
+/// to `interface_width` cells. Only the columns on screen are ever built.
+fn network_cell(
+    net: &NetworkSnapshot,
+    column: usize,
+    interface_width: u16,
+    theme: &Theme,
+) -> Cell<'static> {
+    let counter = |value: u64| {
+        let color = if value > 0 {
+            theme.alert_critical
+        } else {
+            theme.fg_dim
+        };
+        Cell::from(value.to_string()).style(Style::default().fg(color))
+    };
+    match column {
+        0 => Cell::from(truncate_with_ellipsis(
+            &net.interface_name,
+            usize::from(interface_width),
+        ))
+        .style(Style::default().fg(theme.fg_highlight)),
+        1 => Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
+            .style(Style::default().fg(theme.net_rx)),
+        2 => Cell::from(format_bytes_rate(net.tx_bytes_per_sec))
+            .style(Style::default().fg(theme.net_tx)),
+        3 => Cell::from(format_bytes(net.total_rx_bytes)).style(Style::default().fg(theme.fg)),
+        4 => Cell::from(format_bytes(net.total_tx_bytes)).style(Style::default().fg(theme.fg)),
+        5 => Cell::from(net.rx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
+        6 => Cell::from(net.tx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
+        7 => counter(total_errors(net)),
+        _ => counter(total_drops(net)),
+    }
 }
 
 /// The newest `width` samples of `history`, oldest first.
@@ -262,8 +305,8 @@ pub fn render_network(
     state: &mut NetworkTableState,
     is_focused: bool,
 ) {
-    // Sort a local copy
-    let mut sorted_nets = networks.to_vec();
+    // Sort references; the snapshots themselves stay where they are.
+    let mut sorted_nets: Vec<&NetworkSnapshot> = networks.iter().collect();
     sort_networks(&mut sorted_nets, state.sort_field, state.sort_ascending);
     state.visible_count = sorted_nets.len();
 
@@ -421,43 +464,22 @@ pub fn render_network(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = sorted_nets.iter().map(|net| {
-        let total_errors = total_errors(net);
-        let total_drops = total_drops(net);
-
-        let all_cells: Vec<Cell> = vec![
-            Cell::from(truncate_with_ellipsis(
-                &net.interface_name,
-                interface_width as usize,
-            ))
-            .style(Style::default().fg(theme.fg_highlight)),
-            Cell::from(format_bytes_rate(net.rx_bytes_per_sec))
-                .style(Style::default().fg(theme.net_rx)),
-            Cell::from(format_bytes_rate(net.tx_bytes_per_sec))
-                .style(Style::default().fg(theme.net_tx)),
-            Cell::from(format_bytes(net.total_rx_bytes)).style(Style::default().fg(theme.fg)),
-            Cell::from(format_bytes(net.total_tx_bytes)).style(Style::default().fg(theme.fg)),
-            Cell::from(net.rx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(net.tx_packets.to_string()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(total_errors.to_string()).style(Style::default().fg(if total_errors > 0 {
-                theme.alert_critical
-            } else {
-                theme.fg_dim
-            })),
-            Cell::from(total_drops.to_string()).style(Style::default().fg(if total_drops > 0 {
-                theme.alert_critical
-            } else {
-                theme.fg_dim
-            })),
-        ];
-
-        let visible_cells: Vec<Cell> = visible_columns
-            .iter()
-            .map(|&i| all_cells[i].clone())
-            .collect();
-
-        Row::new(visible_cells)
-    });
+    // Only the rows on screen are built; the header takes one line.
+    let window = row_window(
+        &mut state.table_state,
+        sorted_nets.len(),
+        usize::from(chunks[0].height.saturating_sub(1)),
+    );
+    let rows: Vec<Row> = sorted_nets[window.range()]
+        .iter()
+        .map(|net| {
+            Row::new(
+                visible_columns
+                    .iter()
+                    .map(|&i| network_cell(net, i, interface_width, theme)),
+            )
+        })
+        .collect();
 
     // Same table the column choice came from — the interface column takes any
     // width left over so long names stay readable.
@@ -488,7 +510,8 @@ pub fn render_network(
         .header(header)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_stateful_widget(table, chunks[0], &mut state.table_state);
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, chunks[0], &mut window_state);
 
     // ─── RX/TX sparklines per interface ───────────────────────────
     if sparkline_height > 0 && !rx_histories.is_empty() {

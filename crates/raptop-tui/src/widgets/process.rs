@@ -49,13 +49,33 @@ use raptop_core::models::{ProcessIdentity, ProcessSnapshot, ProcessSortField, So
 use crate::{
     theme::{format_bytes, format_bytes_short, format_cpu_time, Theme},
     widgets::table_layout::{
-        fit_columns, fit_columns_from, header_hit_zones, truncate_with_ellipsis, ColumnFit,
-        TABLE_COLUMN_SPACING,
+        fit_columns, fit_columns_from, header_hit_zones, row_window, truncate_with_ellipsis,
+        ColumnFit, TABLE_COLUMN_SPACING,
     },
 };
 
 /// Total number of columns in the process table.
 const PROCESS_COLUMN_COUNT: usize = 13;
+
+// Width each column needs to stay readable, and how hard it fights for the
+// space. PID identifies the row, CPU%/MEM% are what the table is usually
+// opened for, and Command says what the process actually is; the rest is
+// detail a narrow panel can do without.
+const COLUMN_FITS: [ColumnFit; PROCESS_COLUMN_COUNT] = [
+    ColumnFit::new(8, 0),  // PID (plus room for the tag bullet)
+    ColumnFit::new(15, 2), // Name
+    ColumnFit::new(8, 7),  // User
+    ColumnFit::new(5, 8),  // State
+    ColumnFit::new(6, 1),  // CPU%
+    ColumnFit::new(6, 3),  // MEM%
+    ColumnFit::new(9, 5),  // MEM
+    ColumnFit::new(9, 11), // VIRT
+    ColumnFit::new(9, 10), // Swap
+    ColumnFit::new(4, 12), // THR
+    ColumnFit::new(9, 9),  // Time
+    ColumnFit::new(10, 6), // Disk
+    ColumnFit::new(12, 4), // Command (grows into whatever is left over)
+];
 
 /// 📋 State for the process table widget.
 ///
@@ -601,26 +621,6 @@ pub fn render_processes(
         ("Command", ProcessSortField::Command),
     ];
 
-    // Width each column needs to stay readable, and how hard it fights for the
-    // space. PID identifies the row, CPU%/MEM% are what the table is usually
-    // opened for, and Command says what the process actually is; the rest is
-    // detail a narrow panel can do without.
-    const COLUMN_FITS: [ColumnFit; PROCESS_COLUMN_COUNT] = [
-        ColumnFit::new(8, 0),  // PID (plus room for the tag bullet)
-        ColumnFit::new(15, 2), // Name
-        ColumnFit::new(8, 7),  // User
-        ColumnFit::new(5, 8),  // State
-        ColumnFit::new(6, 1),  // CPU%
-        ColumnFit::new(6, 3),  // MEM%
-        ColumnFit::new(9, 5),  // MEM
-        ColumnFit::new(9, 11), // VIRT
-        ColumnFit::new(9, 10), // Swap
-        ColumnFit::new(4, 12), // THR
-        ColumnFit::new(9, 9),  // Time
-        ColumnFit::new(10, 6), // Disk
-        ColumnFit::new(12, 4), // Command (grows into whatever is left over)
-    ];
-
     /// The trailing free-text column: it absorbs whatever width is left.
     const COMMAND_COLUMN: usize = PROCESS_COLUMN_COUNT - 1;
 
@@ -694,164 +694,29 @@ pub fn render_processes(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = processes.iter().map(|proc| {
-        // Colour and weight follow the number shown, so with Irix mode off a
-        // process busy on two of sixteen cores does not glow red.
-        let shown_cpu = proc.cpu_percent / cpu_divisor;
-        let cpu_color = theme.cpu_color_for_percent(shown_cpu);
-
-        // Kernel threads get dimmed styling and a [K] prefix
-        let dim = if proc.is_kernel_thread {
-            Modifier::DIM
-        } else {
-            Modifier::empty()
-        };
-
-        let name_display = truncate_with_ellipsis(
-            &if proc.is_kernel_thread {
-                format!("[K] {}", proc.name)
-            } else {
-                proc.name.clone()
-            },
-            name_width,
-        );
-
-        let tagged = state.tags.contains_key(&proc.pid);
-
-        // Build all 14 cells
-        let all_cells: Vec<Cell> = vec![
-            // PID — tagged rows carry a bullet, which reads at a glance
-            // without spending a column on it.
-            Cell::from(if tagged {
-                format!("•{}", proc.pid)
-            } else {
-                proc.pid.to_string()
-            })
-            .style(if tagged {
-                Style::default()
-                    .fg(theme.alert_careful)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.fg_dim).add_modifier(dim)
-            }),
-            // Name
-            Cell::from(name_display).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else {
-                        theme.fg_highlight
-                    })
-                    .add_modifier(dim),
-            ),
-            // User
-            Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg).add_modifier(dim)),
-            // State
-            Cell::from(proc.state.to_string()).style(
-                Style::default()
-                    .fg(match proc.state {
-                        raptop_core::models::ProcessState::Running => theme.cpu_low,
-                        raptop_core::models::ProcessState::Zombie => theme.alert_critical,
-                        raptop_core::models::ProcessState::Stopped => theme.alert_warning,
-                        _ => theme.fg_dim,
-                    })
-                    .add_modifier(dim),
-            ),
-            // CPU%
-            Cell::from(format!("{shown_cpu:.1}")).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else {
-                        cpu_color
-                    })
-                    .add_modifier(if shown_cpu > 50.0 && !proc.is_kernel_thread {
-                        Modifier::BOLD
-                    } else {
-                        dim
-                    }),
-            ),
-            // MEM%
-            Cell::from(format!("{:.1}", proc.mem_percent)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else if proc.mem_percent > 10.0 {
-                        theme.alert_warning
-                    } else if proc.mem_percent > 5.0 {
-                        theme.mem_used
-                    } else {
-                        theme.fg
-                    })
-                    .add_modifier(if proc.mem_percent > 10.0 && !proc.is_kernel_thread {
-                        Modifier::BOLD
-                    } else {
-                        dim
-                    }),
-            ),
-            // MEM (absolute)
-            Cell::from(format_bytes(proc.memory_bytes)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else if proc.mem_percent > 10.0 {
-                        theme.alert_warning
-                    } else {
-                        theme.fg
-                    })
-                    .add_modifier(dim),
-            ),
-            // VIRT
-            Cell::from(format_bytes(proc.virtual_memory_bytes))
-                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-            // Swap
-            Cell::from(format_bytes(proc.swap_bytes)).style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else if proc.swap_bytes > 0 {
-                        theme.alert_warning
-                    } else {
-                        theme.fg_dim
-                    })
-                    .add_modifier(dim),
-            ),
-            // THR
-            Cell::from(proc.thread_count.to_string())
-                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-            // Time
-            Cell::from(format_cpu_time(proc.cpu_time_secs))
-                .style(Style::default().fg(theme.fg).add_modifier(dim)),
-            // Disk I/O (combined R/W)
-            Cell::from(format!(
-                "{}/{}",
-                format_bytes_short(proc.disk_read_bytes),
-                format_bytes_short(proc.disk_written_bytes)
-            ))
-            .style(
-                Style::default()
-                    .fg(if proc.is_kernel_thread {
-                        theme.fg_dim
-                    } else if proc.disk_read_bytes > 0 || proc.disk_written_bytes > 0 {
-                        theme.disk_read
-                    } else {
-                        theme.fg_dim
-                    })
-                    .add_modifier(dim),
-            ),
-            // Command
-            Cell::from(truncate_with_ellipsis(&proc.command, command_width))
-                .style(Style::default().fg(theme.fg_dim).add_modifier(dim)),
-        ];
-
-        // Select only visible columns
-        let visible_cells: Vec<Cell> = visible_columns
-            .iter()
-            .map(|&i| all_cells[i].clone())
-            .collect();
-
-        Row::new(visible_cells)
-    });
+    // Only the rows on screen are built: border, header and border take 3.
+    let window = row_window(
+        &mut state.table_state,
+        processes.len(),
+        usize::from(area.height.saturating_sub(3)),
+    );
+    let context = CellContext {
+        theme,
+        cpu_divisor,
+        name_width,
+        command_width,
+    };
+    let rows: Vec<Row> = processes[window.range()]
+        .iter()
+        .map(|proc| {
+            let tagged = state.tags.contains_key(&proc.pid);
+            Row::new(
+                visible_columns
+                    .iter()
+                    .map(|&i| process_cell(proc, i, tagged, &context)),
+            )
+        })
+        .collect();
 
     // Widths come from the same table the column choice was made from, so what
     // was budgeted is what ratatui lays out. Command takes the leftover space.
@@ -885,7 +750,149 @@ pub fn render_processes(
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_stateful_widget(table, area, &mut state.table_state);
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, area, &mut window_state);
+}
+
+/// What every cell of the process table needs besides its process.
+struct CellContext<'t> {
+    theme: &'t Theme,
+    /// Divides CPU% for display (see [`ProcessTableState::cpu_divisor`]).
+    cpu_divisor: f32,
+    /// Cells the Name column has.
+    name_width: usize,
+    /// Cells the Command column has.
+    command_width: usize,
+}
+
+/// The cell for column `column` (an index into the process table's columns)
+/// of `proc`'s row. Only the columns on screen are ever built.
+fn process_cell(
+    proc: &ProcessSnapshot,
+    column: usize,
+    tagged: bool,
+    context: &CellContext<'_>,
+) -> Cell<'static> {
+    let theme = context.theme;
+    let kernel = proc.is_kernel_thread;
+    // Kernel threads get dimmed styling and a [K] prefix
+    let dim = if kernel {
+        Modifier::DIM
+    } else {
+        Modifier::empty()
+    };
+    let plain = |color| Style::default().fg(color).add_modifier(dim);
+
+    match column {
+        // PID — tagged rows carry a bullet, which reads at a glance without
+        // spending a column on it.
+        0 if tagged => Cell::from(format!("•{}", proc.pid)).style(
+            Style::default()
+                .fg(theme.alert_careful)
+                .add_modifier(Modifier::BOLD),
+        ),
+        0 => Cell::from(proc.pid.to_string()).style(plain(theme.fg_dim)),
+        1 => {
+            let name = if kernel {
+                truncate_with_ellipsis(&format!("[K] {}", proc.name), context.name_width)
+            } else {
+                truncate_with_ellipsis(&proc.name, context.name_width)
+            };
+            let color = if kernel {
+                theme.fg_dim
+            } else {
+                theme.fg_highlight
+            };
+            Cell::from(name).style(plain(color))
+        }
+        2 => Cell::from(truncate_with_ellipsis(
+            &proc.user,
+            usize::from(COLUMN_FITS[2].min_width),
+        ))
+        .style(plain(theme.fg)),
+        3 => {
+            let color = match proc.state {
+                raptop_core::models::ProcessState::Running => theme.cpu_low,
+                raptop_core::models::ProcessState::Zombie => theme.alert_critical,
+                raptop_core::models::ProcessState::Stopped => theme.alert_warning,
+                _ => theme.fg_dim,
+            };
+            Cell::from(proc.state.to_string()).style(plain(color))
+        }
+        4 => {
+            // Colour and weight follow the number shown, so with Irix mode
+            // off a process busy on two of sixteen cores does not glow red.
+            let shown_cpu = proc.cpu_percent / context.cpu_divisor;
+            let color = if kernel {
+                theme.fg_dim
+            } else {
+                theme.cpu_color_for_percent(shown_cpu)
+            };
+            let modifier = if shown_cpu > 50.0 && !kernel {
+                Modifier::BOLD
+            } else {
+                dim
+            };
+            Cell::from(format!("{shown_cpu:.1}"))
+                .style(Style::default().fg(color).add_modifier(modifier))
+        }
+        5 => {
+            let color = if kernel {
+                theme.fg_dim
+            } else if proc.mem_percent > 10.0 {
+                theme.alert_warning
+            } else if proc.mem_percent > 5.0 {
+                theme.mem_used
+            } else {
+                theme.fg
+            };
+            let modifier = if proc.mem_percent > 10.0 && !kernel {
+                Modifier::BOLD
+            } else {
+                dim
+            };
+            Cell::from(format!("{:.1}", proc.mem_percent))
+                .style(Style::default().fg(color).add_modifier(modifier))
+        }
+        6 => {
+            let color = if kernel {
+                theme.fg_dim
+            } else if proc.mem_percent > 10.0 {
+                theme.alert_warning
+            } else {
+                theme.fg
+            };
+            Cell::from(format_bytes(proc.memory_bytes)).style(plain(color))
+        }
+        7 => Cell::from(format_bytes(proc.virtual_memory_bytes)).style(plain(theme.fg_dim)),
+        8 => {
+            let color = if !kernel && proc.swap_bytes > 0 {
+                theme.alert_warning
+            } else {
+                theme.fg_dim
+            };
+            Cell::from(format_bytes(proc.swap_bytes)).style(plain(color))
+        }
+        9 => Cell::from(proc.thread_count.to_string()).style(plain(theme.fg_dim)),
+        10 => Cell::from(format_cpu_time(proc.cpu_time_secs)).style(plain(theme.fg)),
+        // Disk I/O (combined R/W)
+        11 => {
+            let busy = proc.disk_read_bytes > 0 || proc.disk_written_bytes > 0;
+            let color = if !kernel && busy {
+                theme.disk_read
+            } else {
+                theme.fg_dim
+            };
+            Cell::from(format!(
+                "{}/{}",
+                format_bytes_short(proc.disk_read_bytes),
+                format_bytes_short(proc.disk_written_bytes)
+            ))
+            .style(plain(color))
+        }
+        _ => Cell::from(truncate_with_ellipsis(&proc.command, context.command_width))
+            .style(plain(theme.fg_dim)),
+    }
 }
 
 #[cfg(test)]
@@ -1085,6 +1092,49 @@ mod tests {
             !cell.modifier.contains(Modifier::BOLD),
             "20% is not worth shouting about"
         );
+    }
+
+    #[test]
+    fn test_long_lists_scroll_to_the_selection() {
+        let theme = Theme::cyberpunk();
+        let list = procs(&(1..=10_000).collect::<Vec<u32>>());
+        let mut state = ProcessTableState::default();
+        state.table_state.select(Some(9_000));
+        let backend = ratatui::backend::TestBackend::new(120, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_processes(f, f.area(), &theme, &list, &mut state, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("proc9001"), "the selected row is on screen");
+        let offset = state.table_state.offset();
+        assert!(offset <= 9_000 && 9_000 < offset + 17, "offset {offset}");
+        assert_eq!(state.table_state.selected(), Some(9_000));
+    }
+
+    #[test]
+    fn test_long_user_names_are_cut_visibly() {
+        let mut state = ProcessTableState::default();
+        let procs = vec![ProcessSnapshot {
+            user: "systemd-timesync".into(),
+            ..busy_process()
+        }];
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(120, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_processes(f, f.area(), &theme, &procs, &mut state, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("systemd…"), "{text}");
     }
 
     #[test]
