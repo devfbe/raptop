@@ -15,7 +15,7 @@ use super::{ContainerRuntime, ContainerState};
 
 /// 🐳 Full detail view for a single container.
 ///
-/// Populated by [`SystemCollector::collect_container_detail`] from the
+/// Populated by [`SystemCollector::collect_container_detail`](crate::collector::SystemCollector::collect_container_detail) from the
 /// container's cgroup v2 hierarchy and per-process `/proc` data.
 /// Fields that require elevated privileges and fail with EPERM are
 /// set to sensible defaults (0 or empty).

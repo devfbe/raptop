@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// 🔍 Full detail view for a single process.
 ///
-/// Populated by [`SystemCollector::collect_process_detail`] from various
+/// Populated by [`SystemCollector::collect_process_detail`](crate::collector::SystemCollector::collect_process_detail) from various
 /// `/proc/<pid>/*` files. Text fields that require elevated privileges
 /// are set to `"(not visible without root)"`; ones that could not be read
 /// for another reason (the process exited, a kernel thread has no `exe`)
@@ -235,7 +235,7 @@ pub struct MemoryMapEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryRegion {
     /// Human-readable region type label (e.g., "Heap", "Stack",
-    /// "Shared Libraries", "Anonymous", "[vdso]").
+    /// "Shared Libraries", "Anonymous", "\[vdso\]").
     pub region_type: String,
 
     /// Total virtual mapping size in bytes (sum of `end - start` for all
