@@ -22,9 +22,7 @@
 //! | Field                | Source                                             |
 //! |----------------------|----------------------------------------------------|
 //! | `sensors`            | `SystemSnapshot::sensors` → `Vec<SensorSnapshot>`  |
-//! | `sensor_temp_history`| `SystemCollector::sensor_temp_history`              |
 //! | `batteries`          | `SystemSnapshot::batteries` → `Vec<BatterySnapshot>`|
-//! | `battery_history`    | `SystemCollector::battery_history`                 |
 //! | `fans`               | `SystemSnapshot::fans` → `Vec<FanSnapshot>`        |
 //! | `cpu`                | `SystemSnapshot::cpu` → per-core / average MHz      |
 //! | `topology`           | `SystemCollector::cpu_topology()`                   |
@@ -39,8 +37,6 @@
 //! - **`View::Health`** — Full-screen hardware health view (key `7` or `B`).
 //! - The dashboard overview still uses the standalone `sensor::render_sensors`
 //!   for its condensed left-column sensor panel.
-
-use std::collections::VecDeque;
 
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -59,20 +55,17 @@ use crate::theme::Theme;
 
 /// 🏥 Render the combined hardware health panel.
 ///
-/// Lays out temperature sensors on the left and batteries + fans on the right.
-/// Accepts all three data sources plus sensor temperature history and battery
-/// charge history for sparklines.
+/// Lays out temperature sensors on the left, batteries + fans on the right
+/// and pressure stall information along the bottom.
 #[allow(clippy::too_many_arguments)]
 pub fn render_health(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     sensors: &[SensorSnapshot],
-    sensor_temp_history: &[(String, VecDeque<f32>)],
     cpu: &CpuSnapshot,
     topology: Option<&CpuTopology>,
     batteries: &[BatterySnapshot],
-    battery_history: &[(String, VecDeque<f32>)],
     fans: &[FanSnapshot],
     pressure: &PsiSnapshot,
     tick: u64,
@@ -103,26 +96,10 @@ pub fn render_health(
         .split(vchunks[0]);
 
     // ─── Left: Temperature sensors ───────────────────────────
-    render_sensor_section(
-        frame,
-        cols[0],
-        theme,
-        sensors,
-        sensor_temp_history,
-        cpu,
-        topology,
-    );
+    render_sensor_section(frame, cols[0], theme, sensors, cpu, topology);
 
     // ─── Right: Batteries + Fans ─────────────────────────────
-    render_power_section(
-        frame,
-        cols[1],
-        theme,
-        batteries,
-        battery_history,
-        fans,
-        tick,
-    );
+    render_power_section(frame, cols[1], theme, batteries, fans, tick);
 
     // ─── Bottom: PSI (Pressure Stall Information) ────────────
     render_psi_section(frame, vchunks[1], theme, pressure);
@@ -138,7 +115,6 @@ fn render_sensor_section(
     area: Rect,
     theme: &Theme,
     sensors: &[SensorSnapshot],
-    _sensor_temp_history: &[(String, VecDeque<f32>)],
     cpu: &CpuSnapshot,
     topology: Option<&CpuTopology>,
 ) {
@@ -261,7 +237,6 @@ fn render_power_section(
     area: Rect,
     theme: &Theme,
     batteries: &[BatterySnapshot],
-    battery_history: &[(String, VecDeque<f32>)],
     fans: &[FanSnapshot],
     tick: u64,
 ) {
@@ -299,7 +274,7 @@ fn render_power_section(
     };
 
     if has_batteries && bat_pct > 0 {
-        render_battery_section(frame, chunks[0], theme, batteries, battery_history);
+        render_battery_section(frame, chunks[0], theme, batteries);
     }
 
     if has_fans && fan_pct > 0 {
@@ -318,7 +293,6 @@ fn render_battery_section(
     area: Rect,
     theme: &Theme,
     batteries: &[BatterySnapshot],
-    battery_history: &[(String, VecDeque<f32>)],
 ) {
     if area.height < 2 {
         return;
@@ -365,34 +339,29 @@ fn render_battery_section(
         if i >= chunks.len() {
             break;
         }
-        let hist = battery_history
-            .iter()
-            .find(|(name, _)| name == &bat.name)
-            .map(|(_, h)| h);
-        render_single_battery_art(frame, chunks[i], theme, bat, hist);
+        render_single_battery_art(frame, chunks[i], theme, bat);
+    }
+}
+
+/// Colour for a battery at `percent` charge: green from 60%, amber from 30%,
+/// red below.
+fn charge_color(percent: f32, theme: &Theme) -> ratatui::style::Color {
+    if percent >= 60.0 {
+        theme.alert_ok
+    } else if percent >= 30.0 {
+        theme.alert_warning
+    } else {
+        theme.alert_critical
     }
 }
 
 /// Render a single battery with ASCII art visualization and stats.
-fn render_single_battery_art(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    bat: &BatterySnapshot,
-    _history: Option<&VecDeque<f32>>,
-) {
+fn render_single_battery_art(frame: &mut Frame, area: Rect, theme: &Theme, bat: &BatterySnapshot) {
     if area.height < 3 || area.width < 20 {
         return;
     }
 
-    // Color based on charge level
-    let charge_color = if bat.charge_percent >= 60.0 {
-        theme.alert_ok
-    } else if bat.charge_percent >= 30.0 {
-        theme.alert_warning
-    } else {
-        theme.alert_critical
-    };
+    let charge_color = charge_color(bat.charge_percent, theme);
 
     let state_color = match bat.state {
         BatteryState::Charging => theme.alert_ok,
@@ -1060,28 +1029,41 @@ mod tests {
 
     #[test]
     fn test_battery_charge_color_thresholds() {
-        // Verify threshold boundaries for charge color selection
-        let high: f32 = 85.0;
-        let mid: f32 = 45.0;
-        let low: f32 = 15.0;
-        // High ≥ 60%
-        assert!(high >= 60.0);
-        // Medium ≥ 30% and < 60%
-        assert!(mid >= 30.0);
-        assert!(mid < 60.0);
-        // Low < 30%
-        assert!(low < 30.0);
+        let theme = Theme::cyberpunk();
+        assert_eq!(charge_color(85.0, &theme), theme.alert_ok);
+        assert_eq!(charge_color(60.0, &theme), theme.alert_ok);
+        assert_eq!(charge_color(59.9, &theme), theme.alert_warning);
+        assert_eq!(charge_color(30.0, &theme), theme.alert_warning);
+        assert_eq!(charge_color(15.0, &theme), theme.alert_critical);
     }
 
     #[test]
-    fn test_render_health_empty_data_no_panic() {
-        let sensors: Vec<SensorSnapshot> = vec![];
-        let batteries: Vec<BatterySnapshot> = vec![];
-        let fans: Vec<FanSnapshot> = vec![];
-        let history: Vec<(String, VecDeque<f32>)> = vec![];
-        // Just verify the data structures are valid — actual rendering
-        // requires a Frame which we test via snapshot tests.
-        let _ = (&sensors, &batteries, &fans, &history);
+    fn test_render_health_with_no_hardware_says_so() {
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(100, 25);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                render_health(
+                    f,
+                    f.area(),
+                    &theme,
+                    &[],
+                    &CpuSnapshot::default(),
+                    None,
+                    &[],
+                    &[],
+                    &PsiSnapshot::default(),
+                    0,
+                )
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("No batteries or fans detected"), "{text}");
     }
 
     #[test]

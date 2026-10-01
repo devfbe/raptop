@@ -117,11 +117,7 @@ pub fn render_system_detail(
     // ─── System info lines ───────────────────────────────────────
     let uptime_str = crate::theme::format_uptime(uptime_secs);
 
-    let gpu_str = if info.gpus.is_empty() || (info.gpus.len() == 1 && info.gpus[0] == "unknown") {
-        "N/A".to_string()
-    } else {
-        info.gpus.join(", ")
-    };
+    let gpu_str = gpu_label(&info.gpus);
 
     let info_entries: Vec<(&str, String)> = vec![
         ("Host", info.hostname.clone()),
@@ -217,6 +213,16 @@ pub fn render_system_detail(
     frame.render_widget(info_paragraph, chunks[1]);
 }
 
+/// The GPUs as listed in the info panel: comma-separated, or `N/A` when
+/// none were found (the collector reports a lone `unknown` then).
+fn gpu_label(gpus: &[String]) -> String {
+    match gpus {
+        [] => "N/A".to_string(),
+        [only] if only == "unknown" => "N/A".to_string(),
+        _ => gpus.join(", "),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,15 +270,28 @@ mod tests {
     }
 
     #[test]
-    fn test_system_detail_with_default_info_no_panic() {
-        // Just ensure the data preparation doesn't panic with default values.
-        let info = SystemInfo::default();
-        let gpu_str = if info.gpus.is_empty() || (info.gpus.len() == 1 && info.gpus[0] == "unknown")
-        {
-            "N/A".to_string()
-        } else {
-            info.gpus.join(", ")
-        };
-        assert_eq!(gpu_str, "N/A");
+    fn test_gpu_label() {
+        assert_eq!(gpu_label(&[]), "N/A");
+        assert_eq!(gpu_label(&["unknown".to_string()]), "N/A");
+        assert_eq!(
+            gpu_label(&["Intel UHD 620".to_string(), "NVIDIA MX150".to_string()]),
+            "Intel UHD 620, NVIDIA MX150"
+        );
+    }
+
+    #[test]
+    fn test_system_detail_with_default_info_shows_no_gpu() {
+        let theme = Theme::cyberpunk();
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_system_detail(f, f.area(), &theme, &SystemInfo::default(), 0, 0, 0))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("N/A"), "{text}");
     }
 }

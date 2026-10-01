@@ -232,51 +232,6 @@ fn compute_bar_area_height(
     needed.clamp(3, max_height.max(3))
 }
 
-/// Render breakdown line charts: **usr**, **sys**, optionally **idle**, **iowait**, and **steal**
-/// as separate side-by-side charts when the panel is wide enough.
-/// Otherwise, renders a single combined chart with all datasets overlaid as
-/// colored lines.
-///
-/// Render only the per-core CPU bar chart in a bordered panel.
-///
-/// This is the bar chart portion of [`render_cpu`] without the line charts,
-/// useful for layouts that render bars and charts in separate areas.
-pub fn render_cpu_bars(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    cpu: &CpuSnapshot,
-    topology: Option<&CpuTopology>,
-) {
-    let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " 🧠 CPU ",
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{:.1}% ", cpu.global_usage_percent),
-                Style::default()
-                    .fg(theme.cpu_color_for_percent(cpu.global_usage_percent))
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
-
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width < 8 || inner.height < 2 {
-        return;
-    }
-
-    render_segmented_bar_chart(frame, inner, theme, cpu, topology);
-}
-
 /// Render per-core CPU bar chart without a border.
 ///
 /// Use this when embedding inside a shared container block.
@@ -291,53 +246,6 @@ pub fn render_cpu_bars_borderless(
         return;
     }
     render_segmented_bar_chart_inner(frame, area, theme, cpu, topology, false);
-}
-
-/// Render only the CPU usage line charts (usr/sys/idle/iowait/steal) in a bordered panel.
-///
-/// This is the chart portion of [`render_cpu`] without the per-core bar chart,
-/// useful for layouts that render bars and charts in separate areas.
-#[allow(clippy::too_many_arguments)]
-pub fn render_cpu_charts(
-    frame: &mut Frame,
-    area: Rect,
-    theme: &Theme,
-    usr_history: &VecDeque<f32>,
-    sys_history: &VecDeque<f32>,
-    idle_history: &VecDeque<f32>,
-    iowait_history: &VecDeque<f32>,
-    steal_history: &VecDeque<f32>,
-    show_idle: bool,
-) {
-    let block = Block::default()
-        .title(Line::from(vec![Span::styled(
-            " 📈 CPU Usage ",
-            Style::default()
-                .fg(theme.title)
-                .add_modifier(Modifier::BOLD),
-        )]))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border_style());
-
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width < 8 || inner.height < 3 {
-        return;
-    }
-
-    render_breakdown_charts(
-        frame,
-        inner,
-        theme,
-        usr_history,
-        sys_history,
-        idle_history,
-        iowait_history,
-        steal_history,
-        show_idle,
-    );
 }
 
 /// Render CPU usage line charts without a border.

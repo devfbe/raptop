@@ -27,7 +27,6 @@
 //!           ├── container_detail::render_container_detail — 🐳 Container drill-down (cgroup limits, gauges)
 //!           ├── health::render_health          — ❤️ Hardware health (temps + batteries + fans)
 //!           ├── sensor::render_sensors         — 🌡️ Temperature sensors (used by dashboard overview)
-//!           ├── battery::render_batteries      — 🔋 Battery gauges (legacy, kept for reference)
 //!           ├── system_detail::render_system_detail — 🖥️ Neofetch-style system info
 //!           ├── cgroup_explorer::render_cgroup_explorer — 📂 Cgroup v2 filesystem browser
 //!           ├── help::render_help              — ❓ Scrollable help overlay
@@ -53,7 +52,6 @@
 //! 5. Add snapshot tests in `tests/widget_snapshots.rs`
 
 pub mod bar;
-pub mod battery;
 pub mod cgroup_explorer;
 pub mod connections;
 pub mod container_detail;

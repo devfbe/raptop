@@ -25,8 +25,8 @@ use raptop_core::models::{
 use raptop_tui::{
     theme::Theme,
     widgets::{
-        battery, cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health,
-        help, memory, network, process, process_detail, sensor, signal_dialog, system_detail,
+        cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
+        memory, network, process, process_detail, sensor, signal_dialog, system_detail,
     },
 };
 
@@ -757,97 +757,6 @@ fn snapshot_help_dialog_two_columns() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-//  Battery Widget
-// ═══════════════════════════════════════════════════════════════════════
-
-#[test]
-fn snapshot_battery_discharging() {
-    let theme = Theme::cyberpunk();
-    let batteries = vec![BatterySnapshot {
-        name: "BAT0".into(),
-        charge_percent: 67.5,
-        state: BatteryState::Discharging,
-        power_watts: -15.3,
-        energy_wh: 40.5,
-        energy_full_wh: 60.0,
-        energy_design_wh: 62.0,
-        voltage_v: 11.4,
-        time_to_empty_secs: 9540,
-        health_percent: 96.8,
-        technology: "Li-ion".into(),
-        cycle_count: Some(142),
-    }];
-
-    let output = render_to_string(70, 10, |frame| {
-        battery::render_battery(frame, frame.area(), &theme, &batteries);
-    });
-
-    insta::assert_snapshot!("battery_discharging", output);
-}
-
-#[test]
-fn snapshot_battery_charging() {
-    let theme = Theme::cyberpunk();
-    let batteries = vec![BatterySnapshot {
-        name: "BAT0".into(),
-        charge_percent: 23.0,
-        state: BatteryState::Charging,
-        power_watts: 45.0,
-        energy_wh: 13.8,
-        energy_full_wh: 60.0,
-        energy_design_wh: 62.0,
-        voltage_v: 12.6,
-        time_to_empty_secs: 3720,
-        health_percent: 96.8,
-        technology: "Li-poly".into(),
-        cycle_count: Some(350),
-    }];
-
-    let output = render_to_string(70, 10, |frame| {
-        battery::render_battery(frame, frame.area(), &theme, &batteries);
-    });
-
-    insta::assert_snapshot!("battery_charging", output);
-}
-
-#[test]
-fn snapshot_battery_full() {
-    let theme = Theme::cyberpunk();
-    let batteries = vec![BatterySnapshot {
-        name: "BAT0".into(),
-        charge_percent: 100.0,
-        state: BatteryState::Full,
-        power_watts: 0.0,
-        energy_wh: 60.0,
-        energy_full_wh: 60.0,
-        energy_design_wh: 62.0,
-        voltage_v: 12.8,
-        time_to_empty_secs: 0,
-        health_percent: 96.8,
-        technology: "Li-ion".into(),
-        cycle_count: None,
-    }];
-
-    let output = render_to_string(70, 10, |frame| {
-        battery::render_battery(frame, frame.area(), &theme, &batteries);
-    });
-
-    insta::assert_snapshot!("battery_full", output);
-}
-
-#[test]
-fn snapshot_battery_empty_list() {
-    let theme = Theme::cyberpunk();
-    let batteries: Vec<BatterySnapshot> = vec![];
-
-    let output = render_to_string(60, 6, |frame| {
-        battery::render_battery(frame, frame.area(), &theme, &batteries);
-    });
-
-    insta::assert_snapshot!("battery_empty", output);
-}
-
-// ═══════════════════════════════════════════════════════════════════════
 //  Connections Widget
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -1470,7 +1379,6 @@ fn snapshot_health_full() {
             critical_celsius: Some(95.0),
         },
     ];
-    let sensor_history: Vec<(String, VecDeque<f32>)> = vec![];
     let cpu = CpuSnapshot {
         cores: vec![
             CpuCoreSnapshot {
@@ -1501,7 +1409,6 @@ fn snapshot_health_full() {
         technology: "Li-ion".into(),
         cycle_count: Some(200),
     }];
-    let battery_history: Vec<(String, VecDeque<f32>)> = vec![];
     let fans = vec![
         FanSnapshot {
             label: "cpu_fan".into(),
@@ -1562,11 +1469,9 @@ fn snapshot_health_full() {
             frame.area(),
             &theme,
             &sensors,
-            &sensor_history,
             &cpu,
             None,
             &batteries,
-            &battery_history,
             &fans,
             &pressure,
             42,
@@ -1587,10 +1492,8 @@ fn snapshot_health_empty() {
             frame.area(),
             &theme,
             &[],
-            &[],
             &CpuSnapshot::default(),
             None,
-            &[],
             &[],
             &[],
             &pressure,
@@ -1626,10 +1529,8 @@ fn snapshot_health_sensors_only() {
             frame.area(),
             &theme,
             &sensors,
-            &[],
             &CpuSnapshot::default(),
             None,
-            &[],
             &[],
             &[],
             &pressure,
@@ -1701,10 +1602,8 @@ fn snapshot_health_high_pressure() {
             frame.area(),
             &theme,
             &sensors,
-            &[],
             &CpuSnapshot::default(),
             None,
-            &[],
             &[],
             &fans,
             &pressure,
