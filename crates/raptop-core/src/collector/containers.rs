@@ -52,52 +52,10 @@ impl ContainerTracker {
     }
 
     pub(super) fn collect(&mut self, processes: &[ProcessSnapshot]) -> Vec<Container> {
-        let mut container_map: HashMap<String, Container> = HashMap::new();
-
-        for proc in processes {
-            if proc.is_kernel_thread {
-                continue;
-            }
-            let cgroup_path = format!("/proc/{}/cgroup", proc.pid);
-            let Ok(content) = std::fs::read_to_string(&cgroup_path) else {
-                continue;
-            };
-
-            for line in content.lines() {
-                let parts: Vec<&str> = line.splitn(3, ':').collect();
-                if parts.len() != 3 {
-                    continue;
-                }
-                let path = parts[2];
-
-                // Match Docker or Podman cgroup patterns
-                let container_match = extract_container_id(path);
-                let Some((id, runtime)) = container_match else {
-                    continue;
-                };
-
-                let entry = container_map.entry(id.clone()).or_insert_with(|| {
-                    let short_id = id.get(..12).unwrap_or(&id).to_string();
-
-                    Container {
-                        id: id.clone(),
-                        short_id: short_id.clone(),
-                        name: short_id,
-                        image: String::new(),
-                        state: ContainerState::Running,
-                        status: "Running".to_string(),
-                        runtime,
-                        ..Default::default()
-                    }
-                });
-
-                entry.cpu_percent += proc.cpu_percent;
-                entry.memory_bytes += proc.memory_bytes;
-                entry.pids += 1;
-                entry.process_pids.push(proc.pid);
-                break; // Only need the first cgroup match per process
-            }
-        }
+        let mut container_map = aggregate_usage(processes, |proc| {
+            let content = std::fs::read_to_string(format!("/proc/{}/cgroup", proc.pid)).ok()?;
+            container_of_cgroup_file(&content)
+        });
 
         // Enrich with metadata from Docker/Podman socket API.
         // Only query the socket if we have containers that are missing from the cache.
@@ -129,6 +87,58 @@ impl ContainerTracker {
         containers.sort_by(|a, b| a.name.cmp(&b.name));
         containers
     }
+}
+
+/// Add up the usage of `processes` per container. `container_of` tells which
+/// container (ID and runtime) a process runs in, if any.
+fn aggregate_usage(
+    processes: &[ProcessSnapshot],
+    mut container_of: impl FnMut(&ProcessSnapshot) -> Option<(String, ContainerRuntime)>,
+) -> HashMap<String, Container> {
+    let mut container_map: HashMap<String, Container> = HashMap::new();
+
+    for proc in processes {
+        // /proc lists every thread like a process, each with the whole
+        // process's memory; counting them would multiply the container's
+        // memory and PID count by its thread count.
+        if proc.is_kernel_thread || proc.is_thread() {
+            continue;
+        }
+        let Some((id, runtime)) = container_of(proc) else {
+            continue;
+        };
+
+        let entry = container_map.entry(id.clone()).or_insert_with(|| {
+            let short_id = id.get(..12).unwrap_or(&id).to_string();
+
+            Container {
+                id: id.clone(),
+                short_id: short_id.clone(),
+                name: short_id,
+                image: String::new(),
+                state: ContainerState::Running,
+                status: "Running".to_string(),
+                runtime,
+                ..Default::default()
+            }
+        });
+
+        entry.cpu_percent += proc.cpu_percent;
+        entry.memory_bytes += proc.memory_bytes;
+        entry.pids += 1;
+        entry.process_pids.push(proc.pid);
+    }
+
+    container_map
+}
+
+/// The container a `/proc/<pid>/cgroup` file places its process in: the
+/// first cgroup line whose path names one.
+fn container_of_cgroup_file(content: &str) -> Option<(String, ContainerRuntime)> {
+    content.lines().find_map(|line| {
+        let (_, path) = line.split_once(':')?.1.split_once(':')?;
+        extract_container_id(path)
+    })
 }
 
 /// Extract a container ID and runtime from a cgroup path.
@@ -488,6 +498,46 @@ fn parse_container_json(body: &str) -> std::io::Result<HashMap<String, Container
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn process(pid: u32, tgid: u32, memory_bytes: u64) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid,
+            tgid,
+            memory_bytes,
+            cpu_percent: 1.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_aggregate_usage_counts_a_process_once_not_per_thread() {
+        // A JVM with two worker threads: /proc lists every thread with the
+        // whole process's RSS and its CPU share.
+        let id = "a".repeat(64);
+        let processes = [
+            process(100, 100, 1_000_000),
+            process(101, 100, 1_000_000),
+            process(102, 100, 1_000_000),
+        ];
+        let containers =
+            aggregate_usage(&processes, |_| Some((id.clone(), ContainerRuntime::Docker)));
+
+        let container = &containers[&id];
+        assert_eq!(container.memory_bytes, 1_000_000);
+        assert_eq!(container.pids, 1);
+        assert_eq!(container.process_pids, vec![100]);
+    }
+
+    #[test]
+    fn test_container_of_cgroup_file_reads_the_unified_line() {
+        let id = "b".repeat(64);
+        let content = format!("0::/system.slice/docker-{id}.scope\n");
+        assert_eq!(
+            container_of_cgroup_file(&content),
+            Some((id, ContainerRuntime::Docker))
+        );
+        assert_eq!(container_of_cgroup_file("0::/user.slice\n"), None);
+    }
 
     #[test]
     fn test_container_sockets_try_configured_docker_socket_first() {
