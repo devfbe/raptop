@@ -53,7 +53,26 @@ fn spawn_evil_process(tag: &str) -> EvilProcess {
         .env("EVIL", "\x1b[2J\u{202E}")
         .spawn()
         .expect("spawn evil shell");
+    wait_until_exec_done(child.id());
     EvilProcess { child, dir }
+}
+
+/// `spawn` can return while the child still runs the pre-exec copy of the
+/// test process, whose `/proc` entries (environment, command line) are ours.
+/// Wait until the child's command line is the one we asked for.
+fn wait_until_exec_done(pid: u32) {
+    let cmdline = format!("/proc/{pid}/cmdline");
+    let script: &[u8] = b"read -r line";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if std::fs::read(&cmdline)
+            .is_ok_and(|bytes| bytes.windows(script.len()).any(|w| w == script))
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("process {pid} did not exec within 5 s");
 }
 
 fn assert_clean(what: &str, s: &str) {
@@ -90,7 +109,11 @@ fn test_collected_process_detail_has_no_control_chars() {
     let detail = SystemCollector::collect_process_detail(evil.child.id());
 
     assert!(detail.cwd.contains("]0;cwd"), "{:?}", detail.cwd);
-    assert!(detail.environ.iter().any(|e| e.starts_with("EVIL=")));
+    assert!(
+        detail.environ.iter().any(|e| e.starts_with("EVIL=")),
+        "{:?}",
+        detail.environ
+    );
     assert_clean("cmdline", &detail.cmdline);
     assert_clean("exe", &detail.exe);
     assert_clean("cwd", &detail.cwd);
