@@ -573,8 +573,18 @@ impl SystemCollector {
         let mut per_process: std::collections::HashMap<u32, (u64, u32)> =
             std::collections::HashMap::with_capacity(processes.len());
         for process in processes.iter_mut().filter(|p| !p.is_thread()) {
-            if !process.is_kernel_thread {
-                process.swap_bytes = Self::read_proc_swap(process.pid);
+            if !process.is_kernel_thread
+                && let Some(status) = Self::read_proc_status(process.pid)
+            {
+                process.swap_bytes = status.swap_bytes;
+                // sysinfo reads a process's name, command line and executable
+                // only when it first sees it. A different name now means the
+                // process has exec'd another program since.
+                if !status.name.is_empty()
+                    && sanitize_display(&status.name) != process.name.as_str()
+                {
+                    Self::reread_after_exec(process, &status.name);
+                }
             }
             per_process.insert(process.pid, (process.swap_bytes, process.thread_count));
         }
@@ -592,13 +602,30 @@ impl SystemCollector {
         processes
     }
 
-    /// Read `VmSwap` from `/proc/<PID>/status`, in bytes. 0 if the file
-    /// cannot be read — a process that exited between listing and reading
-    /// is normal, not an error.
-    fn read_proc_swap(pid: u32) -> u64 {
+    /// Read `/proc/<PID>/status`. `None` if it cannot be read — a process
+    /// that exited between listing and reading is normal, not an error.
+    fn read_proc_status(pid: u32) -> Option<ProcStatus> {
         std::fs::read_to_string(format!("/proc/{pid}/status"))
-            .map(|content| parse_proc_status(&content).0)
-            .unwrap_or(0)
+            .ok()
+            .map(|content| parse_proc_status(&content))
+    }
+
+    /// Replace the name, command line and executable sysinfo remembered from
+    /// before `process` exec'd. Fields that cannot be read keep their value.
+    fn reread_after_exec(process: &mut ProcessSnapshot, name: &str) {
+        process.name = sanitize_display(name).into_owned();
+        if let Ok(bytes) = std::fs::read(format!("/proc/{}/cmdline", process.pid)) {
+            process.command = sanitize_string(
+                String::from_utf8_lossy(&bytes)
+                    .split('\0')
+                    .filter(|arg| !arg.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{}/exe", process.pid)) {
+            process.exe = sanitize_string(exe.to_string_lossy().into_owned());
+        }
     }
 
     /// Collect fan speed readings from `/sys/class/hwmon/hwmon*/fan*_input`.
@@ -1657,28 +1684,30 @@ fn parse_memory_regions_from_str(content: &str) -> (Vec<MemoryRegion>, Vec<Share
     (memory_regions, shared_libraries)
 }
 
-/// Parse the fields raptop needs out of a `/proc/<pid>/status` body.
-///
-/// Returns `(swap_bytes, thread_count, tgid)`; a field missing from the text
-/// comes back as `0`.
-fn parse_proc_status(content: &str) -> (u64, u32, u32) {
-    let mut swap: u64 = 0;
-    let mut threads: u32 = 0;
-    let mut tgid: u32 = 0;
+/// The fields raptop needs from `/proc/<pid>/status`.
+#[derive(Debug, Default, PartialEq)]
+struct ProcStatus {
+    /// The current program name (`comm`), as the kernel escapes it.
+    name: String,
+    /// Swapped-out memory in bytes.
+    swap_bytes: u64,
+}
+
+/// Parse a `/proc/<pid>/status` body; a field missing from the text is empty
+/// or `0`.
+fn parse_proc_status(content: &str) -> ProcStatus {
+    let mut status = ProcStatus::default();
     for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("VmSwap:") {
+        if let Some(rest) = line.strip_prefix("Name:") {
+            status.name = rest.trim_start_matches('\t').to_string();
+        } else if let Some(rest) = line.strip_prefix("VmSwap:") {
             // Value is in kB: "VmSwap:       128 kB"
-            let trimmed = rest.trim();
-            if let Some(kb_str) = trimmed.strip_suffix(" kB") {
-                swap = kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
+            if let Some(kb_str) = rest.trim().strip_suffix(" kB") {
+                status.swap_bytes = kb_str.trim().parse::<u64>().unwrap_or(0) * 1024;
             }
-        } else if let Some(rest) = line.strip_prefix("Threads:") {
-            threads = rest.trim().parse::<u32>().unwrap_or(0);
-        } else if let Some(rest) = line.strip_prefix("Tgid:") {
-            tgid = rest.trim().parse::<u32>().unwrap_or(0);
         }
     }
-    (swap, threads, tgid)
+    status
 }
 
 /// Parse hex-encoded IP:port from `/proc/net/tcp` format.
@@ -2149,26 +2178,24 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
-    fn test_parse_proc_status_reads_tgid_swap_and_threads() {
+    fn test_parse_proc_status_reads_name_and_swap() {
         let body = "Name:\tjava\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t691305\n\
                     Ngid:\t0\nPid:\t691321\nPPid:\t1\nThreads:\t200\nVmSwap:\t  1024 kB\n";
-        let (swap, threads, tgid) = parse_proc_status(body);
-        assert_eq!(swap, 1024 * 1024);
-        assert_eq!(threads, 200);
-        assert_eq!(tgid, 691_305);
+        let status = parse_proc_status(body);
+        assert_eq!(status.name, "java");
+        assert_eq!(status.swap_bytes, 1024 * 1024);
     }
 
     #[test]
-    fn test_parse_proc_status_missing_fields_are_zero() {
-        let (swap, threads, tgid) = parse_proc_status("Name:\tinit\nState:\tS (sleeping)\n");
-        assert_eq!((swap, threads, tgid), (0, 0, 0));
+    fn test_parse_proc_status_keeps_spaces_in_the_name() {
+        let status = parse_proc_status("Name:\tWeb Content\nVmSwap:\t0 kB\n");
+        assert_eq!(status.name, "Web Content");
     }
 
     #[test]
-    fn test_parse_proc_status_main_thread_has_tgid_equal_to_pid() {
-        let body = "Tgid:\t691305\nPid:\t691305\nThreads:\t200\n";
-        let (_, _, tgid) = parse_proc_status(body);
-        assert_eq!(tgid, 691_305);
+    fn test_parse_proc_status_missing_fields_are_empty() {
+        let status = parse_proc_status("State:\tS (sleeping)\n");
+        assert_eq!(status, ProcStatus::default());
     }
 
     #[test]

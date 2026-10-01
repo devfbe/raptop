@@ -61,6 +61,8 @@ The first public release.
 
 Fixes made while preparing the release:
 
+- A process that `exec`s another program shows its new name, command line
+  and executable instead of the ones it started with.
 - Strings from the system (process names, command lines, mount points,
   container names, …) are stripped of terminal control characters before they
   are drawn.
