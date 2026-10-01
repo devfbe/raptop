@@ -2,9 +2,16 @@
 name = "raptop-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "🦖 Core data collection and models for raptop — frontend-agnostic system monitoring"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "Data collection and models of the raptop system monitor: /proc, /sys and cgroup v2 on Linux"
+keywords = ["monitor", "system", "procfs", "linux", "metrics"]
+categories = ["os::linux-apis"]
+include = ["/src/**/*.rs", "/examples/**/*.rs", "/LICENSE"]
 
 [dependencies]
 sysinfo.workspace = true

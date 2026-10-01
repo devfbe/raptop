@@ -1,16 +1,24 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/raptop-core", "crates/raptop-tui", "."]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-authors = ["raptop contributors"]
+# ratatui 0.30 needs 1.88; so do the let chains in our own code.
+rust-version = "1.88"
+authors = ["Felix Becker <felix+git@becker.koeln>"]
 license = "MIT"
-repository = "https://github.com/raptop/raptop"
-description = "🦖 A blazing-fast, unified system monitor combining btop + htop + glances"
+repository = "https://github.com/devfbe/raptop"
+homepage = "https://github.com/devfbe/raptop"
+readme = "README.md"
+description = "A terminal system monitor for Linux, inspired by btop, htop and glances"
 
 [workspace.dependencies]
+# Our own crates (the version is what `cargo publish` uses).
+raptop-core = { path = "crates/raptop-core", version = "0.1.0" }
+raptop-tui = { path = "crates/raptop-tui", version = "0.1.0" }
+
 # Core system info
 sysinfo = "0.34"
 libc = "0.2"
@@ -50,18 +58,25 @@ tempfile = "3"
 name = "raptop"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
 description.workspace = true
+keywords = ["monitor", "tui", "system", "htop", "process"]
+categories = ["command-line-utilities"]
 default-run = "raptop"
+include = ["/src/**/*.rs", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [[bin]]
 name = "raptop"
 path = "src/main.rs"
 
 [dependencies]
-raptop-core = { path = "crates/raptop-core" }
-raptop-tui = { path = "crates/raptop-tui" }
+raptop-core.workspace = true
+raptop-tui.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

@@ -2,12 +2,19 @@
 name = "raptop-tui"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "🦖 Terminal UI frontend for raptop — a blazing-fast system monitor"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+description = "Terminal UI of the raptop system monitor, built on ratatui"
+keywords = ["monitor", "tui", "ratatui", "system", "process"]
+categories = ["command-line-utilities"]
+include = ["/src/**/*.rs", "/LICENSE"]
 
 [dependencies]
-raptop-core = { path = "../raptop-core" }
+raptop-core.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 unicode-width.workspace = true
