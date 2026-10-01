@@ -922,51 +922,61 @@ impl SystemCollector {
     ///
     /// This reads various files from `/proc/<pid>/` to gather cgroups,
     /// namespaces, memory maps, open file descriptors, environment, and
-    /// other deep details. Fields that require root access and fail with
-    /// EPERM are replaced with a `"(not visible without root)"` sentinel.
+    /// other deep details. Text fields that cannot be read say why:
+    /// `"(not visible without root)"` when access was denied (EACCES/EPERM),
+    /// `"(not available)"` otherwise (e.g. the process has exited).
     pub fn collect_process_detail(&self, pid: u32) -> ProcessDetail {
-        let proc_path = format!("/proc/{pid}");
+        Self::process_detail_at(std::path::Path::new("/proc"), pid)
+    }
+
+    /// [`Self::collect_process_detail`] with procfs mounted at `proc_root`.
+    fn process_detail_at(proc_root: &std::path::Path, pid: u32) -> ProcessDetail {
+        let proc_path = proc_root.join(pid.to_string());
+        let proc_path = proc_path.as_path();
         let root_hint = "(not visible without root)".to_string();
 
         // ─── cmdline ─────────────────────────────────────────
-        let cmdline = std::fs::read_to_string(format!("{proc_path}/cmdline"))
-            .map(|s| {
+        // Arguments and the environment are bytes, not necessarily UTF-8.
+        let cmdline = std::fs::read(proc_path.join("cmdline"))
+            .map(|bytes| {
                 sanitize_string(
-                    s.split('\0')
+                    String::from_utf8_lossy(&bytes)
+                        .split('\0')
                         .filter(|a| !a.is_empty())
                         .collect::<Vec<_>>()
                         .join(" "),
                 )
             })
-            .unwrap_or_else(|_| root_hint.clone());
+            .unwrap_or_else(|error| unreadable(&error));
 
         // ─── exe (readlink) ──────────────────────────────────
-        let exe = std::fs::read_link(format!("{proc_path}/exe"))
+        let exe = std::fs::read_link(proc_path.join("exe"))
             .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
-            .unwrap_or_else(|_| root_hint.clone());
+            .unwrap_or_else(|error| unreadable(&error));
 
         // ─── cwd (readlink) ──────────────────────────────────
-        let cwd = std::fs::read_link(format!("{proc_path}/cwd"))
+        let cwd = std::fs::read_link(proc_path.join("cwd"))
             .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
-            .unwrap_or_else(|_| root_hint.clone());
+            .unwrap_or_else(|error| unreadable(&error));
 
         // ─── root (readlink) ─────────────────────────────────
-        let root = std::fs::read_link(format!("{proc_path}/root"))
+        let root = std::fs::read_link(proc_path.join("root"))
             .map(|p| sanitize_display(&p.to_string_lossy()).into_owned())
-            .unwrap_or_else(|_| root_hint.clone());
+            .unwrap_or_else(|error| unreadable(&error));
 
         // ─── environ ─────────────────────────────────────────
-        let environ = std::fs::read_to_string(format!("{proc_path}/environ"))
-            .map(|s| {
-                s.split('\0')
+        let environ = std::fs::read(proc_path.join("environ"))
+            .map(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .split('\0')
                     .filter(|e| !e.is_empty())
                     .map(|e| sanitize_display(e).into_owned())
                     .collect()
             })
-            .unwrap_or_else(|_| vec![root_hint.clone()]);
+            .unwrap_or_else(|error| vec![unreadable(&error)]);
 
         // ─── status file (uid, gid, threads, etc.) ──────────
-        let status_raw = std::fs::read_to_string(format!("{proc_path}/status")).unwrap_or_default();
+        let status_raw = std::fs::read_to_string(proc_path.join("status")).unwrap_or_default();
         let uid = Self::extract_status_field(&status_raw, "Uid:");
         let gid = Self::extract_status_field(&status_raw, "Gid:");
         let threads = Self::extract_status_field(&status_raw, "Threads:")
@@ -982,7 +992,7 @@ impl SystemCollector {
                 .unwrap_or(0);
 
         // ─── cgroups ─────────────────────────────────────────
-        let cgroups = std::fs::read_to_string(format!("{proc_path}/cgroup"))
+        let cgroups = std::fs::read_to_string(proc_path.join("cgroup"))
             .map(|s| Self::parse_cgroups(&s))
             .unwrap_or_else(|_| {
                 vec![CgroupEntry {
@@ -993,45 +1003,45 @@ impl SystemCollector {
             });
 
         // ─── namespaces (readlink on /proc/PID/ns/*) ────────
-        let namespaces = Self::collect_namespaces(pid, &root_hint);
+        let namespaces = Self::collect_namespaces(proc_path, &root_hint);
 
         // ─── smaps_rollup (aggregated memory map summary) ────
-        let memory_maps = Self::collect_smaps_rollup(pid, &root_hint);
+        let memory_maps = Self::collect_smaps_rollup(proc_path, &root_hint);
 
         // ─── memory regions + shared libraries (/proc/PID/maps) ──
-        let (memory_regions, shared_libraries) = Self::collect_memory_regions(pid);
+        let (memory_regions, shared_libraries) = Self::collect_memory_regions(proc_path);
 
         // ─── open file descriptors (/proc/PID/fd) ───────────
-        let open_fds = Self::count_open_fds(pid);
+        let open_fds = Self::count_open_fds(proc_path);
 
         // ─── fd limit from /proc/PID/limits ──────────────────
-        let fd_limit = Self::extract_fd_limit(pid);
+        let fd_limit = Self::extract_fd_limit(proc_path);
 
         // ─── oom_score ───────────────────────────────────────
-        let oom_score = std::fs::read_to_string(format!("{proc_path}/oom_score"))
+        let oom_score = std::fs::read_to_string(proc_path.join("oom_score"))
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok())
             .unwrap_or(-1);
 
-        let oom_score_adj = std::fs::read_to_string(format!("{proc_path}/oom_score_adj"))
+        let oom_score_adj = std::fs::read_to_string(proc_path.join("oom_score_adj"))
             .ok()
             .and_then(|s| s.trim().parse::<i32>().ok())
             .unwrap_or(0);
 
         // ─── io stats (/proc/PID/io) ────────────────────────
-        let io_raw = std::fs::read_to_string(format!("{proc_path}/io")).unwrap_or_default();
+        let io_raw = std::fs::read_to_string(proc_path.join("io")).unwrap_or_default();
         let io_read_bytes = Self::extract_io_field(&io_raw, "read_bytes:");
         let io_write_bytes = Self::extract_io_field(&io_raw, "write_bytes:");
         let io_read_syscalls = Self::extract_io_field(&io_raw, "syscr:");
         let io_write_syscalls = Self::extract_io_field(&io_raw, "syscw:");
 
         // ─── loginuid ────────────────────────────────────────
-        let loginuid = std::fs::read_to_string(format!("{proc_path}/loginuid"))
+        let loginuid = std::fs::read_to_string(proc_path.join("loginuid"))
             .map(|s| sanitize_display(s.trim()).into_owned())
             .unwrap_or_else(|_| "N/A".into());
 
         // ─── cpuset ──────────────────────────────────────────
-        let cpuset = std::fs::read_to_string(format!("{proc_path}/cpuset"))
+        let cpuset = std::fs::read_to_string(proc_path.join("cpuset"))
             .map(|s| sanitize_display(s.trim()).into_owned())
             .unwrap_or_else(|_| root_hint.clone());
 
@@ -1122,8 +1132,8 @@ impl SystemCollector {
     }
 
     /// Read namespace inode info from `/proc/PID/ns/`.
-    fn collect_namespaces(pid: u32, root_hint: &str) -> Vec<NamespaceEntry> {
-        let ns_path = format!("/proc/{pid}/ns");
+    fn collect_namespaces(proc_path: &std::path::Path, root_hint: &str) -> Vec<NamespaceEntry> {
+        let ns_path = proc_path.join("ns");
         let ns_names = [
             "cgroup",
             "ipc",
@@ -1140,7 +1150,7 @@ impl SystemCollector {
         ns_names
             .iter()
             .map(|&name| {
-                let link = std::fs::read_link(format!("{ns_path}/{name}"));
+                let link = std::fs::read_link(ns_path.join(name));
                 let inode = link
                     .as_ref()
                     .ok()
@@ -1168,8 +1178,8 @@ impl SystemCollector {
     }
 
     /// Read `/proc/PID/smaps_rollup` for aggregated memory map info.
-    fn collect_smaps_rollup(pid: u32, root_hint: &str) -> Vec<MemoryMapEntry> {
-        let path = format!("/proc/{pid}/smaps_rollup");
+    fn collect_smaps_rollup(proc_path: &std::path::Path, root_hint: &str) -> Vec<MemoryMapEntry> {
+        let path = proc_path.join("smaps_rollup");
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(_) => {
@@ -1231,8 +1241,10 @@ impl SystemCollector {
     /// - Anonymous (no pathname, no special tag) — anonymous mappings
     ///
     /// Returns `(memory_regions, shared_libraries)`.
-    fn collect_memory_regions(pid: u32) -> (Vec<MemoryRegion>, Vec<SharedLibrary>) {
-        let path = format!("/proc/{pid}/maps");
+    fn collect_memory_regions(
+        proc_path: &std::path::Path,
+    ) -> (Vec<MemoryRegion>, Vec<SharedLibrary>) {
+        let path = proc_path.join("maps");
         match std::fs::read_to_string(&path) {
             Ok(content) => parse_memory_regions_from_str(&content),
             Err(_) => (Vec::new(), Vec::new()),
@@ -1261,15 +1273,15 @@ impl SystemCollector {
     }
 
     /// Count open file descriptors in `/proc/PID/fd/`.
-    fn count_open_fds(pid: u32) -> u32 {
-        std::fs::read_dir(format!("/proc/{pid}/fd"))
+    fn count_open_fds(proc_path: &std::path::Path) -> u32 {
+        std::fs::read_dir(proc_path.join("fd"))
             .map(|entries| entries.count() as u32)
             .unwrap_or(0)
     }
 
     /// Extract the file descriptor limit from `/proc/PID/limits`.
-    fn extract_fd_limit(pid: u32) -> u64 {
-        std::fs::read_to_string(format!("/proc/{pid}/limits"))
+    fn extract_fd_limit(proc_path: &std::path::Path) -> u64 {
+        std::fs::read_to_string(proc_path.join("limits"))
             .ok()
             .and_then(|contents| {
                 contents.lines().find_map(|line| {
@@ -1546,6 +1558,15 @@ impl Default for SystemCollector {
 }
 
 // ─── Decoupled parsers (testable without filesystem) ───────────────────
+
+/// What to show instead of a `/proc` value that could not be read: the
+/// root hint only when permissions were the problem.
+fn unreadable(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "(not visible without root)".to_string(),
+        _ => "(not available)".to_string(),
+    }
+}
 
 /// Our name for a sysinfo process status.
 fn process_state(status: sysinfo::ProcessStatus) -> ProcessState {
@@ -2042,6 +2063,22 @@ mod tests {
     }
 
     // ─── Decoupled parser tests ──────────────────────────────────────
+
+    #[test]
+    fn test_process_detail_shows_non_utf8_cmdline_and_environ() {
+        let proc_root = tempfile::tempdir().expect("tempdir");
+        let dir = proc_root.path().join("42");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // Latin-1 "café" — any bytes are allowed in argv and the environment.
+        std::fs::write(dir.join("cmdline"), b"/usr/bin/caf\xe9\0--now\0").expect("write");
+        std::fs::write(dir.join("environ"), b"LANG=C\0NAME=caf\xe9\0").expect("write");
+
+        let detail = SystemCollector::process_detail_at(proc_root.path(), 42);
+        assert_eq!(detail.cmdline, "/usr/bin/caf\u{fffd} --now");
+        assert_eq!(detail.environ, vec!["LANG=C", "NAME=caf\u{fffd}"]);
+        // A file that is simply not there is not a permission problem.
+        assert_ne!(detail.cwd, "(not visible without root)");
+    }
 
     #[test]
     fn test_process_state_knows_disk_sleep_and_tracing_stop() {

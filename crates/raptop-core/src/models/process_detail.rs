@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 /// 🔍 Full detail view for a single process.
 ///
 /// Populated by [`SystemCollector::collect_process_detail`] from various
-/// `/proc/<pid>/*` files. Fields that require elevated privileges and
-/// fail with EPERM are set to `"(not visible without root)"`.
+/// `/proc/<pid>/*` files. Text fields that require elevated privileges
+/// are set to `"(not visible without root)"`; ones that could not be read
+/// for another reason (the process exited, a kernel thread has no `exe`)
+/// to `"(not available)"`.
 ///
 /// # Examples
 ///
