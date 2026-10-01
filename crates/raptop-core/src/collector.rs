@@ -12,19 +12,24 @@
 //! CPU usage specifically needs two consecutive refreshes with a delay between
 //! them to compute meaningful values. The collector handles this transparently.
 
+mod containers;
+
 use std::collections::VecDeque;
 
 use sysinfo::{Components, Disks, Networks, System, Users};
 
 use crate::sanitize::{sanitize_display, sanitize_string};
 
+use containers::ContainerTracker;
+pub use containers::DEFAULT_DOCKER_SOCKET;
+
 use crate::models::{
-    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
-    ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry,
-    MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
-    NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
-    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
+    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, CoreTopology, CoreType,
+    CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot,
+    LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection,
+    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine,
+    PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot,
+    ThrottleSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -104,25 +109,14 @@ pub struct SystemCollector {
     /// Previous package throttle event count for detecting active throttling.
     prev_package_throttle_count: u64,
 
-    /// Cached container metadata (image, name) from Docker/Podman socket API.
-    /// Key is the full 64-char container ID.
-    container_meta_cache: std::collections::HashMap<String, ContainerMeta>,
+    /// Container detection state (metadata cache, API socket).
+    containers: ContainerTracker,
 
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
 
     /// Maximum number of historical data points to retain.
     history_depth: usize,
-
-    /// Docker API socket, tried before the Podman sockets.
-    docker_socket: std::path::PathBuf,
-}
-
-/// Cached metadata for a container obtained from the Docker/Podman socket API.
-#[derive(Debug, Clone)]
-struct ContainerMeta {
-    name: String,
-    image: String,
 }
 
 /// Normalize a disk device name to its basename.
@@ -235,10 +229,9 @@ impl SystemCollector {
             prev_global_cpu_times: CpuTimes::default(),
             prev_disk_io: std::collections::HashMap::new(),
             prev_package_throttle_count: 0,
-            container_meta_cache: std::collections::HashMap::new(),
+            containers: ContainerTracker::new(),
             last_refresh: std::time::Instant::now(),
             history_depth,
-            docker_socket: std::path::PathBuf::from(DEFAULT_DOCKER_SOCKET),
         }
     }
 
@@ -272,7 +265,7 @@ impl SystemCollector {
         let connections = self.collect_connections();
         let batteries = self.collect_batteries();
         let fans = Self::collect_fans();
-        let containers = self.collect_containers(&processes);
+        let containers = self.containers.collect(&processes);
         let load_average = self.collect_load_average();
         let uptime_secs = System::uptime();
         let pressure = Self::collect_pressure();
@@ -309,18 +302,13 @@ impl SystemCollector {
 
     /// The Docker API socket queried for container names and images.
     pub fn docker_socket(&self) -> &std::path::Path {
-        &self.docker_socket
+        self.containers.docker_socket()
     }
 
     /// Query container metadata from `path` instead of
     /// [`DEFAULT_DOCKER_SOCKET`] (Podman's sockets are still tried after it).
     pub fn set_docker_socket(&mut self, path: impl Into<std::path::PathBuf>) {
-        let path = path.into();
-        if path != self.docker_socket {
-            self.docker_socket = path;
-            // Names and images came from the old socket; ask the new one.
-            self.container_meta_cache.clear();
-        }
+        self.containers.set_docker_socket(path.into());
     }
 
     /// Get the current history depth setting.
@@ -1316,159 +1304,6 @@ impl SystemCollector {
         batteries
     }
 
-    // ─── Container detection (Docker + Podman via cgroup) ──────────────
-
-    /// Detect containers by scanning cgroup paths of running processes.
-    ///
-    /// Supports both Docker and Podman runtimes. Detects containers via
-    /// cgroup path patterns:
-    ///
-    /// **Docker:**
-    /// - `/docker/<64-hex-chars>`
-    /// - `/system.slice/docker-<64-hex-chars>.scope`
-    ///
-    /// **Podman:**
-    /// - `/libpod-<64-hex-chars>`
-    /// - `/machine.slice/libpod-<64-hex-chars>.scope`
-    /// - `/user.slice/user-*.slice/user@*.service/.../libpod-<hex>.scope`
-    /// - `libpod_parent/libpod-<64-hex-chars>`
-    ///
-    /// Falls back gracefully if no container runtime is detected.
-    fn collect_containers(&mut self, processes: &[ProcessSnapshot]) -> Vec<Container> {
-        let mut container_map: std::collections::HashMap<String, Container> =
-            std::collections::HashMap::new();
-
-        for proc in processes {
-            if proc.is_kernel_thread {
-                continue;
-            }
-            let cgroup_path = format!("/proc/{}/cgroup", proc.pid);
-            let Ok(content) = std::fs::read_to_string(&cgroup_path) else {
-                continue;
-            };
-
-            for line in content.lines() {
-                let parts: Vec<&str> = line.splitn(3, ':').collect();
-                if parts.len() != 3 {
-                    continue;
-                }
-                let path = parts[2];
-
-                // Match Docker or Podman cgroup patterns
-                let container_match = Self::extract_container_id(path);
-                let Some((id, runtime)) = container_match else {
-                    continue;
-                };
-
-                let entry = container_map.entry(id.clone()).or_insert_with(|| {
-                    let short_id = id.get(..12).unwrap_or(&id).to_string();
-
-                    Container {
-                        id: id.clone(),
-                        short_id: short_id.clone(),
-                        name: short_id,
-                        image: String::new(),
-                        state: ContainerState::Running,
-                        status: "Running".to_string(),
-                        runtime,
-                        ..Default::default()
-                    }
-                });
-
-                entry.cpu_percent += proc.cpu_percent;
-                entry.memory_bytes += proc.memory_bytes;
-                entry.pids += 1;
-                entry.process_pids.push(proc.pid);
-                break; // Only need the first cgroup match per process
-            }
-        }
-
-        // Enrich with metadata from Docker/Podman socket API.
-        // Only query the socket if we have containers that are missing from the cache.
-        if !container_map.is_empty() {
-            let needs_refresh = container_map
-                .keys()
-                .any(|id| !self.container_meta_cache.contains_key(id));
-            if needs_refresh {
-                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-                let sockets =
-                    container_socket_candidates(&self.docker_socket, runtime_dir.as_deref());
-                let fresh = query_container_metadata_from_socket(&sockets);
-                self.container_meta_cache.extend(fresh);
-            }
-
-            for container in container_map.values_mut() {
-                if let Some(meta) = self.container_meta_cache.get(&container.id) {
-                    if !meta.name.is_empty() {
-                        container.name.clone_from(&meta.name);
-                    }
-                    if !meta.image.is_empty() {
-                        container.image.clone_from(&meta.image);
-                    }
-                }
-            }
-        }
-
-        let mut containers: Vec<Container> = container_map.into_values().collect();
-        containers.sort_by(|a, b| a.name.cmp(&b.name));
-        containers
-    }
-
-    /// Extract a container ID and runtime from a cgroup path.
-    ///
-    /// Returns `Some((id, runtime))` if the path matches a known Docker or
-    /// Podman cgroup pattern, or `None` otherwise.
-    fn extract_container_id(path: &str) -> Option<(String, ContainerRuntime)> {
-        // ── Docker patterns ──────────────────────────────────────────
-        // Pattern: /docker/<64-hex-chars>
-        if let Some(rest) = path.strip_prefix("/docker/") {
-            let id = rest.split('/').next().unwrap_or("");
-            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some((id.to_string(), ContainerRuntime::Docker));
-            }
-        }
-        // Pattern: /system.slice/docker-<64-hex-chars>.scope (or anywhere with "docker-")
-        if path.contains("docker-") {
-            if let Some(start) = path.find("docker-") {
-                let after = &path[start + 7..];
-                let id: String = after
-                    .chars()
-                    .take_while(|c| c.is_ascii_hexdigit())
-                    .collect();
-                if id.len() == 64 {
-                    return Some((id, ContainerRuntime::Docker));
-                }
-            }
-        }
-
-        // ── Podman patterns ──────────────────────────────────────────
-        // Pattern: /libpod-<64-hex-chars> (direct path segment)
-        // Pattern: /machine.slice/libpod-<64-hex-chars>.scope
-        // Pattern: /user.slice/user-1000.slice/user@1000.service/.../libpod-<hex>.scope
-        // Pattern: libpod_parent/libpod-<64-hex-chars>
-        if path.contains("libpod-") {
-            if let Some(start) = path.find("libpod-") {
-                let after = &path[start + 7..];
-                let id: String = after
-                    .chars()
-                    .take_while(|c| c.is_ascii_hexdigit())
-                    .collect();
-                if id.len() == 64 {
-                    return Some((id, ContainerRuntime::Podman));
-                }
-            }
-        }
-        // Pattern: /libpod_parent/<64-hex-chars> (older Podman)
-        if let Some(rest) = path.strip_prefix("/libpod_parent/") {
-            let id = rest.split('/').next().unwrap_or("");
-            if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some((id.to_string(), ContainerRuntime::Podman));
-            }
-        }
-
-        None
-    }
-
     // ─── Neofetch-style system detection helpers ──────────────────────
 
     /// Detect the Linux distribution from /etc/os-release or fall back to sysinfo.
@@ -1743,10 +1578,6 @@ impl SystemCollector {
         }
     }
 
-    // ─── Parsing helpers for process detail ──────────────────────────
-
-    // ─── Container detail collection (reads cgroup v2 + /proc) ───────
-
     /// Collect detailed information for a single container.
     ///
     /// Looks up the container by ID in the current snapshot, then reads
@@ -1762,161 +1593,10 @@ impl SystemCollector {
         containers: &[Container],
         processes: &[ProcessSnapshot],
     ) -> ContainerDetail {
-        // Find the container in the current snapshot
-        let container = containers.iter().find(|c| c.id == container_id);
-        let Some(container) = container else {
-            return ContainerDetail {
-                id: container_id.to_string(),
-                // `get` instead of indexing: the ID comes from the caller
-                // and need not be ASCII hex.
-                short_id: container_id.get(..12).unwrap_or(container_id).to_string(),
-                name: "unknown".to_string(),
-                status: "not found".to_string(),
-                ..Default::default()
-            };
-        };
-
-        // ─── Discover the cgroup path for this container ────────
-        let cgroup_path = Self::find_container_cgroup_path(container_id, &container.process_pids);
-
-        // ─── Read cgroup v2 resource limits ─────────────────────
-        let (cgroup_memory_max, cgroup_memory_current) = Self::read_cgroup_memory(&cgroup_path);
-        let cgroup_cpu_max = Self::read_cgroup_cpu_max(&cgroup_path);
-        let (cgroup_pids_max, cgroup_pids_current) = Self::read_cgroup_pids(&cgroup_path);
-
-        // ─── Build per-process list ─────────────────────────────
-        let container_processes: Vec<ContainerProcess> = container
-            .process_pids
-            .iter()
-            .filter_map(|&pid| {
-                processes
-                    .iter()
-                    .find(|p| p.pid == pid)
-                    .map(|p| ContainerProcess {
-                        pid: p.pid,
-                        name: p.name.clone(),
-                        cpu_percent: p.cpu_percent,
-                        memory_bytes: p.memory_bytes,
-                        state: format!("{}", p.state),
-                        command: p.command.clone(),
-                    })
-            })
-            .collect();
-
-        let mem_pct = if container.memory_limit_bytes > 0 {
-            container.memory_bytes as f64 / container.memory_limit_bytes as f64 * 100.0
-        } else {
-            0.0
-        };
-
-        ContainerDetail {
-            id: container.id.clone(),
-            short_id: container.short_id.clone(),
-            name: container.name.clone(),
-            image: container.image.clone(),
-            state: container.state,
-            status: container.status.clone(),
-            runtime: container.runtime,
-            cpu_percent: container.cpu_percent,
-            memory_bytes: container.memory_bytes,
-            memory_limit_bytes: container.memory_limit_bytes,
-            memory_percent: mem_pct as f32,
-            pids: container.pids,
-            cgroup_memory_max,
-            cgroup_memory_current,
-            cgroup_cpu_max,
-            cgroup_pids_max,
-            cgroup_pids_current,
-            cgroup_path: sanitize_string(cgroup_path),
-            net_rx_bytes: container.net_rx_bytes,
-            net_tx_bytes: container.net_tx_bytes,
-            block_read_bytes: container.block_read_bytes,
-            block_write_bytes: container.block_write_bytes,
-            processes: container_processes,
-        }
+        containers::collect_container_detail(container_id, containers, processes)
     }
 
-    /// Find the cgroup path for a container by scanning its processes.
-    ///
-    /// Reads `/proc/PID/cgroup` for the first available PID and extracts
-    /// the cgroup v2 unified path (hierarchy 0).
-    fn find_container_cgroup_path(container_id: &str, pids: &[u32]) -> String {
-        for &pid in pids {
-            let cgroup_file = format!("/proc/{pid}/cgroup");
-            let Ok(content) = std::fs::read_to_string(&cgroup_file) else {
-                continue;
-            };
-            for line in content.lines() {
-                let parts: Vec<&str> = line.splitn(3, ':').collect();
-                if parts.len() == 3 && parts[0] == "0" {
-                    // cgroup v2 unified hierarchy
-                    return parts[2].to_string();
-                }
-            }
-        }
-        // Fallback: construct a plausible path
-        format!("/system.slice/docker-{container_id}.scope")
-    }
-
-    /// Read cgroup v2 memory limits and current usage.
-    ///
-    /// Returns `(memory_max_bytes, memory_current_bytes)`.
-    /// `memory_max` is `u64::MAX` when set to "max" (unlimited).
-    fn read_cgroup_memory(cgroup_path: &str) -> (u64, u64) {
-        let base = format!("/sys/fs/cgroup{cgroup_path}");
-
-        let memory_max = std::fs::read_to_string(format!("{base}/memory.max"))
-            .map(|s| {
-                let trimmed = s.trim();
-                if trimmed == "max" {
-                    u64::MAX
-                } else {
-                    trimmed.parse::<u64>().unwrap_or(0)
-                }
-            })
-            .unwrap_or(0);
-
-        let memory_current = std::fs::read_to_string(format!("{base}/memory.current"))
-            .map(|s| s.trim().parse::<u64>().unwrap_or(0))
-            .unwrap_or(0);
-
-        (memory_max, memory_current)
-    }
-
-    /// Read cgroup v2 CPU max quota.
-    ///
-    /// Returns the raw content of `cpu.max` (e.g., "100000 100000" or "max 100000").
-    fn read_cgroup_cpu_max(cgroup_path: &str) -> String {
-        let base = format!("/sys/fs/cgroup{cgroup_path}");
-        std::fs::read_to_string(format!("{base}/cpu.max"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "N/A".to_string())
-    }
-
-    /// Read cgroup v2 PIDs limit and current count.
-    ///
-    /// Returns `(pids_max, pids_current)`.
-    /// `pids_max` is `u64::MAX` when set to "max" (unlimited).
-    fn read_cgroup_pids(cgroup_path: &str) -> (u64, u64) {
-        let base = format!("/sys/fs/cgroup{cgroup_path}");
-
-        let pids_max = std::fs::read_to_string(format!("{base}/pids.max"))
-            .map(|s| {
-                let trimmed = s.trim();
-                if trimmed == "max" {
-                    u64::MAX
-                } else {
-                    trimmed.parse::<u64>().unwrap_or(0)
-                }
-            })
-            .unwrap_or(0);
-
-        let pids_current = std::fs::read_to_string(format!("{base}/pids.current"))
-            .map(|s| s.trim().parse::<u64>().unwrap_or(0))
-            .unwrap_or(0);
-
-        (pids_max, pids_current)
-    }
+    // ─── Parsing helpers for process detail ──────────────────────────
 
     // ─── Parsing helpers for process detail ──────────────────────────
 
@@ -2789,168 +2469,9 @@ fn parse_proc_net_line_from_str(
     })
 }
 
-// ─── Container socket API helpers ──────────────────────────────────────
-
-/// Docker API socket used unless the config names another one.
-pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
-
-/// Sockets to ask for container metadata, in order: the Docker socket,
-/// then rootless Podman (`$XDG_RUNTIME_DIR/podman/podman.sock`, only when
-/// `XDG_RUNTIME_DIR` is set), then root Podman.
-fn container_socket_candidates(
-    docker_socket: &std::path::Path,
-    xdg_runtime_dir: Option<&std::ffi::OsStr>,
-) -> Vec<std::path::PathBuf> {
-    let mut sockets = vec![docker_socket.to_path_buf()];
-    if let Some(dir) = xdg_runtime_dir.filter(|dir| !dir.is_empty()) {
-        sockets.push(std::path::Path::new(dir).join("podman/podman.sock"));
-    }
-    sockets.push(std::path::PathBuf::from("/run/podman/podman.sock"));
-    sockets
-}
-
-/// Query the Docker or Podman socket API for container metadata.
-///
-/// Tries `sockets` in order and returns the first non-empty map of full
-/// container ID → metadata.
-fn query_container_metadata_from_socket(
-    sockets: &[std::path::PathBuf],
-) -> std::collections::HashMap<String, ContainerMeta> {
-    for sock_path in sockets {
-        if !sock_path.exists() {
-            continue;
-        }
-        if let Ok(result) = query_containers_via_socket(sock_path) {
-            if !result.is_empty() {
-                return result;
-            }
-        }
-    }
-    std::collections::HashMap::new()
-}
-
-/// Perform a raw HTTP GET over a Unix socket and parse the JSON response.
-fn query_containers_via_socket(
-    sock_path: &std::path::Path,
-) -> std::io::Result<std::collections::HashMap<String, ContainerMeta>> {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::net::UnixStream;
-
-    let mut stream = UnixStream::connect(sock_path)?;
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
-
-    // Send a minimal HTTP/1.0 request (HTTP/1.0 avoids chunked encoding).
-    let request = "GET /containers/json?all=true HTTP/1.0\r\nHost: localhost\r\n\r\n";
-    stream.write_all(request.as_bytes())?;
-
-    let mut reader = BufReader::new(&stream);
-
-    // Read status line
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line)?;
-    if !status_line.contains("200") {
-        return Ok(std::collections::HashMap::new());
-    }
-
-    // Skip headers until empty line
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        if line.trim().is_empty() {
-            break;
-        }
-    }
-
-    // Read body
-    let mut body = String::new();
-    reader.read_to_string(&mut body)?;
-
-    parse_container_json(&body)
-}
-
-/// Parse the JSON array from `/containers/json` into a metadata map.
-///
-/// Expected JSON structure (both Docker and Podman):
-/// ```json
-/// [{"Id": "abc123...", "Image": "nginx:latest", "Names": ["/mycontainer"]}]
-/// ```
-fn parse_container_json(
-    body: &str,
-) -> std::io::Result<std::collections::HashMap<String, ContainerMeta>> {
-    let mut map = std::collections::HashMap::new();
-
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Ok(map);
-    };
-
-    let Some(containers) = parsed.as_array() else {
-        return Ok(map);
-    };
-
-    for container in containers {
-        let id = container
-            .get("Id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        if id.is_empty() {
-            continue;
-        }
-
-        let image = container
-            .get("Image")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-
-        // Names is an array; Docker prefixes with "/", Podman does not.
-        let name = container
-            .get("Names")
-            .and_then(|v| v.as_array())
-            .and_then(|arr| arr.first())
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .trim_start_matches('/');
-
-        map.insert(
-            id,
-            ContainerMeta {
-                name: sanitize_display(name).into_owned(),
-                image: sanitize_display(image).into_owned(),
-            },
-        );
-    }
-
-    Ok(map)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_container_sockets_try_configured_docker_socket_first() {
-        let sockets = container_socket_candidates(
-            std::path::Path::new("/srv/docker.sock"),
-            Some(std::ffi::OsStr::new("/run/user/1000")),
-        );
-        assert_eq!(
-            sockets,
-            vec![
-                std::path::PathBuf::from("/srv/docker.sock"),
-                std::path::PathBuf::from("/run/user/1000/podman/podman.sock"),
-                std::path::PathBuf::from("/run/podman/podman.sock"),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_container_sockets_skip_rootless_podman_without_runtime_dir() {
-        let sockets =
-            container_socket_candidates(std::path::Path::new("/var/run/docker.sock"), None);
-        assert!(!sockets.iter().any(|p| p.as_os_str().is_empty()));
-        assert_eq!(sockets.len(), 2);
-    }
 
     #[test]
     fn test_collector_docker_socket_is_configurable() {
@@ -3024,65 +2545,6 @@ mod tests {
         let snapshot = collector.refresh();
         let json = serde_json::to_string(&snapshot);
         assert!(json.is_ok());
-    }
-
-    // ─── Container ID extraction tests ───────────────────────────────
-
-    #[test]
-    fn test_extract_container_id_docker_direct() {
-        let id = "a".repeat(64);
-        let path = format!("/docker/{id}");
-        let result = SystemCollector::extract_container_id(&path);
-        assert_eq!(result, Some((id, ContainerRuntime::Docker)));
-    }
-
-    #[test]
-    fn test_extract_container_id_docker_systemd_scope() {
-        let id = "b".repeat(64);
-        let path = format!("/system.slice/docker-{id}.scope");
-        let result = SystemCollector::extract_container_id(&path);
-        assert_eq!(result, Some((id, ContainerRuntime::Docker)));
-    }
-
-    #[test]
-    fn test_extract_container_id_podman_libpod() {
-        let id = "c".repeat(64);
-        let path = format!("/machine.slice/libpod-{id}.scope");
-        let result = SystemCollector::extract_container_id(&path);
-        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
-    }
-
-    #[test]
-    fn test_extract_container_id_podman_user_slice() {
-        let id = "d".repeat(64);
-        let path =
-            format!("/user.slice/user-1000.slice/user@1000.service/app.slice/libpod-{id}.scope");
-        let result = SystemCollector::extract_container_id(&path);
-        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
-    }
-
-    #[test]
-    fn test_extract_container_id_podman_libpod_parent() {
-        let id = "e".repeat(64);
-        let path = format!("/libpod_parent/{id}");
-        let result = SystemCollector::extract_container_id(&path);
-        assert_eq!(result, Some((id, ContainerRuntime::Podman)));
-    }
-
-    #[test]
-    fn test_extract_container_id_no_match() {
-        assert!(SystemCollector::extract_container_id("/system.slice/sshd.service").is_none());
-        assert!(SystemCollector::extract_container_id("/user.slice/user-1000.slice").is_none());
-        assert!(SystemCollector::extract_container_id("/").is_none());
-        assert!(SystemCollector::extract_container_id("").is_none());
-    }
-
-    #[test]
-    fn test_extract_container_id_short_hex_no_match() {
-        // 32 chars is not long enough (need 64)
-        let short_id = "a".repeat(32);
-        let path = format!("/docker/{short_id}");
-        assert!(SystemCollector::extract_container_id(&path).is_none());
     }
 
     // ─── Disk I/O rate regression tests ──────────────────────────────
@@ -3743,62 +3205,6 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
-    fn test_parse_container_json_docker() {
-        let body = r#"[
-            {"Id": "abc123def456abc123def456abc123def456abc123def456abc123def456abcd", "Image": "nginx:latest", "Names": ["/my-nginx"]},
-            {"Id": "999888777666555444333222111000aaabbbcccdddeeefffaaabbbcccdddeee", "Image": "redis:7", "Names": ["/cache"]}
-        ]"#;
-        let map = parse_container_json(body).unwrap();
-        assert_eq!(map.len(), 2);
-        let nginx = map
-            .get("abc123def456abc123def456abc123def456abc123def456abc123def456abcd")
-            .unwrap();
-        assert_eq!(nginx.name, "my-nginx"); // Leading / stripped
-        assert_eq!(nginx.image, "nginx:latest");
-    }
-
-    #[test]
-    fn test_parse_container_json_podman_no_slash() {
-        let body = r#"[{"Id": "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344", "Image": "alpine:3.19", "Names": ["my-alpine"]}]"#;
-        let map = parse_container_json(body).unwrap();
-        let c = map
-            .get("aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344")
-            .unwrap();
-        assert_eq!(c.name, "my-alpine");
-        assert_eq!(c.image, "alpine:3.19");
-    }
-
-    #[test]
-    fn test_parse_container_json_empty() {
-        let map = parse_container_json("[]").unwrap();
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn test_parse_container_json_invalid() {
-        let map = parse_container_json("not json").unwrap();
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn test_collect_container_detail_unknown_multibyte_id_does_not_panic() {
-        let collector = SystemCollector::new(1);
-        let detail = collector.collect_container_detail("xäääääääääääää", &[], &[]);
-        assert_eq!(detail.status, "not found");
-    }
-
-    #[test]
-    fn test_parse_container_json_sanitizes_name_and_image() {
-        let body = r#"[{"Id": "aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344", "Image": "evil\u001b]0;x\u0007:latest", "Names": ["/n\u001b[2Jame"]}]"#;
-        let map = parse_container_json(body).unwrap();
-        let c = map
-            .get("aabbccdd11223344aabbccdd11223344aabbccdd11223344aabbccdd11223344")
-            .unwrap();
-        assert_eq!(c.name, "n?[2Jame");
-        assert_eq!(c.image, "evil?]0;x?:latest");
-    }
-
-    #[test]
     fn test_parse_cgroups_sanitizes_path() {
         let entries = SystemCollector::parse_cgroups("0::/user.slice/\x1b]0;x\x07.scope\n");
         assert_eq!(entries[0].path, "/user.slice/?]0;x?.scope");
@@ -3819,12 +3225,5 @@ Inter-|   Receive                                                |  Transmit
         let conn =
             parse_proc_net_line_from_str(line, NetProtocol::Tcp, &inode_map).expect("should parse");
         assert_eq!(conn.process_name.as_deref(), Some("?]0;x?"));
-    }
-
-    #[test]
-    fn test_parse_container_json_missing_fields() {
-        let body = r#"[{"Id": "", "Image": "test", "Names": []}]"#;
-        let map = parse_container_json(body).unwrap();
-        assert!(map.is_empty()); // Empty ID should be skipped
     }
 }
