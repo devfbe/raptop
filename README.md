@@ -1,352 +1,357 @@
 # 🦖 raptop
 
-**A blazing-fast, unified system monitor combining the best of btop, htop, and glances — written in Rust.**
+**A terminal system monitor for Linux, inspired by btop, htop and glances — written in Rust.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
-[![Made with Ratatui](https://img.shields.io/badge/TUI-Ratatui%200.29-purple.svg)](https://ratatui.rs/)
-
----
+[![CI](https://github.com/devfbe/raptop/actions/workflows/ci.yml/badge.svg)](https://github.com/devfbe/raptop/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/devfbe/raptop/blob/main/LICENSE)
+[![MSRV](https://img.shields.io/badge/MSRV-1.88-orange.svg)](https://blog.rust-lang.org/2025/06/26/Rust-1.88.0/)
+[![Built with Ratatui](https://img.shields.io/badge/TUI-Ratatui-purple.svg)](https://ratatui.rs/)
 
 ```
-   ___  ___   ___  _____  ___  ___
-  / _ \/ _ | / _ \/_  __/ / _ \/ _ \
- / , _/ __ |/ ___/ / /   / // / ___/
-/_/|_/_/ |_/_/    /_/    /____/_/
-
-        System Monitor v0.1.0
+    ____  ___    ____  __________  ____
+   / __ \/   |  / __ \/_  __/ __ \/ __ \
+  / /_/ / /| | / /_/ / / / / / / / /_/ /
+ / _, _/ ___ |/ ____/ / / / /_/ / ____/
+/_/ |_/_/  |_/_/     /_/  \____/_/
 ```
+
+raptop puts CPU, memory, disks, network, processes, connections, containers,
+sensors and cgroups into one keyboard- and mouse-driven dashboard, with a
+detail view for each.
+
+> **Linux only.** raptop reads `/proc`, `/sys` and the cgroup v2 hierarchy;
+> it does not build for other operating systems.
 
 ## Features
 
-- **Real-time monitoring** — CPU (per-core usr/sys/idle breakdown), memory, swap, disks, network, processes, and temperatures
-- **7 stunning themes** — Cyberpunk, Dracula, Nord, Gruvbox, Tokyo Night, Catppuccin Mocha, Matrix
-- **13 dedicated views** — Two dashboard layouts + 11 detail views for every subsystem
-- **Process tree** — `F5` shows the parent-child hierarchy with expand/collapse
-- **Interactive process table** — Sort by 9 fields, regex filter, click-to-select, tracked selection across refreshes, threads folded into their process (`H` to unfold)
-- **Process & container drill-down** — Enter any process or Docker/Podman container for detailed /proc info
-- **Signal dialog** — Send any Unix signal to the selected process, or to every tagged one at once (F9)
-- **Docker & Podman** — Container grouping via cgroup detection with runtime identification
-- **Container detail** — Cgroup v2 resource limits, process list, namespace info
-- **Network connections** — ss/netstat-style view with listen-only filter
-- **Battery monitoring** — Charge level, state, health, and time-to-empty/full
-- **Cgroup explorer** — Navigate the cgroup v2 hierarchy with memory/CPU stats
-- **Sensor temperatures** — Per-component readings with color-coded severity
-- **System info panel** — Neofetch-style overview (hostname, kernel, uptime, CPU model, GPU)
-- **Alert engine** — 4-tier threshold alerts (Ok, Careful, Warning, Critical) for CPU, memory, and swap
-- **Time-series charts** — CPU history (braille chart), disk I/O and network sparklines
-- **Adjustable refresh rate** — 100ms to 30s, changeable on the fly with `+`/`-`
-- **Mouse support** — Scroll wheel, click-to-select rows, click status bar to change theme
-- **Pause & resume** — Freeze the display to inspect a snapshot
-- **JSON / CSV export** — Export the current snapshot (JSON) or process table (CSV) to a private file (`E`)
-- **Persistent config** — `~/.config/raptop/config.toml` with CLI overrides
-- **Clean architecture** — Strict backend/frontend separation for future frontend extensibility
+- **Dashboards and detail views** — two dashboard layouts, plus views for CPU,
+  memory, disks, network, processes, hardware health, system information,
+  cgroups, network connections and containers, and drill-downs into a single
+  process or container
+- **CPU** — usage split into user, system, I/O wait and steal, per-core bars
+  labelled by topology (P-/E-cores and SMT siblings on hybrid CPUs), history
+  graphs, clock speeds and thermal throttling
+- **Memory** — used, cached, buffers, swap and zram, and the biggest memory
+  consumers
+- **Disks** — usage as `df` reports it (reserved blocks count as used), inodes,
+  and per-disk read/write rates with a history chart. Network file systems
+  (NFS, CIFS, …) are left out, so a hung server cannot stall the collector
+- **Network** — per-interface rates and totals with RX/TX graphs; a
+  connections view in the style of `ss`/`netstat` with the owning process
+- **Processes** — sortable by 14 columns, filterable, with htop-like keys:
+  tree view (`F5`), threads folded into their process (`H` unfolds them), CPU%
+  per core or as a share of the machine (`I`), and states including `D`
+  (waiting for I/O) and `t` (traced)
+- **Signals** — send `TERM`, `KILL`, `STOP`, `CONT`, `HUP`, `INT`, `USR1` or
+  `USR2` to the selected process or to every tagged one. raptop checks that a
+  PID still belongs to the process you picked (through a pidfd where the
+  kernel has them), and asks twice before signalling PID 1 or its own parent
+- **Process detail** — memory maps and regions, shared libraries, cgroups,
+  namespaces, open file descriptors, OOM score, I/O counters and the
+  environment (values hidden until you reveal them)
+- **Containers** — Docker, Podman, containerd and CRI-O containers found by
+  their cgroups, with names and images from the Docker or Podman API socket
+  (rootful or rootless, `$DOCKER_HOST` honoured); a detail view shows cgroup v2
+  limits and the container's processes
+- **Hardware health** — temperatures with the matching core clock, batteries
+  (charge, power, health, time remaining), fans and pressure stall information
+- **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process
+  counts
+- **Alerts** — CPU, memory and swap usage are rated Ok, Careful, Warning or
+  Critical; the bottom bar counts the active alerts
+- **Responsive** — data is collected on a thread of its own, so a slow
+  `/proc` or file system never freezes the screen or `Ctrl+C`
+- **Seven themes** — Cyberpunk, Dracula, Nord, Gruvbox, Tokyo Night,
+  Catppuccin Mocha and Matrix, switchable on the fly
+- **Export** — the current snapshot as JSON, or the process table as CSV, to a
+  private (`0600`) file
+- **Persistent settings** — an in-app settings overlay that saves to a TOML
+  config file
+
+## Requirements
+
+- Linux with `/proc` and `/sys`. The cgroup explorer and container detection
+  need cgroup v2 (the default on current distributions).
+- A terminal with Unicode, and ideally true-color, support.
+- No root needed. As an unprivileged user, details of other users' processes
+  (open files, memory maps, environment) are not readable, and only your own
+  processes can be signalled.
 
 ## Installation
+
+### Release binaries
+
+Every [release](https://github.com/devfbe/raptop/releases) has fully static
+binaries for x86_64 and aarch64 Linux, with the man page and shell completions:
+
+```bash
+sha256sum -c raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz.sha256
+tar xzf raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+install -Dm755 raptop-v0.1.0-x86_64-unknown-linux-musl/raptop ~/.local/bin/raptop
+```
+
+### With Cargo
+
+Needs Rust 1.88 or newer:
+
+```bash
+cargo install --locked --git https://github.com/devfbe/raptop raptop
+```
+
+### With Nix
+
+```bash
+nix run github:devfbe/raptop                 # try it
+nix profile add github:devfbe/raptop         # install it (with man page and completions)
+```
 
 ### From source
 
 ```bash
-git clone https://codeberg.org/devfbe/raptop.git
+git clone https://github.com/devfbe/raptop.git
 cd raptop
-cargo build --release
+cargo build --release      # → target/release/raptop
 ```
 
-The binary will be at `target/release/raptop`.
+A fully static musl binary: `just static` (or `just static aarch64-unknown-linux-musl`),
+which needs the musl target and a matching `<target>-gcc`; the Nix dev shell
+provides both for its own architecture.
 
-### Static binary (musl)
+### Man page and completions
 
-If you have a Nix flake environment:
-
-```bash
-nix develop --command bash -c \
-  'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=x86_64-unknown-linux-musl-gcc \
-   cargo build --release --target x86_64-unknown-linux-musl'
-```
-
-Produces a fully static ~2.8 MB binary.
-
-### With cargo install
+The binary prints its own man page and completion scripts:
 
 ```bash
-cargo install --path .
+raptop --generate-man > raptop.1
+raptop --generate-completions bash > raptop.bash   # also: zsh, fish, elvish, powershell
 ```
 
 ## Usage
 
 ```bash
-# Launch with default settings (Cyberpunk theme, 1s refresh)
-raptop
-
-# Choose a theme
-raptop --theme dracula
-raptop --theme nord
-raptop --theme matrix
-
-# Set refresh interval (in milliseconds)
-raptop --refresh 500
-
-# Enable debug logging (writes to ~/.local/state/raptop/raptop.log)
-raptop --debug
-
-# Combine options
-raptop --theme tokyo-night --refresh 2000 --debug
+raptop                               # defaults: Cyberpunk theme, 1 s refresh
+raptop --theme nord                  # pick a theme
+raptop --refresh 500                 # refresh every 500 ms
+raptop -t tokyo-night -r 2000 -d     # combine options; -d writes a debug log
 ```
 
-### CLI Options
+| Option | Short | Description | Default |
+|--------|-------|-------------|---------|
+| `--theme <name>` | `-t` | `cyberpunk`, `dracula`, `nord`, `gruvbox`, `tokyo-night`, `catppuccin-mocha` (or `catppuccin`, `mocha`), `matrix` | `cyberpunk` |
+| `--refresh <ms>` | `-r` | Refresh interval in milliseconds, 100–30000 | `1000` |
+| `--debug` | `-d` | Write a debug log to `$XDG_STATE_HOME/raptop/raptop.log` (`~/.local/state/raptop/raptop.log`) | off |
+| `--help` / `--version` | `-h` / `-V` | Print help or version | |
 
-| Flag | Short | Description | Default |
-|------|-------|-------------|---------|
-| `--theme <name>` | `-t` | Color theme | `cyberpunk` |
-| `--refresh <ms>` | `-r` | Refresh interval in milliseconds (100–30000) | `1000` |
-| `--debug` | `-d` | Enable debug logging to `$XDG_STATE_HOME/raptop/raptop.log` (`~/.local/state/…`) | `false` |
+Command-line options override the config file.
 
-CLI arguments override values from `~/.config/raptop/config.toml`.
+## Key bindings
 
-## Keybindings
+Press `?` in raptop for the same overview.
 
 ### General
 
 | Key | Action |
 |-----|--------|
 | `q` / `Q` | Quit |
-| `Ctrl+C` | Force quit (also from inside dialogs and text fields) |
+| `Ctrl+C` | Quit — also from dialogs and text fields |
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes) |
-| `Esc` | Close overlay / clear the filter / exit detail view / quit |
-| `?` / `F1` | Toggle help overlay |
-| `F2` | Open settings overlay |
-| `F3` | Cycle theme forward |
-| `Space` | Pause / resume auto-refresh |
-| `+` / `=` | Increase refresh rate (faster, min 200ms) |
-| `-` | Decrease refresh rate (slower, max 10s) |
-| `E` | Export current snapshot (JSON, or the process table as CSV — see `export_format`) |
+| `Esc` | Close an overlay, clear an applied filter, or leave a detail view; from Health, System, Cgroups, Connections and Containers go back to the dashboard; otherwise quit |
+| `?` / `F1` | Help overlay (`j`/`k`/`g`/`G` scroll it) |
+| `F2` | Settings overlay |
+| `t` / `F3` | Next theme |
+| `T` | Previous theme |
+| `Space` | Pause / resume refreshing (in tree views: expand/collapse) |
+| `+` / `=` | Refresh faster (100 ms steps, down to 100 ms) |
+| `-` | Refresh slower (100 ms steps, up to 30 s) |
+| `E` | Export the snapshot (JSON) or the process table (CSV), see `export_format` |
+| `H` | Show / hide threads as rows of their own |
+| `I` | CPU% per core (up to 100 % × cores) ↔ as a share of all cores |
 
-### View Switching
+### Views
 
 | Key | View |
 |-----|------|
-| `1` | Dashboard (all panels) |
+| `1` | Dashboard |
 | `!` | Dashboard 2 (alternative layout) |
-| `2` | CPU detail |
-| `3` | Memory detail |
-| `4` | Disk detail |
-| `5` | Network detail |
-| `6` | Process table |
-| `7` / `B` | Hardware health (sensors, battery, fans, PSI) |
-| `8` | System info (neofetch-style) |
+| `2` | CPU |
+| `3` | Memory |
+| `4` | Disks |
+| `5` | Network |
+| `6` | Processes |
+| `7` / `B` | Hardware health: sensors, batteries, fans, pressure |
+| `8` | System information (neofetch-style) |
 | `9` | Cgroup explorer |
 | `0` | Network connections |
-| `D` | Docker / containers |
-| `Tab` | Cycle to next view |
-| `⇧Tab` | Cycle panel focus within the dashboard |
-| `Enter` | Drill into selected process or container |
+| `D` | Containers |
+| `Tab` | Next view |
+| `Shift+Tab` | Dashboards: move focus between the process, disk and network panels; process detail: next panel |
+| `Enter` | Open the selected process or container; on a focused dashboard disk/network panel, open that view; in the process detail's environment panel, reveal the selected value |
 
-### Process Table
+### Tables
 
 | Key | Action |
 |-----|--------|
-| `j` / `Down` | Select next process |
-| `k` / `Up` | Select previous process |
-| `g` / `Home` | Jump to first |
-| `G` / `End` | Jump to last |
-| `/` | Filter by name, command, user or PID (Enter keeps it, Esc clears it) |
-| `H` | Show/hide threads (a process's own tasks) |
-| `I` | CPU% per core ↔ as a share of all cores |
-| `F5` | Switch the process view between table and tree |
-| `r` | Toggle sort direction |
-| `p` | Sort by PID |
-| `n` | Sort by Name |
-| `u` | Sort by User |
-| `s` | Sort by State |
-| `c` | Sort by CPU% |
-| `m` | Sort by Memory |
-| `d` | Sort by Disk Read |
-| `w` | Sort by Disk Write |
-| `i` | Sort by CPU Time |
-| `S` | Sort by Swap |
-| `<` / `>` | Previous / next sort field |
-| `v` | Tag / untag the selected process |
+| `j` / `↓`, `k` / `↑` | Next / previous row |
+| `g` / `Home`, `G` / `End` | First / last row |
+| `←` / `→` | Scroll the columns of a table that does not fit |
+
+### Process table
+
+In the process view, and on the dashboards while the process panel has focus.
+
+| Key | Action |
+|-----|--------|
+| `/` | Filter: case-insensitive text match on name, command line, user or PID (`Enter` keeps it, `Esc` drops it) |
+| `F5` | Table ↔ tree (process view) |
+| `p` `n` `u` `s` | Sort by PID, name, user, state |
+| `c` `m` `d` `w` | Sort by CPU%, MEM%, disk read, disk write |
+| `S` `i` | Sort by swap, CPU time |
+| `<` `,` / `>` `.` | Previous / next of all 14 sort columns |
+| `r` | Reverse the sort order (pressing a sort key again does the same) |
+| `v` | Tag / untag the selected process and move down |
 | `V` | Clear all tags |
-| `F9` / `x` | Open signal dialog (targets all tagged processes, if any) |
+| `F9` / `x` | Signal dialog for the tagged processes, or the selected one |
 
-### Process Tree & Cgroup Explorer
+In the signal dialog: `j`/`k` choose the signal, `Enter` sends it, `Esc`/`q`
+closes the dialog.
 
-| Key | Action |
-|-----|--------|
-| `Space` | Toggle expand/collapse selected node |
-| `e` | Expand all nodes |
-| `c` | Collapse all nodes |
-
-### Connections View
+### Disk, network and connection tables
 
 | Key | Action |
 |-----|--------|
-| `l` / `L` | Toggle listen-only filter |
-| `/` | Filter by address, port or process name |
+| `s` | Next sort column |
+| `r` | Reverse the sort order |
+| `l` / `L` | Connections: listening sockets only |
+| `/` | Connections: filter by address, port or process name |
 
-### Themes
+### Tree views (process tree, cgroup explorer)
 
 | Key | Action |
 |-----|--------|
-| `t` | Next theme |
-| `T` | Previous theme |
+| `Space` | Expand / collapse the selected node |
+| `e` | Expand all |
+| `c` | Collapse all |
+
+### Settings overlay (`F2`)
+
+| Key | Action |
+|-----|--------|
+| `j` / `k` | Select a setting |
+| `Enter` / `Space` | Toggle, cycle, or edit the setting |
+| `←` / `→` (`h` / `l`) | Cycle through the values |
+| `Ctrl+S` | Save to the config file |
+| `Esc` / `q` / `F2` | Close; with unsaved changes asks: `s` save, `d` discard, `c` keep editing |
+
+Changes take effect immediately; saving makes them permanent.
 
 ### Mouse
 
 | Action | Effect |
 |--------|--------|
-| Scroll wheel | Navigate items up/down |
-| Left click (column header) | Sort by that column; click again to reverse |
-| Left click (table row) | Select that row |
-| Left click (a tab in the bottom bar) | Switch to that view |
-| Left click (rest of the bottom bar) | Next theme |
-| Right click (bottom bar) | Previous theme |
+| Wheel | Scroll the view's table (on the dashboards, the panel under the pointer) |
+| Click on a row | Select it (on the dashboards, also focus its panel) |
+| Click on a column header | Sort by that column; click again to reverse |
+| Click on a tab in the bottom bar | Switch to that view |
+| Click elsewhere on the bottom bar | Next theme |
+| Right-click on the bottom bar | Previous theme |
 
-## Themes
-
-raptop ships with 7 carefully crafted color themes:
-
-| Theme | Description |
-|-------|-------------|
-| **Cyberpunk** | Neon pink and cyan on dark purple — the default |
-| **Dracula** | Classic dark theme with soft purples and greens |
-| **Nord** | Cool arctic blues and frost tones |
-| **Gruvbox** | Warm retro palette with orange and yellow accents |
-| **Tokyo Night** | Modern dark blue with vibrant highlights |
-| **Catppuccin Mocha** | Soothing pastels on a warm dark base |
-| **Matrix** | Green-on-black hacker aesthetic |
-
-Cycle through themes live with `t` / `T`, or set your preferred default with `--theme`.
-
-## Architecture
-
-raptop uses a **workspace** with three crates, enforcing a strict separation between
-data collection and presentation:
-
-```
-raptop/
-├── Cargo.toml              # Workspace root + binary crate
-├── src/
-│   └── main.rs             # CLI entry point (clap + terminal init)
-└── crates/
-    ├── raptop-core/        # Pure data layer — no UI dependencies
-    │   └── src/
-    │       ├── lib.rs
-    │       ├── models/     # SystemSnapshot, CPU, memory, disk, network,
-    │       │               # process, process_detail, sensor, system,
-    │       │               # connection, battery, container, container_detail,
-    │       │               # signal, config
-    │       ├── collector.rs  # SystemCollector wrapping sysinfo with
-    │       │                 # ring-buffer history for time-series
-    │       └── alert.rs      # AlertEngine with 4-tier severity levels
-    └── raptop-tui/         # Terminal UI — depends only on raptop-core
-        └── src/
-            ├── lib.rs
-            ├── app.rs      # App struct, event loop, keyboard + mouse handling
-            ├── theme.rs    # 7 themes with 35 color fields + helpers
-            └── widgets/    # 19 widget modules
-                ├── header          # System info bar with alerts
-                ├── cpu             # Per-core segmented bars + history chart
-                ├── memory          # RAM/swap usage bars
-                ├── disk            # Disk usage + I/O sparklines
-                ├── network         # Interface table + RX/TX sparklines
-                ├── process         # Interactive sortable/filterable table
-                ├── process_detail  # /proc deep-dive (cgroups, namespaces, maps, fds)
-                ├── sensor          # Temperature readings with severity colors
-                ├── cpu_clock       # Maps sensor labels to the matching CPU clock
-                ├── help            # Keybinding reference popup
-                ├── system_detail   # Neofetch-style system overview
-                ├── connections     # TCP/UDP connections (ss/netstat style)
-                ├── battery         # Charge, health, and power state
-                ├── docker          # Container list (Docker + Podman)
-                ├── container_detail # Container deep-dive with resource limits
-                ├── signal_dialog   # Signal selection popup (SIGTERM, SIGKILL, etc.)
-                └── cgroup_explorer # Cgroup v2 hierarchy browser
-```
-
-### Why this architecture?
-
-The `raptop-core` crate has **zero UI dependencies**. It only depends on `sysinfo`,
-`serde`, `chrono`, `libc`, and `thiserror`. This means you can build alternative frontends —
-OpenGL, Qt, Web (via WASM), Egui, or a REST API — that consume the same
-`SystemSnapshot` data model and `SystemCollector` without pulling in any TUI code.
-
-### Key abstractions
-
-- **`SystemSnapshot`** — A point-in-time capture of all system metrics (CPU with
-  per-core usr/sys/idle, memory, disks, networks, processes, sensors, batteries,
-  containers, system info, load average)
-- **`SystemCollector`** — Wraps `sysinfo` and `/proc` parsing, maintains ring-buffer
-  history (`VecDeque`) for CPU/memory/network/disk time-series with configurable depth
-- **`AlertEngine`** — Evaluates snapshots against configurable threshold rules,
-  producing 4-tier alerts: Ok, Careful, Warning, Critical
+Mouse support can be switched off with `mouse_enabled = false`.
 
 ## Configuration
 
-raptop reads `$XDG_CONFIG_HOME/raptop/config.toml` (usually `~/.config/raptop/config.toml`)
-on startup; missing keys, or a missing file, fall back to the defaults below. The settings
-overlay (`F2`, then `Ctrl+S`) writes the file. A config at the old location
-`~/.config/raptop.toml` is still read and moves to the new path on the next save. If the
-file cannot be parsed, raptop says so and starts with the defaults; saving from the
-settings overlay then keeps the broken file as `config.toml.bak` instead of overwriting it.
-CLI arguments override config values.
+raptop reads `$XDG_CONFIG_HOME/raptop/config.toml` (usually
+`~/.config/raptop/config.toml`) at startup. A missing file or missing keys
+fall back to the defaults below; raptop does not create the file — the
+settings overlay (`F2`, then `Ctrl+S`) writes it. A config at the old location
+`~/.config/raptop.toml` is still read; saving writes the new location, which
+then takes precedence. If the file cannot be parsed, raptop says so and starts
+with the defaults; saving from the settings overlay then keeps the broken file
+as `config.toml.bak` instead of overwriting it.
 
 ```toml
 theme = "cyberpunk"
-refresh_ms = 1000
-default_view = 1                    # 1=Dashboard … 9=Cgroup, 10=Connections, 11=Docker
+refresh_ms = 1000                   # 100–30000
+default_view = 1                    # 1 = Dashboard … 9 = Cgroups, 10 = Connections, 11 = Containers
 show_kernel_threads = false
-show_threads = false                 # list threads as rows of their own (H)
-show_cpu_idle = true                 # idle line in the CPU breakdown graphs
+show_threads = false                # list threads as rows of their own (H)
+show_cpu_idle = true                # idle line in the CPU breakdown graphs
 mouse_enabled = true
 show_header = true
-process_sort_field = "cpu"
-sort_direction = "desc"
-export_format = "json"               # "json" (whole snapshot) or "csv" (process table)
+process_sort_field = "cpu"          # pid, name, cpu, mem, virt, mem%, user, state, threads, time, read, write, swap, command
+sort_direction = "desc"             # or "asc"
+export_format = "json"              # "json" (whole snapshot) or "csv" (process table)
 # export_dir = "/home/you/exports"  # default: $XDG_STATE_HOME/raptop/exports (~/.local/state/…)
 docker_socket = "/var/run/docker.sock"
-docker_grouping = false              # keep each container's processes together in the process list
-hidden_interfaces = ["lo", "veth*"]  # exact names, or a prefix ending in *
-hidden_mounts = ["/snap", "/boot/efi"] # these mount points and everything below
+docker_grouping = false             # keep each container's processes together in the process list
+hidden_interfaces = []              # e.g. ["lo", "veth*"]: exact names, or a prefix ending in *
+hidden_mounts = []                  # e.g. ["/snap", "/boot/efi"]: these mount points and everything below
 ```
 
-## Testing
+Network connections are collected only while the connections view is open
+(listing them means walking every process's file descriptors), so an export
+taken in any other view contains no connections.
 
-```bash
-# Run all workspace tests with nextest (recommended)
-cargo nextest run --workspace
+## Themes
 
-# Run clippy (treat warnings as errors)
-cargo clippy --workspace -- -D warnings
+| Theme | Look |
+|-------|------|
+| **Cyberpunk** | Neon pink and cyan on dark purple — the default |
+| **Dracula** | Soft purples and greens on dark grey |
+| **Nord** | Cool arctic blues |
+| **Gruvbox** | Warm retro oranges and yellows |
+| **Tokyo Night** | Dark blue with vivid highlights |
+| **Catppuccin Mocha** | Pastels on a dark base |
+| **Matrix** | Green on black |
+
+Switch with `t` / `T` (or click the bottom bar), set a default with `--theme`
+or in the settings.
+
+The Dracula, Nord, Gruvbox, Tokyo Night and Catppuccin themes are adaptations
+of those projects' color palettes: [Dracula](https://draculatheme.com),
+[Nord](https://www.nordtheme.com), [Gruvbox](https://github.com/morhetz/gruvbox),
+[Tokyo Night](https://github.com/folke/tokyonight.nvim) and
+[Catppuccin](https://catppuccin.com).
+
+## Architecture
+
+A Cargo workspace with three crates, so that data collection knows nothing
+about the terminal:
+
+```
+raptop/
+├── src/main.rs            # the raptop binary: command line, config, startup
+└── crates/
+    ├── raptop-core/       # data collection and models — no UI dependencies
+    │   └── src/
+    │       ├── collector.rs, collector/   # SystemCollector: /proc, /sys, cgroups,
+    │       │                              # containers, disks, sensors, topology
+    │       ├── models/    # SystemSnapshot and everything in it, config, signals
+    │       ├── history.rs # ring buffers of recent values for the graphs
+    │       ├── alert.rs   # threshold alerts
+    │       ├── export.rs  # JSON / CSV export
+    │       └── sanitize.rs# strips terminal control characters from system strings
+    └── raptop-tui/        # the ratatui frontend
+        └── src/
+            ├── app.rs              # App: event loop, views, keyboard and mouse
+            ├── collector_thread.rs # runs the collector off the UI thread
+            ├── terminal.rs         # terminal setup/restore, signals, Ctrl+Z
+            ├── theme.rs            # color themes and formatting helpers
+            └── widgets/            # one module per panel or view
 ```
 
-Current test coverage: **292 tests** across both crates — 132 TUI unit tests, 38 widget
-snapshot tests (via [insta](https://insta.rs)), 97 core unit tests, and 25 doc tests.
-All 17 widget modules have 100% snapshot test coverage.
+`raptop-core` produces a `SystemSnapshot` — a plain, serializable value — on
+every refresh. The TUI renders it; another frontend could consume the same
+snapshots.
 
-## Dependencies
+## Contributing
 
-| Crate | Version | Purpose |
-|-------|---------|---------|
-| `sysinfo` | 0.34 | Cross-platform system information |
-| `ratatui` | 0.29 | Terminal UI framework |
-| `crossterm` | 0.28 | Terminal backend (events, raw mode, mouse) |
-| `clap` | 4 | CLI argument parsing with derive |
-| `serde` | 1 | Serialization for snapshots and config |
-| `serde_json` | 1 | JSON export |
-| `toml` | 0.8 | Config file parsing |
-| `chrono` | 0.4 | Timestamp handling |
-| `libc` | 0.2 | /proc filesystem and signal support |
-| `thiserror` | 2 | Library error types |
-| `anyhow` | 1 | Application error handling |
-| `tracing` | 0.1 | Structured logging |
-| `tracing-subscriber` | 0.3 | Log output with env-filter |
-| `insta` | 1 | Snapshot testing (dev) |
+Bug reports, ideas and pull requests are welcome. See
+[CONTRIBUTING.md](https://github.com/devfbe/raptop/blob/main/CONTRIBUTING.md)
+for the development setup and the checks a change has to pass, and
+[SECURITY.md](https://github.com/devfbe/raptop/blob/main/SECURITY.md) for
+reporting vulnerabilities. Changes are listed in
+[CHANGELOG.md](https://github.com/devfbe/raptop/blob/main/CHANGELOG.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
-
----
-
-*Built with Rust and a lot of love for terminal aesthetics.*
+MIT — see [LICENSE](https://github.com/devfbe/raptop/blob/main/LICENSE).

@@ -19,12 +19,15 @@
 //! ## ⌨️ Interactions
 //!
 //! - **Enter** on a process row in the main table opens this panel
-//! - **Esc** returns to the process table
-//! - The panel is read-only; future versions may add scrolling for long lists
+//! - **Esc** returns to the view it was opened from
+//! - **Shift+Tab** moves the focus between the memory maps, memory regions,
+//!   shared libraries, cgroups, namespaces and environment panels;
+//!   **j/k/Home/End** scroll the focused one
+//! - Environment values are hidden; **Enter** reveals the selected one
 //!
 //! ## 🧩 Where it's used
 //!
-//! Rendered by the main TUI app when `AppState::mode == ViewMode::ProcessDetail`.
+//! Rendered by the app for its process detail view.
 //! The outer frame draws a double-bordered box with the PID in the title bar.
 
 use std::borrow::Cow;

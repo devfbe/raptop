@@ -66,11 +66,10 @@ pub enum ExportError {
 /// use raptop_core::export::write_export;
 /// use raptop_core::models::{ExportFormat, SystemSnapshot};
 ///
-/// let dir = std::env::temp_dir().join(format!("raptop-doctest-{}", std::process::id()));
-/// let path = write_export(&dir, "snap", ExportFormat::Csv, &SystemSnapshot::default())
+/// let dir = tempfile::tempdir().expect("tempdir");
+/// let path = write_export(dir.path(), "snap", ExportFormat::Csv, &SystemSnapshot::default())
 ///     .expect("export");
 /// assert!(path.ends_with("snap.csv"));
-/// std::fs::remove_dir_all(&dir).expect("clean up");
 /// ```
 pub fn write_export(
     dir: &Path,
