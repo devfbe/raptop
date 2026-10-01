@@ -690,7 +690,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_next(),
                     DashboardPanel::Network => self.network_state.select_next(),
                 },
-                _ if self.in_tree() => self.process_tree_state.select_next(),
+                _ if self.in_tree() => self.process_tree_state.select_next(&self.tree_nodes),
                 _ => self.process_state.select_next(),
             },
             KeyCode::Up | KeyCode::Char('k') => match self.view {
@@ -705,7 +705,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_previous(),
                     DashboardPanel::Network => self.network_state.select_previous(),
                 },
-                _ if self.in_tree() => self.process_tree_state.select_prev(),
+                _ if self.in_tree() => self.process_tree_state.select_prev(&self.tree_nodes),
                 _ => self.process_state.select_previous(),
             },
             KeyCode::Home | KeyCode::Char('g') => match self.view {
@@ -723,7 +723,7 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
                     DashboardPanel::Network => self.network_state.table_state.select(Some(0)),
                 },
-                _ if self.in_tree() => self.process_tree_state.table_state.select(Some(0)),
+                _ if self.in_tree() => self.process_tree_state.select_index(0, &self.tree_nodes),
                 _ => self.process_state.select_first(),
             },
             KeyCode::End | KeyCode::Char('G') => match self.view {
@@ -782,6 +782,9 @@ impl App {
                         }
                     }
                 },
+                _ if self.in_tree() => self
+                    .process_tree_state
+                    .select_index(usize::MAX, &self.tree_nodes),
                 _ => self.process_state.select_last(),
             },
 
@@ -998,7 +1001,11 @@ impl App {
                 }
                 _ => {
                     if self.process_area.contains((column, row).into()) {
-                        self.process_state.select_next();
+                        if self.in_tree() {
+                            self.process_tree_state.select_next(&self.tree_nodes);
+                        } else {
+                            self.process_state.select_next();
+                        }
                     }
                 }
             },
@@ -1023,7 +1030,11 @@ impl App {
                 }
                 _ => {
                     if self.process_area.contains((column, row).into()) {
-                        self.process_state.select_previous();
+                        if self.in_tree() {
+                            self.process_tree_state.select_prev(&self.tree_nodes);
+                        } else {
+                            self.process_state.select_previous();
+                        }
                     }
                 }
             },
@@ -1045,7 +1056,14 @@ impl App {
                     // process_area includes a 1-row border on each side and a 1-row header.
                     // So the first data row is at process_area.y + 2 (border + header).
                     let header_offset = self.process_area.y + 2;
-                    if row >= header_offset {
+                    if row >= header_offset && self.in_tree() {
+                        let clicked_index = (row - header_offset) as usize;
+                        let offset = self.process_tree_state.table_state.offset();
+                        if offset + clicked_index < self.tree_nodes.len() {
+                            self.process_tree_state
+                                .select_index(offset + clicked_index, &self.tree_nodes);
+                        }
+                    } else if row >= header_offset {
                         let clicked_index = (row - header_offset) as usize;
                         // Account for the current scroll offset in the table state
                         let offset = self.process_state.table_state.offset();
@@ -1649,6 +1667,8 @@ impl App {
             &mut self.process_state,
             self.focused_panel == DashboardPanel::Process,
         );
+        // Keep tracked PID in sync with whatever row is now selected
+        self.process_state.sync_tracked_pid(&filtered);
 
         // ─── Row 3: Memory (left) + Disks (right) ────────────
         let row3_cols =
@@ -3134,6 +3154,85 @@ mod tests {
             app.signal_dialog_state.targets(),
             vec![99_999_911],
             "the one tagged process, not the cursor row"
+        );
+    }
+
+    #[test]
+    fn test_dashboard2_selection_follows_the_process_when_it_resorts() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Dashboard2);
+        app.focused_panel = DashboardPanel::Process;
+        app.snapshot.processes = vec![
+            proc_with(99_999_911, None, "a", 30.0),
+            proc_with(99_999_922, None, "b", 20.0),
+        ];
+        drawn(&mut app, 120, 50);
+        app.process_state.table_state.select(Some(0));
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        drawn(&mut app, 120, 50);
+        let procs = app.filter_and_sort_processes();
+        assert_eq!(app.process_state.selected_pid(&procs), Some(99_999_922));
+
+        // b now uses more CPU and moves to the top.
+        app.snapshot.processes[1].cpu_percent = 90.0;
+        drawn(&mut app, 120, 50);
+        let procs = app.filter_and_sort_processes();
+        assert_eq!(
+            app.process_state.selected_pid(&procs),
+            Some(99_999_922),
+            "the cursor stays on the process, not on the row"
+        );
+    }
+
+    #[test]
+    fn test_tree_selection_follows_the_process_when_siblings_resort() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.tree_mode = true;
+        app.snapshot.processes = vec![
+            proc_with(99_999_911, None, "a", 30.0),
+            proc_with(99_999_922, None, "b", 20.0),
+        ];
+        drawn(&mut app, 120, 24);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        drawn(&mut app, 120, 24);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_922)
+        );
+
+        app.snapshot.processes[1].cpu_percent = 90.0;
+        drawn(&mut app, 120, 24);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_922),
+            "siblings are re-sorted every frame; the selection must follow"
+        );
+    }
+
+    #[test]
+    fn test_tree_selection_is_clamped_after_collapse_all() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.tree_mode = true;
+        app.snapshot.processes = vec![
+            proc_with(99_999_901, None, "root", 1.0),
+            proc_with(99_999_911, Some(99_999_901), "a", 30.0),
+            proc_with(99_999_922, Some(99_999_901), "b", 20.0),
+        ];
+        drawn(&mut app, 120, 24);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        drawn(&mut app, 120, 24);
+        assert_eq!(app.tree_nodes.len(), 3);
+        assert_eq!(app.process_tree_state.table_state.selected(), Some(2));
+
+        app.handle_key(KeyCode::Char('c'), KeyModifiers::NONE);
+        drawn(&mut app, 120, 24);
+        assert_eq!(app.tree_nodes.len(), 1);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_901),
+            "the selection must land on a row that still exists"
         );
     }
 

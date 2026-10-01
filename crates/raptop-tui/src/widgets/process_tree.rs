@@ -88,31 +88,52 @@ pub struct ProcessTreeState {
     pub show_kernel_threads: bool,
     /// Whether roots have been auto-expanded on first render.
     has_been_expanded: bool,
+    /// PID of the selected process.
+    ///
+    /// The tree is rebuilt and its siblings re-sorted on every frame, so a
+    /// row index alone would slide to another process. After each rebuild
+    /// the selection is moved back to this PID.
+    pub tracked_pid: Option<u32>,
 }
 
 impl ProcessTreeState {
-    /// Select next row.
-    pub fn select_next(&mut self) {
-        if self.visible_count == 0 {
-            return;
-        }
-        let i = self.table_state.selected().map_or(0, |i| {
-            if i + 1 >= self.visible_count {
-                i
-            } else {
-                i + 1
-            }
-        });
-        self.table_state.select(Some(i));
+    /// Select next row. `nodes` are the rows of the last render.
+    pub fn select_next(&mut self, nodes: &[TreeNode]) {
+        let i = self.table_state.selected().map_or(0, |i| i + 1);
+        self.select_index(i, nodes);
     }
 
-    /// Select previous row.
-    pub fn select_prev(&mut self) {
+    /// Select previous row. `nodes` are the rows of the last render.
+    pub fn select_prev(&mut self, nodes: &[TreeNode]) {
         let i = self
             .table_state
             .selected()
             .map_or(0, |i| i.saturating_sub(1));
-        self.table_state.select(Some(i));
+        self.select_index(i, nodes);
+    }
+
+    /// Select row `index` (clamped to the last row) and remember its PID.
+    pub fn select_index(&mut self, index: usize, nodes: &[TreeNode]) {
+        if nodes.is_empty() {
+            self.table_state.select(None);
+            self.tracked_pid = None;
+            return;
+        }
+        let index = index.min(nodes.len() - 1);
+        self.table_state.select(Some(index));
+        self.tracked_pid = Some(nodes[index].process.pid);
+    }
+
+    /// Put the selection back on [`Self::tracked_pid`] after the tree was
+    /// rebuilt. If that process is no longer shown (it exited or its
+    /// parent was collapsed), keep the row index, clamped to the tree.
+    fn restore_selection(&mut self, nodes: &[TreeNode]) {
+        let index = self
+            .tracked_pid
+            .and_then(|pid| nodes.iter().position(|n| n.process.pid == pid))
+            .or(self.table_state.selected())
+            .unwrap_or(0);
+        self.select_index(index, nodes);
     }
 
     /// Toggle expand/collapse of the selected node.
@@ -347,11 +368,7 @@ pub fn render_process_tree(
 
     let nodes = build_tree(processes, &state.expanded_pids, state.show_kernel_threads);
     state.visible_count = nodes.len();
-
-    // Ensure we have a valid selection
-    if !nodes.is_empty() && state.table_state.selected().is_none() {
-        state.table_state.select(Some(0));
-    }
+    state.restore_selection(&nodes);
 
     let block = Block::default()
         .title(Line::from(vec![
@@ -554,16 +571,35 @@ mod tests {
 
     #[test]
     fn test_tree_state_navigation() {
-        let mut state = ProcessTreeState {
-            visible_count: 5,
-            ..Default::default()
-        };
-        state.select_next();
+        let procs: Vec<ProcessSnapshot> = (1..=5)
+            .map(|pid| ProcessSnapshot {
+                pid,
+                ..Default::default()
+            })
+            .collect();
+        let nodes = build_tree(&procs, &std::collections::HashSet::new(), false);
+        let mut state = ProcessTreeState::default();
+        state.select_next(&nodes);
         assert_eq!(state.table_state.selected(), Some(0));
-        state.select_next();
+        state.select_next(&nodes);
         assert_eq!(state.table_state.selected(), Some(1));
-        state.select_prev();
+        assert_eq!(state.tracked_pid, Some(nodes[1].process.pid));
+        state.select_prev(&nodes);
         assert_eq!(state.table_state.selected(), Some(0));
+    }
+
+    #[test]
+    fn test_select_next_stops_at_the_last_row() {
+        let procs = vec![ProcessSnapshot {
+            pid: 7,
+            ..Default::default()
+        }];
+        let nodes = build_tree(&procs, &std::collections::HashSet::new(), false);
+        let mut state = ProcessTreeState::default();
+        state.table_state.select(Some(5)); // stale index from a bigger tree
+        state.select_next(&nodes);
+        assert_eq!(state.table_state.selected(), Some(0));
+        assert_eq!(state.selected_pid(&nodes), Some(7));
     }
 
     #[test]
