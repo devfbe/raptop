@@ -29,7 +29,7 @@
 //! ## Interactions
 //!
 //! - **Up/Down** — navigate selection (when Network view is focused)
-//! - **s** — cycle sort field (Interface → RX/s → TX/s)
+//! - **s** — cycle sort field (Interface → RX/s → TX/s → totals → packets → errors → drops)
 //! - **r** — toggle sort direction
 //!
 //! ## Where it's used
@@ -74,6 +74,14 @@ pub enum NetworkSortField {
     TotalRx,
     /// Sort by total transmitted bytes.
     TotalTx,
+    /// Sort by total received packets.
+    RxPackets,
+    /// Sort by total transmitted packets.
+    TxPackets,
+    /// Sort by receive + transmit errors.
+    Errors,
+    /// Sort by receive + transmit drops.
+    Drops,
 }
 
 impl NetworkSortField {
@@ -84,6 +92,10 @@ impl NetworkSortField {
         Self::TxRate,
         Self::TotalRx,
         Self::TotalTx,
+        Self::RxPackets,
+        Self::TxPackets,
+        Self::Errors,
+        Self::Drops,
     ];
 
     /// Display label for the sort field.
@@ -94,6 +106,10 @@ impl NetworkSortField {
             Self::TxRate => "TX/s",
             Self::TotalRx => "Total RX",
             Self::TotalTx => "Total TX",
+            Self::RxPackets => "Pkts RX",
+            Self::TxPackets => "Pkts TX",
+            Self::Errors => "Errs",
+            Self::Drops => "Drops",
         }
     }
 }
@@ -188,6 +204,16 @@ impl NetworkTableState {
     }
 }
 
+/// Receive and transmit errors of `net` together, as the `Errs` column shows.
+fn total_errors(net: &NetworkSnapshot) -> u64 {
+    net.rx_errors.saturating_add(net.tx_errors)
+}
+
+/// Receive and transmit drops of `net` together, as the `Drops` column shows.
+fn total_drops(net: &NetworkSnapshot) -> u64 {
+    net.rx_drops.saturating_add(net.tx_drops)
+}
+
 /// Sort network snapshots according to the current sort configuration.
 fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascending: bool) {
     nets.sort_by(|a, b| {
@@ -197,6 +223,10 @@ fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascendin
             NetworkSortField::TxRate => a.tx_bytes_per_sec.cmp(&b.tx_bytes_per_sec),
             NetworkSortField::TotalRx => a.total_rx_bytes.cmp(&b.total_rx_bytes),
             NetworkSortField::TotalTx => a.total_tx_bytes.cmp(&b.total_tx_bytes),
+            NetworkSortField::RxPackets => a.rx_packets.cmp(&b.rx_packets),
+            NetworkSortField::TxPackets => a.tx_packets.cmp(&b.tx_packets),
+            NetworkSortField::Errors => total_errors(a).cmp(&total_errors(b)),
+            NetworkSortField::Drops => total_drops(a).cmp(&total_drops(b)),
         };
         if ascending {
             ord
@@ -312,10 +342,10 @@ pub fn render_network(
         ("TX/s", NetworkSortField::TxRate),
         ("Total RX", NetworkSortField::TotalRx),
         ("Total TX", NetworkSortField::TotalTx),
-        ("Tot Pkts RX", NetworkSortField::RxRate), // shares sort
-        ("Tot Pkts TX", NetworkSortField::TxRate), // shares sort
-        ("Errs", NetworkSortField::RxRate),        // no own sort
-        ("Drops", NetworkSortField::RxRate),       // no own sort
+        ("Tot Pkts RX", NetworkSortField::RxPackets),
+        ("Tot Pkts TX", NetworkSortField::TxPackets),
+        ("Errs", NetworkSortField::Errors),
+        ("Drops", NetworkSortField::Drops),
     ];
 
     // Interface names can be long (`enp0s13f0u4u4u4`), so give the column room
@@ -375,8 +405,7 @@ pub fn render_network(
         .iter()
         .map(|&i| {
             let (label, sort_field) = column_defs[i];
-            let is_active = state.sort_field == sort_field
-                && !["Tot Pkts RX", "Tot Pkts TX", "Errs", "Drops"].contains(&label);
+            let is_active = state.sort_field == sort_field;
             let style = if is_active {
                 Style::default()
                     .fg(theme.fg_highlight)
@@ -393,8 +422,8 @@ pub fn render_network(
     let header = Row::new(header_cells).height(1);
 
     let rows = sorted_nets.iter().map(|net| {
-        let total_errors = net.rx_errors + net.tx_errors;
-        let total_drops = net.rx_drops + net.tx_drops;
+        let total_errors = total_errors(net);
+        let total_drops = total_drops(net);
 
         let all_cells: Vec<Cell> = vec![
             Cell::from(truncate_with_ellipsis(
@@ -604,6 +633,51 @@ mod tests {
         assert_eq!(recent_samples(&history, 3), vec![8, 9, 10]);
         assert_eq!(recent_samples(&history, 20).len(), 10);
         assert!(recent_samples(&history, 0).is_empty());
+    }
+
+    #[test]
+    fn test_every_header_sorts_by_its_own_column() {
+        let nets = vec![NetworkSnapshot {
+            interface_name: "eth0".into(),
+            ..Default::default()
+        }];
+        let theme = Theme::cyberpunk();
+        let mut state = NetworkTableState::default();
+        let backend = ratatui::backend::TestBackend::new(200, 8);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_network(f, f.area(), &theme, &nets, &[], &[], &mut state, true))
+            .unwrap();
+        assert_eq!(
+            state.header_hits.len(),
+            NETWORK_COLUMN_COUNT,
+            "all columns fit"
+        );
+        let mut fields: Vec<NetworkSortField> = state.header_hits.iter().map(|h| h.2).collect();
+        fields.dedup();
+        assert_eq!(
+            fields.len(),
+            NETWORK_COLUMN_COUNT,
+            "no two headers share a sort field: {:?}",
+            state.header_hits
+        );
+    }
+
+    #[test]
+    fn test_network_sort_by_errors_and_drops() {
+        let net = |name: &str, errors: u64, drops: u64| NetworkSnapshot {
+            interface_name: name.into(),
+            rx_errors: errors,
+            tx_drops: drops,
+            ..Default::default()
+        };
+        let mut nets = vec![net("a", 1, 9), net("b", 5, 0), net("c", 0, 3)];
+        sort_networks(&mut nets, NetworkSortField::Errors, false);
+        let order: Vec<&str> = nets.iter().map(|n| n.interface_name.as_str()).collect();
+        assert_eq!(order, ["b", "a", "c"]);
+        sort_networks(&mut nets, NetworkSortField::Drops, false);
+        let order: Vec<&str> = nets.iter().map(|n| n.interface_name.as_str()).collect();
+        assert_eq!(order, ["a", "c", "b"]);
     }
 
     #[test]
