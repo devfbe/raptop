@@ -73,16 +73,30 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && cat ./*.sha256 > SHA256SUMS
+      - name: Release notes from the changelog
+        run: |
+          # The section under "## [<version>] - <date>", up to the next heading
+          # of that level or the link definitions at the end.
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## \[/ { in_section = index($0, "## [" version "]") == 1; next }
+            /^\[[^]]+\]: / { in_section = 0 }
+            in_section { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: notes.md
           files: |
             dist/*.tar.gz
             dist/*.sha256
             dist/SHA256SUMS
-          generate_release_notes: true
