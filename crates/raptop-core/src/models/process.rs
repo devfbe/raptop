@@ -116,17 +116,32 @@ impl ProcessSnapshot {
     }
 }
 
+impl ProcessState {
+    /// The one-letter code `ps` and `/proc/<pid>/stat` use (`?` if unknown).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::ProcessState;
+    ///
+    /// assert_eq!(ProcessState::Running.letter(), 'R');
+    /// ```
+    pub fn letter(self) -> char {
+        match self {
+            Self::Running => 'R',
+            Self::Sleeping => 'S',
+            Self::Stopped => 'T',
+            Self::Zombie => 'Z',
+            Self::Idle => 'I',
+            Self::Dead => 'X',
+            Self::Unknown => '?',
+        }
+    }
+}
+
 impl std::fmt::Display for ProcessState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Running => write!(f, "R"),
-            Self::Sleeping => write!(f, "S"),
-            Self::Stopped => write!(f, "T"),
-            Self::Zombie => write!(f, "Z"),
-            Self::Idle => write!(f, "I"),
-            Self::Dead => write!(f, "X"),
-            Self::Unknown => write!(f, "?"),
-        }
+        write!(f, "{}", self.letter())
     }
 }
 
@@ -272,6 +287,10 @@ impl SortDirection {
 }
 
 /// Sort a process list in-place by the given field and direction.
+///
+/// Floating-point fields compare with `total_cmp`, so a NaN reading cannot
+/// break the total order `sort_by` relies on (it sorts above every number).
+/// Text fields compare without allocating per comparison.
 pub fn sort_processes(
     procs: &mut [ProcessSnapshot],
     field: ProcessSortField,
@@ -280,19 +299,13 @@ pub fn sort_processes(
     procs.sort_by(|a, b| {
         let ordering = match field {
             ProcessSortField::Pid => a.pid.cmp(&b.pid),
-            ProcessSortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            ProcessSortField::CpuPercent => a
-                .cpu_percent
-                .partial_cmp(&b.cpu_percent)
-                .unwrap_or(std::cmp::Ordering::Equal),
+            ProcessSortField::Name => cmp_ignore_case(&a.name, &b.name),
+            ProcessSortField::CpuPercent => a.cpu_percent.total_cmp(&b.cpu_percent),
             ProcessSortField::MemoryBytes => a.memory_bytes.cmp(&b.memory_bytes),
             ProcessSortField::VirtualMemory => a.virtual_memory_bytes.cmp(&b.virtual_memory_bytes),
-            ProcessSortField::MemPercent => a
-                .mem_percent
-                .partial_cmp(&b.mem_percent)
-                .unwrap_or(std::cmp::Ordering::Equal),
+            ProcessSortField::MemPercent => a.mem_percent.total_cmp(&b.mem_percent),
             ProcessSortField::User => a.user.cmp(&b.user),
-            ProcessSortField::State => a.state.to_string().cmp(&b.state.to_string()),
+            ProcessSortField::State => a.state.letter().cmp(&b.state.letter()),
             ProcessSortField::ThreadCount => a.thread_count.cmp(&b.thread_count),
             ProcessSortField::CpuTime => a.cpu_time_secs.cmp(&b.cpu_time_secs),
             ProcessSortField::DiskRead => a.disk_read_bytes.cmp(&b.disk_read_bytes),
@@ -305,6 +318,13 @@ pub fn sort_processes(
             SortDirection::Descending => ordering.reverse(),
         }
     });
+}
+
+/// Compare two strings as if both were lowercased, without allocating.
+fn cmp_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
+    a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
 }
 
 #[cfg(test)]
@@ -356,6 +376,77 @@ mod tests {
         assert_eq!(procs[0].pid, 2); // highest CPU first
         assert_eq!(procs[1].pid, 3);
         assert_eq!(procs[2].pid, 1);
+    }
+
+    fn with_cpu(pid: u32, cpu: f32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid,
+            cpu_percent: cpu,
+            mem_percent: cpu,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_sort_processes_with_nan_readings_is_a_total_order() {
+        // A NaN reading must neither panic the sort nor scramble the rest.
+        for field in [ProcessSortField::CpuPercent, ProcessSortField::MemPercent] {
+            let mut procs: Vec<ProcessSnapshot> = (0..200u32)
+                .map(|pid| {
+                    with_cpu(
+                        pid,
+                        if pid % 7 == 0 {
+                            f32::NAN
+                        } else {
+                            (pid * 37 % 101) as f32
+                        },
+                    )
+                })
+                .collect();
+            sort_processes(&mut procs, field, SortDirection::Descending);
+            let readings: Vec<f32> = procs
+                .iter()
+                .map(|p| p.cpu_percent)
+                .filter(|c| !c.is_nan())
+                .collect();
+            assert!(
+                readings.windows(2).all(|w| w[0] >= w[1]),
+                "{field:?}: {readings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_sort_processes_by_name_ignores_case() {
+        let named = |name: &str| ProcessSnapshot {
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut procs = vec![named("zsh"), named("Xorg"), named("bash"), named("Äpfel")];
+        sort_processes(&mut procs, ProcessSortField::Name, SortDirection::Ascending);
+        let names: Vec<&str> = procs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["bash", "Xorg", "zsh", "Äpfel"]);
+    }
+
+    #[test]
+    fn test_sort_processes_by_state_follows_the_shown_letter() {
+        let in_state = |state| ProcessSnapshot {
+            state,
+            ..Default::default()
+        };
+        let mut procs = vec![
+            in_state(ProcessState::Zombie),
+            in_state(ProcessState::Running),
+            in_state(ProcessState::Idle),
+            in_state(ProcessState::Sleeping),
+        ];
+        sort_processes(
+            &mut procs,
+            ProcessSortField::State,
+            SortDirection::Ascending,
+        );
+        let letters: String = procs.iter().map(|p| p.state.to_string()).collect();
+        assert_eq!(letters, "IRSZ");
     }
 
     #[test]

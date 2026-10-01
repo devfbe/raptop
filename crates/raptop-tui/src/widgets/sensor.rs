@@ -81,12 +81,15 @@ fn sort_by_heat(sensors: &mut [&SensorSnapshot]) {
         };
         severity(a)
             .cmp(&severity(b))
+            // total_cmp: a NaN reading must not break the sort's total order.
+            .then_with(|| b.temperature_celsius.total_cmp(&a.temperature_celsius))
+            // Case-insensitively, without lowercased copies per comparison.
             .then_with(|| {
-                b.temperature_celsius
-                    .partial_cmp(&a.temperature_celsius)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                a.label
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .cmp(b.label.chars().flat_map(char::to_lowercase))
             })
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
     });
 }
 
@@ -178,6 +181,29 @@ fn render_sensor_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sort_by_heat_survives_nan_readings() {
+        let sensors: Vec<SensorSnapshot> = (0..100)
+            .map(|i| SensorSnapshot {
+                label: format!("s{i}"),
+                temperature_celsius: if i % 5 == 0 {
+                    f32::NAN
+                } else {
+                    (i * 13 % 70) as f32
+                },
+                ..Default::default()
+            })
+            .collect();
+        let mut refs: Vec<&SensorSnapshot> = sensors.iter().collect();
+        sort_by_heat(&mut refs);
+        let temps: Vec<f32> = refs
+            .iter()
+            .map(|s| s.temperature_celsius)
+            .filter(|t| !t.is_nan())
+            .collect();
+        assert!(temps.windows(2).all(|w| w[0] >= w[1]), "{temps:?}");
+    }
 
     #[test]
     fn test_sensor_widget_empty_no_panic() {

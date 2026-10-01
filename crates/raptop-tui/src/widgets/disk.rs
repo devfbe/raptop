@@ -220,10 +220,9 @@ fn sort_disks<D: std::borrow::Borrow<DiskSnapshot>>(
         let ord = match field {
             DiskSortField::Device => a.name.cmp(&b.name),
             DiskSortField::Mount => a.mount_point.cmp(&b.mount_point),
-            DiskSortField::UsePercent => a
-                .used_percent()
-                .partial_cmp(&b.used_percent())
-                .unwrap_or(std::cmp::Ordering::Equal),
+            // total_cmp is a total order even for NaN, unlike a
+            // partial_cmp that falls back to "equal".
+            DiskSortField::UsePercent => a.used_percent().total_cmp(&b.used_percent()),
             DiskSortField::ReadRate => a.read_bytes_per_sec.cmp(&b.read_bytes_per_sec),
             DiskSortField::WriteRate => a.write_bytes_per_sec.cmp(&b.write_bytes_per_sec),
         };
