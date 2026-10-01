@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::{ProcessSortField, SortDirection};
 use crate::paths::BaseDirs;
 
 /// Shortest refresh interval in milliseconds the app accepts.
@@ -83,17 +84,17 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub show_header: bool,
 
-    /// Default process sort field name.
-    #[serde(default = "default_sort_field")]
-    pub process_sort_field: String,
+    /// Process sort field on startup (`"cpu"`, `"mem"`, `"pid"`, …).
+    #[serde(default, with = "sort_field_key")]
+    pub process_sort_field: ProcessSortField,
 
-    /// Default sort direction ("asc" or "desc").
-    #[serde(default = "default_sort_direction")]
-    pub sort_direction: String,
+    /// Process sort direction on startup (`"asc"` or `"desc"`).
+    #[serde(default, with = "sort_direction_key")]
+    pub sort_direction: SortDirection,
 
-    /// Export format for log export ("json" or "csv").
-    #[serde(default = "default_export_format")]
-    pub export_format: String,
+    /// File format of the `E` export (`"json"` or `"csv"`).
+    #[serde(default)]
+    pub export_format: ExportFormat,
 
     /// Export directory path.
     #[serde(default = "default_export_dir")]
@@ -144,15 +145,6 @@ fn default_view() -> u8 {
 fn default_true() -> bool {
     true
 }
-fn default_sort_field() -> String {
-    "cpu".to_string()
-}
-fn default_sort_direction() -> String {
-    "desc".to_string()
-}
-fn default_export_format() -> String {
-    "json".to_string()
-}
 fn default_export_dir() -> String {
     "/tmp".to_string()
 }
@@ -170,15 +162,100 @@ impl Default for AppConfig {
             show_threads: false,
             mouse_enabled: true,
             show_header: true,
-            process_sort_field: default_sort_field(),
-            sort_direction: default_sort_direction(),
-            export_format: default_export_format(),
+            process_sort_field: ProcessSortField::default(),
+            sort_direction: SortDirection::default(),
+            export_format: ExportFormat::default(),
             export_dir: default_export_dir(),
             docker_socket: default_docker_socket(),
             docker_grouping: false,
             hidden_interfaces: Vec::new(),
             hidden_mounts: Vec::new(),
             show_cpu_idle: true,
+        }
+    }
+}
+
+/// 📤 File format of a snapshot export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportFormat {
+    /// The whole snapshot as pretty-printed JSON.
+    #[default]
+    Json,
+    /// The process table as comma-separated values.
+    Csv,
+}
+
+impl ExportFormat {
+    /// File name extension for this format.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            Self::Csv => "csv",
+        }
+    }
+}
+
+impl std::fmt::Display for ExportFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.extension())
+    }
+}
+
+/// (De)serialize a [`ProcessSortField`] by its config key (`"cpu"`).
+mod sort_field_key {
+    use super::ProcessSortField;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        field: &ProcessSortField,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(field.config_key())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ProcessSortField, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        ProcessSortField::from_config_key(&key).ok_or_else(|| {
+            let known: Vec<&str> = ProcessSortField::ALL
+                .iter()
+                .map(|f| f.config_key())
+                .collect();
+            serde::de::Error::custom(format!(
+                "unknown sort field `{key}`, expected one of: {}",
+                known.join(", ")
+            ))
+        })
+    }
+}
+
+/// (De)serialize a [`SortDirection`] as `"asc"` / `"desc"`.
+mod sort_direction_key {
+    use super::SortDirection;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        direction: &SortDirection,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match direction {
+            SortDirection::Ascending => "asc",
+            SortDirection::Descending => "desc",
+        })
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SortDirection, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.to_lowercase().as_str() {
+            "asc" | "ascending" => Ok(SortDirection::Ascending),
+            "desc" | "descending" => Ok(SortDirection::Descending),
+            _ => Err(serde::de::Error::custom(format!(
+                "unknown sort direction `{value}`, expected \"asc\" or \"desc\""
+            ))),
         }
     }
 }
@@ -500,6 +577,45 @@ mod tests {
     fn test_config_refresh_ms_huge_is_clamped_to_maximum() {
         let cfg: AppConfig = toml::from_str("refresh_ms = 99999999").expect("parses");
         assert_eq!(cfg.refresh_ms, REFRESH_MS_MAX);
+    }
+
+    #[test]
+    fn test_config_typed_fields_parse_from_config_keys() {
+        let cfg: AppConfig = toml::from_str(
+            r#"
+            process_sort_field = "mem"
+            sort_direction = "asc"
+            export_format = "csv"
+            "#,
+        )
+        .expect("parses");
+        assert_eq!(cfg.process_sort_field, ProcessSortField::MemoryBytes);
+        assert_eq!(cfg.sort_direction, SortDirection::Ascending);
+        assert_eq!(cfg.export_format, ExportFormat::Csv);
+    }
+
+    #[test]
+    fn test_config_typed_fields_serialize_as_config_keys() {
+        let cfg = AppConfig {
+            process_sort_field: ProcessSortField::MemoryBytes,
+            sort_direction: SortDirection::Ascending,
+            export_format: ExportFormat::Csv,
+            ..AppConfig::default()
+        };
+        let toml_str = toml::to_string_pretty(&cfg).expect("serializes");
+        assert!(
+            toml_str.contains("process_sort_field = \"mem\""),
+            "{toml_str}"
+        );
+        assert!(toml_str.contains("sort_direction = \"asc\""), "{toml_str}");
+        assert!(toml_str.contains("export_format = \"csv\""), "{toml_str}");
+    }
+
+    #[test]
+    fn test_config_rejects_unknown_enum_values() {
+        assert!(toml::from_str::<AppConfig>("sort_direction = \"sideways\"").is_err());
+        assert!(toml::from_str::<AppConfig>("export_format = \"xml\"").is_err());
+        assert!(toml::from_str::<AppConfig>("process_sort_field = \"bogus\"").is_err());
     }
 
     #[test]

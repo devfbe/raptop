@@ -11,7 +11,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use raptop_core::models::{AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN};
-use raptop_tui::app::App;
+use raptop_tui::app::{App, STARTUP_NOTICE_DURATION};
 use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
 
@@ -29,8 +29,8 @@ struct Cli {
     /// Color theme to use.
     ///
     /// Available: cyberpunk, dracula, nord, gruvbox, tokyo-night, catppuccin-mocha, matrix
-    #[arg(short, long)]
-    theme: Option<String>,
+    #[arg(short, long, value_parser = parse_theme)]
+    theme: Option<ThemeName>,
 
     /// Refresh interval in milliseconds (100–30000).
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(REFRESH_MS_MIN..=REFRESH_MS_MAX))]
@@ -39,6 +39,29 @@ struct Cli {
     /// Enable debug logging (writes to /tmp/raptop.log).
     #[arg(short, long)]
     debug: bool,
+}
+
+/// clap value parser for `--theme`.
+fn parse_theme(name: &str) -> Result<ThemeName, String> {
+    name.parse()
+}
+
+/// Pick the theme: the CLI flag wins, then the config file. An unknown name
+/// in the config falls back to the default theme and returns a warning.
+fn resolve_theme(cli: Option<ThemeName>, config_theme: &str) -> (ThemeName, Option<String>) {
+    if let Some(theme) = cli {
+        return (theme, None);
+    }
+    match config_theme.parse() {
+        Ok(theme) => (theme, None),
+        Err(e) => {
+            let fallback = ThemeName::default();
+            (
+                fallback,
+                Some(format!("{e} (in config file) — using {fallback}")),
+            )
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -73,12 +96,14 @@ fn main() -> Result<()> {
         tracing::warn!(error = %e, "config not loaded, using defaults");
     }
 
-    // CLI args override config file values
-    let theme_str = cli.theme.unwrap_or_else(|| config.theme.clone());
+    // CLI args override config file values. An unknown theme on the
+    // command line is rejected by clap; one in the config file only warns.
+    let (theme_name, theme_warning) = resolve_theme(cli.theme, &config.theme);
+    if let Some(warning) = &theme_warning {
+        eprintln!("raptop: {warning}");
+        tracing::warn!("{warning}");
+    }
     let refresh_ms = cli.refresh.unwrap_or(config.refresh_ms);
-
-    // Parse theme name
-    let theme_name: ThemeName = theme_str.parse().map_err(|e: String| anyhow::anyhow!(e))?;
 
     tracing::info!(
         theme = %theme_name,
@@ -100,12 +125,40 @@ fn main() -> Result<()> {
     );
     app.apply_config(&config);
     app.set_config_source(location, load_error.as_ref());
+    if let Some(warning) = theme_warning {
+        app.show_status(warning, false, STARTUP_NOTICE_DURATION);
+    }
     app.run(terminal)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cli_rejects_unknown_theme() {
+        assert!(Cli::try_parse_from(["raptop", "--theme", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_accepts_theme_alias() {
+        let cli = Cli::try_parse_from(["raptop", "-t", "catppuccin"]).expect("valid");
+        assert_eq!(cli.theme, Some(ThemeName::CatppuccinMocha));
+    }
+
+    #[test]
+    fn test_unknown_config_theme_falls_back_with_warning() {
+        let (theme, warning) = resolve_theme(None, "solarized");
+        assert_eq!(theme, ThemeName::default());
+        assert!(warning.expect("warns").contains("solarized"));
+    }
+
+    #[test]
+    fn test_cli_theme_overrides_invalid_config_theme_silently() {
+        let (theme, warning) = resolve_theme(Some(ThemeName::Nord), "solarized");
+        assert_eq!(theme, ThemeName::Nord);
+        assert!(warning.is_none());
+    }
 
     #[test]
     fn test_cli_rejects_zero_refresh() {

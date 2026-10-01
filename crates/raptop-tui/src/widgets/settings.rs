@@ -27,7 +27,8 @@ use ratatui::{
 };
 
 use raptop_core::models::{
-    backup_config_file, AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN,
+    backup_config_file, AppConfig, ConfigError, ConfigLocation, ExportFormat, ProcessSortField,
+    SortDirection, REFRESH_MS_MAX, REFRESH_MS_MIN,
 };
 
 use crate::theme::{Theme, ThemeName};
@@ -142,7 +143,11 @@ impl SettingsField {
     pub(crate) fn is_cycleable(self) -> bool {
         matches!(
             self,
-            Self::Theme | Self::SortDirection | Self::ExportFormat | Self::DefaultView
+            Self::Theme
+                | Self::ProcessSortField
+                | Self::SortDirection
+                | Self::ExportFormat
+                | Self::DefaultView
         )
     }
 }
@@ -267,10 +272,13 @@ impl SettingsState {
             SettingsField::ShowThreads => bool_label(config.show_threads),
             SettingsField::MouseEnabled => bool_label(config.mouse_enabled),
             SettingsField::ShowHeader => bool_label(config.show_header),
-            SettingsField::ProcessSortField => config.process_sort_field.clone(),
-            SettingsField::SortDirection => config.sort_direction.clone(),
+            SettingsField::ProcessSortField => config.process_sort_field.config_key().to_string(),
+            SettingsField::SortDirection => match config.sort_direction {
+                SortDirection::Ascending => "asc".to_string(),
+                SortDirection::Descending => "desc".to_string(),
+            },
             SettingsField::ShowCpuIdle => bool_label(config.show_cpu_idle),
-            SettingsField::ExportFormat => config.export_format.clone(),
+            SettingsField::ExportFormat => config.export_format.to_string(),
             SettingsField::ExportDir => config.export_dir.clone(),
             SettingsField::DockerSocket => config.docker_socket.clone(),
             SettingsField::DockerGrouping => bool_label(config.docker_grouping),
@@ -327,18 +335,21 @@ impl SettingsState {
                     .unwrap_or(0);
                 self.config.theme = all[(idx + 1) % all.len()].to_string();
             }
+            SettingsField::ProcessSortField => {
+                let all = ProcessSortField::ALL;
+                let idx = all
+                    .iter()
+                    .position(|&f| f == self.config.process_sort_field)
+                    .unwrap_or(0);
+                self.config.process_sort_field = all[(idx + 1) % all.len()];
+            }
             SettingsField::SortDirection => {
-                self.config.sort_direction = if self.config.sort_direction == "asc" {
-                    "desc".to_string()
-                } else {
-                    "asc".to_string()
-                };
+                self.config.sort_direction = self.config.sort_direction.toggle();
             }
             SettingsField::ExportFormat => {
-                self.config.export_format = if self.config.export_format == "json" {
-                    "csv".to_string()
-                } else {
-                    "json".to_string()
+                self.config.export_format = match self.config.export_format {
+                    ExportFormat::Json => ExportFormat::Csv,
+                    ExportFormat::Csv => ExportFormat::Json,
                 };
             }
             SettingsField::DefaultView => {
@@ -368,6 +379,14 @@ impl SettingsState {
                     all[idx - 1]
                 }
                 .to_string();
+            }
+            SettingsField::ProcessSortField => {
+                let all = ProcessSortField::ALL;
+                let idx = all
+                    .iter()
+                    .position(|&f| f == self.config.process_sort_field)
+                    .unwrap_or(0);
+                self.config.process_sort_field = all[(idx + all.len() - 1) % all.len()];
             }
             SettingsField::SortDirection => self.cycle_forward(), // binary toggle
             SettingsField::ExportFormat => self.cycle_forward(),  // binary toggle
@@ -413,9 +432,6 @@ impl SettingsState {
                 } else {
                     self.status_message = Some(("Invalid number".to_string(), false));
                 }
-            }
-            SettingsField::ProcessSortField => {
-                self.config.process_sort_field = value;
             }
             SettingsField::ExportDir => {
                 self.config.export_dir = value;
@@ -922,13 +938,40 @@ mod tests {
         let mut state = SettingsState::default();
         state.open();
         state.selected = index_of(SettingsField::SortDirection);
-        assert_eq!(state.config.sort_direction, "desc");
+        assert_eq!(state.config.sort_direction, SortDirection::Descending);
 
         state.cycle_forward();
-        assert_eq!(state.config.sort_direction, "asc");
+        assert_eq!(state.config.sort_direction, SortDirection::Ascending);
 
         state.cycle_forward();
-        assert_eq!(state.config.sort_direction, "desc");
+        assert_eq!(state.config.sort_direction, SortDirection::Descending);
+    }
+
+    #[test]
+    fn test_settings_cycle_sort_field_and_export_format() {
+        let mut state = SettingsState::default();
+        state.open();
+        state.selected = index_of(SettingsField::ProcessSortField);
+        assert_eq!(
+            state.config.process_sort_field,
+            ProcessSortField::CpuPercent
+        );
+        state.cycle_forward();
+        assert_ne!(
+            state.config.process_sort_field,
+            ProcessSortField::CpuPercent
+        );
+        state.cycle_backward();
+        assert_eq!(
+            state.config.process_sort_field,
+            ProcessSortField::CpuPercent
+        );
+
+        state.selected = index_of(SettingsField::ExportFormat);
+        state.cycle_forward();
+        assert_eq!(state.config.export_format, ExportFormat::Csv);
+        state.cycle_backward();
+        assert_eq!(state.config.export_format, ExportFormat::Json);
     }
 
     #[test]

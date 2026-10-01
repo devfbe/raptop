@@ -21,8 +21,7 @@ use raptop_core::{
     collector::SystemCollector,
     models::{
         clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
-        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection,
-        SystemSnapshot,
+        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SystemSnapshot,
     },
 };
 
@@ -34,7 +33,7 @@ use crate::widgets::{
 };
 
 /// How long problems found at startup stay in the status bar.
-const STARTUP_NOTICE_DURATION: Duration = Duration::from_secs(15);
+pub const STARTUP_NOTICE_DURATION: Duration = Duration::from_secs(15);
 
 /// Longest the event loop sleeps before checking for termination signals.
 const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
@@ -1358,21 +1357,12 @@ impl App {
         self.export_dir.clone_from(&cfg.export_dir);
 
         // Update process sort field
-        if let Some(field) = parse_sort_field(&cfg.process_sort_field) {
-            if field != self.process_state.sort_field {
-                self.process_state.set_sort_field(field);
-            }
+        if cfg.process_sort_field != self.process_state.sort_field {
+            self.process_state.set_sort_field(cfg.process_sort_field);
         }
 
         // Update sort direction
-        let new_dir = if cfg.sort_direction == "asc" {
-            SortDirection::Ascending
-        } else {
-            SortDirection::Descending
-        };
-        if new_dir != self.process_state.sort_direction {
-            self.process_state.sort_direction = new_dir;
-        }
+        self.process_state.sort_direction = cfg.sort_direction;
     }
 
     /// 📤 Export the current system snapshot to a JSON file.
@@ -2527,34 +2517,6 @@ fn list_panel_height(rows: u16, max: u16) -> u16 {
     }
 }
 
-/// Parse a config string into a [`ProcessSortField`].
-///
-/// Accepts the lowercase identifiers stored in `raptop.toml` (e.g. `"cpu"`,
-/// `"mem"`, `"pid"`) as well as the display labels produced by
-/// [`ProcessSortField::fmt`] (e.g. `"CPU%"`, `"MEM"`, `"PID"`).
-///
-/// Returns `None` for unrecognised values so the caller can keep the
-/// previous sort field unchanged.
-fn parse_sort_field(s: &str) -> Option<ProcessSortField> {
-    match s.to_lowercase().as_str() {
-        "pid" => Some(ProcessSortField::Pid),
-        "name" => Some(ProcessSortField::Name),
-        "cpu" | "cpu%" => Some(ProcessSortField::CpuPercent),
-        "mem" | "memory" | "memory_bytes" => Some(ProcessSortField::MemoryBytes),
-        "virt" | "virtual" | "virtual_memory" => Some(ProcessSortField::VirtualMemory),
-        "mem%" => Some(ProcessSortField::MemPercent),
-        "user" => Some(ProcessSortField::User),
-        "state" => Some(ProcessSortField::State),
-        "threads" | "thread_count" => Some(ProcessSortField::ThreadCount),
-        "time" | "cpu_time" => Some(ProcessSortField::CpuTime),
-        "read" | "disk_read" => Some(ProcessSortField::DiskRead),
-        "write" | "disk_write" => Some(ProcessSortField::DiskWrite),
-        "swap" => Some(ProcessSortField::Swap),
-        "command" | "cmd" => Some(ProcessSortField::Command),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2739,34 +2701,6 @@ mod tests {
         let pos3 = app.process_state.table_state.selected().unwrap();
         assert_eq!(pos3, pos1, "Up should return to previous row");
     }
-
-    #[test]
-    fn test_parse_sort_field_known_values() {
-        assert_eq!(parse_sort_field("cpu"), Some(ProcessSortField::CpuPercent));
-        assert_eq!(parse_sort_field("CPU%"), Some(ProcessSortField::CpuPercent));
-        assert_eq!(parse_sort_field("pid"), Some(ProcessSortField::Pid));
-        assert_eq!(parse_sort_field("PID"), Some(ProcessSortField::Pid));
-        assert_eq!(parse_sort_field("mem"), Some(ProcessSortField::MemoryBytes));
-        assert_eq!(parse_sort_field("MEM"), Some(ProcessSortField::MemoryBytes));
-        assert_eq!(parse_sort_field("mem%"), Some(ProcessSortField::MemPercent));
-        assert_eq!(parse_sort_field("name"), Some(ProcessSortField::Name));
-        assert_eq!(parse_sort_field("swap"), Some(ProcessSortField::Swap));
-        assert_eq!(
-            parse_sort_field("threads"),
-            Some(ProcessSortField::ThreadCount)
-        );
-        assert_eq!(parse_sort_field("command"), Some(ProcessSortField::Command));
-        assert_eq!(parse_sort_field("cmd"), Some(ProcessSortField::Command));
-    }
-
-    #[test]
-    fn test_parse_sort_field_unknown_returns_none() {
-        assert_eq!(parse_sort_field(""), None);
-        assert_eq!(parse_sort_field("invalid"), None);
-        assert_eq!(parse_sort_field("xyz"), None);
-    }
-
-    // ─── Additional key handler tests for coverage ───────────────
 
     #[test]
     fn test_dashboard_panel_cycling() {

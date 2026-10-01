@@ -168,6 +168,68 @@ impl ProcessSortField {
         Self::Swap,
         Self::Command,
     ];
+
+    /// The name this field goes by in the config file (`"cpu"`, `"mem"`, …).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::ProcessSortField;
+    ///
+    /// assert_eq!(ProcessSortField::CpuPercent.config_key(), "cpu");
+    /// ```
+    pub fn config_key(self) -> &'static str {
+        match self {
+            Self::Pid => "pid",
+            Self::Name => "name",
+            Self::CpuPercent => "cpu",
+            Self::MemoryBytes => "mem",
+            Self::VirtualMemory => "virt",
+            Self::MemPercent => "mem%",
+            Self::User => "user",
+            Self::State => "state",
+            Self::ThreadCount => "threads",
+            Self::CpuTime => "time",
+            Self::DiskRead => "read",
+            Self::DiskWrite => "write",
+            Self::Swap => "swap",
+            Self::Command => "command",
+        }
+    }
+
+    /// Parse a config-file name, case-insensitively.
+    ///
+    /// Accepts [`config_key`](Self::config_key) names, the column labels
+    /// shown in the table (`"CPU%"`, `"MEM"`) and a few long forms
+    /// (`"memory"`, `"cpu_time"`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::ProcessSortField;
+    ///
+    /// assert_eq!(ProcessSortField::from_config_key("CPU%"), Some(ProcessSortField::CpuPercent));
+    /// assert_eq!(ProcessSortField::from_config_key("bogus"), None);
+    /// ```
+    pub fn from_config_key(key: &str) -> Option<Self> {
+        match key.to_lowercase().as_str() {
+            "pid" => Some(Self::Pid),
+            "name" => Some(Self::Name),
+            "cpu" | "cpu%" => Some(Self::CpuPercent),
+            "mem" | "memory" | "memory_bytes" => Some(Self::MemoryBytes),
+            "virt" | "virtual" | "virtual_memory" => Some(Self::VirtualMemory),
+            "mem%" => Some(Self::MemPercent),
+            "user" => Some(Self::User),
+            "state" => Some(Self::State),
+            "threads" | "thread_count" => Some(Self::ThreadCount),
+            "time" | "cpu_time" => Some(Self::CpuTime),
+            "read" | "disk_read" => Some(Self::DiskRead),
+            "write" | "disk_write" => Some(Self::DiskWrite),
+            "swap" => Some(Self::Swap),
+            "command" | "cmd" => Some(Self::Command),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for ProcessSortField {
@@ -339,6 +401,39 @@ mod tests {
             SortDirection::Descending,
         );
         assert_eq!(procs[0].pid, 2);
+    }
+
+    #[test]
+    fn test_process_sort_field_from_config_key_known_values() {
+        let parse = ProcessSortField::from_config_key;
+        assert_eq!(parse("cpu"), Some(ProcessSortField::CpuPercent));
+        assert_eq!(parse("CPU%"), Some(ProcessSortField::CpuPercent));
+        assert_eq!(parse("pid"), Some(ProcessSortField::Pid));
+        assert_eq!(parse("PID"), Some(ProcessSortField::Pid));
+        assert_eq!(parse("mem"), Some(ProcessSortField::MemoryBytes));
+        assert_eq!(parse("MEM"), Some(ProcessSortField::MemoryBytes));
+        assert_eq!(parse("mem%"), Some(ProcessSortField::MemPercent));
+        assert_eq!(parse("name"), Some(ProcessSortField::Name));
+        assert_eq!(parse("swap"), Some(ProcessSortField::Swap));
+        assert_eq!(parse("threads"), Some(ProcessSortField::ThreadCount));
+        assert_eq!(parse("command"), Some(ProcessSortField::Command));
+        assert_eq!(parse("cmd"), Some(ProcessSortField::Command));
+    }
+
+    #[test]
+    fn test_process_sort_field_from_config_key_unknown_returns_none() {
+        assert_eq!(ProcessSortField::from_config_key(""), None);
+        assert_eq!(ProcessSortField::from_config_key("invalid"), None);
+    }
+
+    #[test]
+    fn test_process_sort_field_config_key_roundtrips() {
+        for &field in ProcessSortField::ALL {
+            assert_eq!(
+                ProcessSortField::from_config_key(field.config_key()),
+                Some(field)
+            );
+        }
     }
 
     #[test]
