@@ -145,10 +145,14 @@ fn render_sensor_table(
             .map(|c| format!("{c:.0}°C"))
             .unwrap_or_else(|| "—".to_string());
 
-        let clock_text =
-            crate::widgets::cpu_clock::sensor_clock_mhz(&sensor.label, None, cpu, topology)
-                .map(|mhz| mhz.to_string())
-                .unwrap_or_else(|| "—".to_string());
+        let clock_text = crate::widgets::cpu_clock::sensor_clock_mhz(
+            &sensor.label,
+            sensor.package,
+            cpu,
+            topology,
+        )
+        .map(|mhz| mhz.to_string())
+        .unwrap_or_else(|| "—".to_string());
 
         Row::new(vec![
             Cell::from(sensor.label.as_str()).style(Style::default().fg(theme.fg)),
@@ -220,6 +224,7 @@ mod tests {
             temperature_celsius: 45.0,
             max_celsius: 60.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         };
         assert!(!ok_sensor.is_critical());
         assert!(!ok_sensor.is_warning());
@@ -229,6 +234,7 @@ mod tests {
             temperature_celsius: 105.0,
             max_celsius: 105.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         };
         assert!(crit_sensor.is_critical());
     }

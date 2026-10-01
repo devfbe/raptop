@@ -1,8 +1,8 @@
 //! # 🌡️ Sensor / Temperature / Fan Models
 //!
 //! Data structures for hardware temperature sensors, components, and fan speeds.
-//! Temperature data comes from `sysinfo::Components`, fan speeds from
-//! `/sys/class/hwmon/hwmon*/fan*_input`.
+//! Temperatures come from `/sys/class/hwmon/hwmon*/temp*_input`, fan speeds
+//! from `/sys/class/hwmon/hwmon*/fan*_input`.
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,14 @@ pub struct SensorSnapshot {
     pub max_celsius: f32,
     /// Critical temperature threshold in Celsius (if available).
     pub critical_celsius: Option<f32>,
+    /// Identifies the sensor uniquely, also among sensors with the same
+    /// label (e.g. `hwmon6/temp2`). Empty if unknown.
+    #[serde(default)]
+    pub id: String,
+    /// The CPU package (socket) the sensor belongs to, if known — every
+    /// socket has its own `Core 0`.
+    #[serde(default)]
+    pub package: Option<u32>,
 }
 
 impl SensorSnapshot {
@@ -104,6 +112,7 @@ mod tests {
             temperature_celsius: 100.0,
             max_celsius: 100.0,
             critical_celsius: Some(95.0),
+            ..Default::default()
         };
         assert!(sensor.is_critical());
         assert!(sensor.is_warning());
@@ -116,6 +125,7 @@ mod tests {
             temperature_celsius: 78.0,
             max_celsius: 80.0,
             critical_celsius: Some(95.0),
+            ..Default::default()
         };
         assert!(!sensor.is_critical());
         assert!(sensor.is_warning()); // 78 >= 95 * 0.8 = 76
@@ -128,6 +138,7 @@ mod tests {
             temperature_celsius: 999.0,
             max_celsius: 999.0,
             critical_celsius: None,
+            ..Default::default()
         };
         assert!(!sensor.is_critical());
         assert!(!sensor.is_warning());

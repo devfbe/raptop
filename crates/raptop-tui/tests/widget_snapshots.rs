@@ -178,18 +178,21 @@ fn snapshot_sensors_mixed_status() {
             temperature_celsius: 45.0,
             max_celsius: 60.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "GPU".into(),
             temperature_celsius: 82.0,
             max_celsius: 90.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "NVMe SSD".into(),
             temperature_celsius: 105.0,
             max_celsius: 105.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
     ];
     let history: Vec<(String, VecDeque<f32>)> = vec![];
@@ -239,18 +242,21 @@ fn snapshot_sensors_hottest_first() {
             temperature_celsius: 55.0,
             max_celsius: 70.0,
             critical_celsius: Some(95.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "Alpha CPU".into(),
             temperature_celsius: 40.0,
             max_celsius: 50.0,
             critical_celsius: Some(90.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "Mid NVMe".into(),
             temperature_celsius: 48.0,
             max_celsius: 60.0,
             critical_celsius: Some(85.0),
+            ..Default::default()
         },
     ];
     let history: Vec<(String, VecDeque<f32>)> = vec![];
@@ -1373,12 +1379,14 @@ fn snapshot_health_full() {
             temperature_celsius: 52.0,
             max_celsius: 65.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "GPU".into(),
             temperature_celsius: 78.0,
             max_celsius: 85.0,
             critical_celsius: Some(95.0),
+            ..Default::default()
         },
     ];
     let cpu = CpuSnapshot {
@@ -1515,12 +1523,14 @@ fn snapshot_health_sensors_only() {
             temperature_celsius: 45.0,
             max_celsius: 60.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
         SensorSnapshot {
             label: "NVMe SSD".into(),
             temperature_celsius: 105.0,
             max_celsius: 105.0,
             critical_celsius: Some(100.0),
+            ..Default::default()
         },
     ];
     let pressure = PsiSnapshot::default();
@@ -1551,6 +1561,7 @@ fn snapshot_health_high_pressure() {
         temperature_celsius: 92.0,
         max_celsius: 95.0,
         critical_celsius: Some(100.0),
+        ..Default::default()
     }];
     let fans = vec![FanSnapshot {
         label: "cpu_fan".into(),
@@ -1837,6 +1848,7 @@ fn snapshot_sensors_with_core_clocks() {
         temperature_celsius: temp,
         max_celsius: temp + 10.0,
         critical_celsius: Some(100.0),
+        ..Default::default()
     };
     let sensors = vec![
         sensor("coretemp Package id 0", 62.0),

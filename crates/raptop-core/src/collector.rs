@@ -16,11 +16,12 @@ mod battery;
 mod cgroup;
 mod containers;
 mod disks;
+mod sensors;
 mod topology;
 
 use std::collections::VecDeque;
 
-use sysinfo::{Components, Networks, System, Users};
+use sysinfo::{Networks, System, Users};
 
 use crate::sanitize::{sanitize_display, sanitize_string};
 
@@ -28,6 +29,7 @@ use containers::ContainerTracker;
 pub use containers::DEFAULT_DOCKER_SOCKET;
 use disks::DiskTracker;
 pub use disks::{compute_disk_io_rate, normalize_disk_name};
+use sensors::SensorTracker;
 
 use crate::models::{
     BatterySnapshot, CgroupEntry, Container, ContainerDetail, CpuCoreSnapshot, CpuSnapshot,
@@ -39,6 +41,9 @@ use crate::models::{
 
 /// Where the kernel describes the CPUs.
 const CPU_SYSFS_ROOT: &str = "/sys/devices/system/cpu";
+
+/// Where the kernel lists hardware monitoring devices.
+const HWMON_ROOT: &str = "/sys/class/hwmon";
 
 /// Where the kernel lists power supplies.
 const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
@@ -65,7 +70,8 @@ pub struct SystemCollector {
     networks: Networks,
     /// Mounted file systems: I/O counters and drive details.
     disks: DiskTracker,
-    components: Components,
+    /// Temperature sensors and their highest readings.
+    sensors: SensorTracker,
     users: Users,
 
     /// Cached static system info (populated once on first refresh).
@@ -141,14 +147,13 @@ impl SystemCollector {
         sys.refresh_all();
 
         let networks = Networks::new_with_refreshed_list();
-        let components = Components::new_with_refreshed_list();
         let users = Users::new_with_refreshed_list();
 
         Self {
             sys,
             networks,
             disks: DiskTracker::default(),
-            components,
+            sensors: SensorTracker::default(),
             users,
             system_info: None,
             cpu_topology: None,
@@ -186,7 +191,6 @@ impl SystemCollector {
 
         self.sys.refresh_all();
         self.networks.refresh(true);
-        self.components.refresh(true);
 
         let system_info = self.collect_system_info();
 
@@ -201,7 +205,7 @@ impl SystemCollector {
         let disks = self.disks.collect(elapsed_secs);
         let networks = self.collect_networks(elapsed_secs);
         let processes = self.collect_processes();
-        let sensors = self.collect_sensors();
+        let sensors = self.sensors.collect(std::path::Path::new(HWMON_ROOT));
         let connections = self.collect_connections();
         let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
         let fans = Self::collect_fans();
@@ -626,18 +630,6 @@ impl SystemCollector {
             Ok(content) => parse_proc_status(&content),
             Err(_) => (0, 0, 0),
         }
-    }
-
-    fn collect_sensors(&self) -> Vec<SensorSnapshot> {
-        self.components
-            .iter()
-            .map(|comp| SensorSnapshot {
-                label: sanitize_display(comp.label()).into_owned(),
-                temperature_celsius: comp.temperature().unwrap_or(0.0),
-                max_celsius: comp.max().unwrap_or(0.0),
-                critical_celsius: comp.critical(),
-            })
-            .collect()
     }
 
     /// Collect fan speed readings from `/sys/class/hwmon/hwmon*/fan*_input`.

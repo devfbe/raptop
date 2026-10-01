@@ -197,10 +197,14 @@ fn render_sensor_table(
             .map(|c| format!("{c:.0}°"))
             .unwrap_or_else(|| "—".to_string());
 
-        let clock_text =
-            crate::widgets::cpu_clock::sensor_clock_mhz(&sensor.label, None, cpu, topology)
-                .map(|mhz| mhz.to_string())
-                .unwrap_or_else(|| "—".to_string());
+        let clock_text = crate::widgets::cpu_clock::sensor_clock_mhz(
+            &sensor.label,
+            sensor.package,
+            cpu,
+            topology,
+        )
+        .map(|mhz| mhz.to_string())
+        .unwrap_or_else(|| "—".to_string());
 
         Row::new(vec![
             Cell::from(sensor.label.as_str()).style(Style::default().fg(theme.fg)),
