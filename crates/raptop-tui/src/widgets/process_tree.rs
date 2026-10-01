@@ -73,9 +73,9 @@ pub struct TreeNode {
     pub has_children: bool,
     /// Whether this node is the last child of its parent.
     pub is_last_child: bool,
-    /// For each ancestor depth 1..=depth, whether that ancestor was the
-    /// last child of *its* parent. Used to decide `│` vs ` ` continuation.
-    pub ancestor_is_last: Vec<bool>,
+    /// Index of the parent node in the same list (`None` for a root).
+    /// Walking up these decides `│` vs ` ` continuation lines.
+    pub parent: Option<usize>,
 }
 
 /// 🌳 State for the process tree view.
@@ -176,121 +176,170 @@ impl ProcessTreeState {
     }
 }
 
+/// The parent/child structure of a process list.
+struct Forest<'a> {
+    /// Top-level processes, busiest first.
+    roots: Vec<&'a ProcessSnapshot>,
+    /// Children of each PID, busiest first.
+    children: std::collections::HashMap<u32, Vec<&'a ProcessSnapshot>>,
+}
+
+/// Order siblings busiest first, by PID among equals. `total_cmp` keeps
+/// this a total order even for a NaN reading, which `sort_by` requires.
+fn by_cpu_descending(a: &&ProcessSnapshot, b: &&ProcessSnapshot) -> std::cmp::Ordering {
+    b.cpu_percent
+        .total_cmp(&a.cpu_percent)
+        .then_with(|| a.pid.cmp(&b.pid))
+}
+
+impl<'a> Forest<'a> {
+    /// Link up the processes that are shown (kernel threads only with
+    /// `show_kernel_threads`).
+    ///
+    /// A process becomes a root when its parent is not shown — even when the
+    /// parent exists but is a hidden kernel thread — and when it is its own
+    /// parent. Processes caught in a parent cycle (a torn snapshot) are not
+    /// reachable from any root; the first of each cycle is made a root too,
+    /// so nothing silently vanishes from the tree.
+    fn new(processes: &'a [ProcessSnapshot], show_kernel_threads: bool) -> Self {
+        use std::collections::{HashMap, HashSet};
+
+        let shown: Vec<&ProcessSnapshot> = processes
+            .iter()
+            .filter(|p| show_kernel_threads || !p.is_kernel_thread)
+            .collect();
+        let shown_pids: HashSet<u32> = shown.iter().map(|p| p.pid).collect();
+
+        let mut roots = Vec::new();
+        let mut children: HashMap<u32, Vec<&ProcessSnapshot>> = HashMap::new();
+        for &proc in &shown {
+            match proc.ppid {
+                Some(ppid) if ppid != proc.pid && shown_pids.contains(&ppid) => {
+                    children.entry(ppid).or_default().push(proc);
+                }
+                _ => roots.push(proc),
+            }
+        }
+
+        // Everything reachable from a root; whatever is left sits in a cycle.
+        let mut reached: HashSet<u32> = HashSet::with_capacity(shown.len());
+        let mut stack: Vec<u32> = roots.iter().map(|p| p.pid).collect();
+        let mark = |stack: &mut Vec<u32>, reached: &mut HashSet<u32>| {
+            while let Some(pid) = stack.pop() {
+                if reached.insert(pid) {
+                    if let Some(kids) = children.get(&pid) {
+                        stack.extend(kids.iter().map(|k| k.pid));
+                    }
+                }
+            }
+        };
+        mark(&mut stack, &mut reached);
+        for &proc in &shown {
+            if !reached.contains(&proc.pid) {
+                roots.push(proc);
+                stack.push(proc.pid);
+                mark(&mut stack, &mut reached);
+            }
+        }
+
+        roots.sort_by(by_cpu_descending);
+        for kids in children.values_mut() {
+            kids.sort_by(by_cpu_descending);
+        }
+        Self { roots, children }
+    }
+}
+
 /// Build the visible tree nodes from a flat process list.
 ///
-/// This function performs a DFS traversal, computing for each node
-/// whether it's the last sibling and what the ancestor chain looks
-/// like — information needed to draw proper tree lines.
+/// Walks the tree depth-first without recursion — a process tree can be
+/// arbitrarily deep — and never visits a process twice, so a parent cycle
+/// cannot loop forever. Only expanded nodes have their children listed.
 pub fn build_tree(
     processes: &[ProcessSnapshot],
     expanded: &std::collections::HashSet<u32>,
     show_kernel_threads: bool,
 ) -> Vec<TreeNode> {
-    use std::collections::{HashMap, HashSet};
+    let forest = Forest::new(processes, show_kernel_threads);
+    let mut nodes = Vec::new();
+    let mut visited = std::collections::HashSet::new();
 
-    // Build parent-child map
-    let mut children_map: HashMap<u32, Vec<&ProcessSnapshot>> = HashMap::new();
-    let pid_set: HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    /// A node still to be listed: (process, depth, is_last_child, parent index).
+    type Pending<'p> = (&'p ProcessSnapshot, usize, bool, Option<usize>);
+    /// Queue `kids` so they pop off the stack in display order.
+    fn push_children<'p>(
+        stack: &mut Vec<Pending<'p>>,
+        kids: &[&'p ProcessSnapshot],
+        depth: usize,
+        parent: Option<usize>,
+    ) {
+        let count = kids.len();
+        for (i, &kid) in kids.iter().enumerate().rev() {
+            stack.push((kid, depth, i + 1 == count, parent));
+        }
+    }
 
-    for proc in processes {
-        if !show_kernel_threads && proc.is_kernel_thread {
+    let mut stack: Vec<Pending> = Vec::new();
+    push_children(&mut stack, &forest.roots, 0, None);
+
+    while let Some((proc, depth, is_last_child, parent)) = stack.pop() {
+        if !visited.insert(proc.pid) {
             continue;
         }
-        let parent = proc.ppid.unwrap_or(0);
-        children_map.entry(parent).or_default().push(proc);
-    }
-
-    // Sort children by CPU descending
-    for children in children_map.values_mut() {
-        children.sort_by(|a, b| {
-            b.cpu_percent
-                .partial_cmp(&a.cpu_percent)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-    }
-
-    // DFS traversal to build visible nodes
-    let mut nodes = Vec::new();
-
-    // Find root processes (ppid not in pid_set, or ppid == 0)
-    let mut roots: Vec<&ProcessSnapshot> = processes
-        .iter()
-        .filter(|p| {
-            if !show_kernel_threads && p.is_kernel_thread {
-                return false;
-            }
-            p.ppid.is_none() || !pid_set.contains(&p.ppid.unwrap_or(0))
-        })
-        .collect();
-    roots.sort_by(|a, b| {
-        b.cpu_percent
-            .partial_cmp(&a.cpu_percent)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    /// DFS helper that tracks the ancestor "is_last" chain for tree-line drawing.
-    #[allow(clippy::too_many_arguments)]
-    fn dfs(
-        pid: u32,
-        depth: usize,
-        is_last: bool,
-        ancestor_is_last: &[bool],
-        children_map: &HashMap<u32, Vec<&ProcessSnapshot>>,
-        expanded: &HashSet<u32>,
-        nodes: &mut Vec<TreeNode>,
-        proc: &ProcessSnapshot,
-    ) {
-        let has_children = children_map.get(&pid).is_some_and(|c| !c.is_empty());
-        let is_expanded = expanded.contains(&pid);
-
+        let kids = forest
+            .children
+            .get(&proc.pid)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let is_expanded = expanded.contains(&proc.pid);
+        let index = nodes.len();
         nodes.push(TreeNode {
             process: proc.clone(),
             depth,
             expanded: is_expanded,
-            has_children,
-            is_last_child: is_last,
-            ancestor_is_last: ancestor_is_last.to_vec(),
+            has_children: !kids.is_empty(),
+            is_last_child,
+            parent,
         });
-
         if is_expanded {
-            if let Some(children) = children_map.get(&pid) {
-                let count = children.len();
-                for (i, child) in children.iter().enumerate() {
-                    let child_is_last = i == count - 1;
-                    // Build ancestor chain for the child: our chain + our own is_last status
-                    let mut child_ancestors = ancestor_is_last.to_vec();
-                    child_ancestors.push(is_last);
-                    dfs(
-                        child.pid,
-                        depth + 1,
-                        child_is_last,
-                        &child_ancestors,
-                        children_map,
-                        expanded,
-                        nodes,
-                        child,
-                    );
-                }
-            }
+            push_children(&mut stack, kids, depth + 1, Some(index));
         }
     }
 
-    let root_count = roots.len();
-    for (i, root) in roots.iter().enumerate() {
-        let is_last = i == root_count - 1;
-        dfs(
-            root.pid,
-            0,
-            is_last,
-            &[],
-            &children_map,
-            expanded,
-            &mut nodes,
-            root,
-        );
-    }
-
     nodes
+}
+
+/// PIDs of the processes at the top of the tree.
+fn root_pids(processes: &[ProcessSnapshot], show_kernel_threads: bool) -> Vec<u32> {
+    Forest::new(processes, show_kernel_threads)
+        .roots
+        .iter()
+        .map(|p| p.pid)
+        .collect()
+}
+
+/// Deepest level whose continuation line is still drawn; deeper ancestors
+/// are summed up by a leading `…` so a pathological chain cannot push the
+/// names off screen.
+const MAX_DRAWN_DEPTH: usize = 32;
+
+/// For node `index`, whether each ancestor from depth 1 down to its parent
+/// was the last child of its own parent (outermost first).
+fn ancestor_is_last(nodes: &[TreeNode], index: usize) -> Vec<bool> {
+    let mut flags = Vec::new();
+    let mut current = nodes.get(index).and_then(|n| n.parent);
+    while let Some(i) = current {
+        let Some(ancestor) = nodes.get(i) else {
+            break;
+        };
+        if ancestor.depth == 0 || flags.len() >= MAX_DRAWN_DEPTH {
+            break;
+        }
+        flags.push(ancestor.is_last_child);
+        current = ancestor.parent;
+    }
+    flags.reverse();
+    flags
 }
 
 /// Build the tree-drawing prefix string for a node.
@@ -300,8 +349,10 @@ pub fn build_tree(
 /// 2. Branch connector (`├─` or `└─`)
 /// 3. Expand/collapse icon (`▼`/`►` or `─` for leaves)
 ///
-/// Root nodes (depth 0) only get the expand/collapse icon.
-fn build_tree_prefix(node: &TreeNode) -> String {
+/// `ancestor_is_last` holds, for each ancestor from depth 1 down to the
+/// parent, whether it was the last child — see [`ancestor_is_last`]. Root
+/// nodes (depth 0) only get the expand/collapse icon.
+fn build_tree_prefix(node: &TreeNode, ancestor_is_last: &[bool]) -> String {
     let mut prefix = String::new();
 
     if node.depth == 0 {
@@ -315,20 +366,13 @@ fn build_tree_prefix(node: &TreeNode) -> String {
         return prefix;
     }
 
-    // Ancestor continuation lines (for depth 1+, draw from depth 0's children)
-    // ancestor_is_last[i] tells us if the ancestor at depth i was the last child
-    // We need continuation lines for depths 1..depth-1 (skip depth 0 since root
-    // doesn't have a branch line)
-    for d in 1..node.depth {
-        if d <= node.ancestor_is_last.len() {
-            if node.ancestor_is_last[d - 1] {
-                prefix.push_str("   "); // ancestor was last child, no continuation
-            } else {
-                prefix.push_str("│  "); // ancestor has more siblings, draw line
-            }
-        } else {
-            prefix.push_str("   ");
-        }
+    // One column per ancestor below the roots: a line where that ancestor
+    // has siblings still to come, blank where it was the last child.
+    if ancestor_is_last.len() + 1 < node.depth {
+        prefix.push('…');
+    }
+    for &last in ancestor_is_last {
+        prefix.push_str(if last { "   " } else { "│  " });
     }
 
     // Branch connector for this node
@@ -365,18 +409,19 @@ pub fn render_process_tree(
     if !state.has_been_expanded && !processes.is_empty() {
         state.has_been_expanded = true;
         // Expand all root processes (pid 1 and any other top-level)
-        let pid_set: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
-        for p in processes {
-            if p.ppid.is_none() || !pid_set.contains(&p.ppid.unwrap_or(0)) {
-                state.expanded_pids.insert(p.pid);
-            }
-        }
+        state
+            .expanded_pids
+            .extend(root_pids(processes, state.show_kernel_threads));
     }
 
     let nodes = build_tree(processes, &state.expanded_pids, state.show_kernel_threads);
     state.visible_count = nodes.len();
     state.restore_selection(&nodes);
 
+    let shown_count = processes
+        .iter()
+        .filter(|p| state.show_kernel_threads || !p.is_kernel_thread)
+        .count();
     let mut title_spans = vec![
         Span::styled(
             " 🌳 Process Tree ",
@@ -385,7 +430,7 @@ pub fn render_process_tree(
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("({} procs) ", processes.len()),
+            format!("({shown_count} procs) "),
             Style::default().fg(theme.fg_dim),
         ),
     ];
@@ -451,11 +496,11 @@ pub fn render_process_tree(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = nodes.iter().map(|node| {
+    let rows = nodes.iter().enumerate().map(|(index, node)| {
         let proc = &node.process;
 
         // Build proper tree-drawing prefix
-        let tree_prefix = build_tree_prefix(node);
+        let tree_prefix = build_tree_prefix(node, &ancestor_is_last(&nodes, index));
 
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
         let tagged = table.is_tagged(proc.pid);
@@ -591,6 +636,95 @@ mod tests {
         assert_eq!(nodes[0].process.pid, 1);
     }
 
+    fn proc(pid: u32, ppid: Option<u32>) -> ProcessSnapshot {
+        ProcessSnapshot {
+            pid,
+            tgid: pid,
+            ppid,
+            name: format!("p{pid}"),
+            ..Default::default()
+        }
+    }
+
+    fn all_pids(procs: &[ProcessSnapshot]) -> std::collections::HashSet<u32> {
+        procs.iter().map(|p| p.pid).collect()
+    }
+
+    fn shown_pids(nodes: &[TreeNode]) -> Vec<u32> {
+        let mut pids: Vec<u32> = nodes.iter().map(|n| n.process.pid).collect();
+        pids.sort_unstable();
+        pids
+    }
+
+    #[test]
+    fn test_child_of_a_hidden_kernel_thread_is_still_shown() {
+        let mut kthreadd = proc(2, None);
+        kthreadd.is_kernel_thread = true;
+        let procs = vec![proc(1, None), kthreadd, proc(500, Some(2))];
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        assert_eq!(shown_pids(&nodes), vec![1, 500]);
+    }
+
+    #[test]
+    fn test_process_that_is_its_own_parent_is_shown() {
+        let procs = vec![proc(1, None), proc(7, Some(7))];
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        assert_eq!(shown_pids(&nodes), vec![1, 7]);
+    }
+
+    #[test]
+    fn test_parent_cycle_is_shown_and_terminates() {
+        // A torn snapshot can show two processes as each other's parent.
+        let procs = vec![proc(1, None), proc(10, Some(11)), proc(11, Some(10))];
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        assert_eq!(shown_pids(&nodes), vec![1, 10, 11]);
+    }
+
+    #[test]
+    fn test_very_deep_tree_does_not_overflow_the_stack() {
+        let depth = 200_000u32;
+        let procs: Vec<ProcessSnapshot> = (1..=depth)
+            .map(|pid| proc(pid, (pid > 1).then(|| pid - 1)))
+            .collect();
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        assert_eq!(nodes.len(), depth as usize);
+        assert_eq!(nodes.last().map(|n| n.depth), Some(depth as usize - 1));
+    }
+
+    #[test]
+    fn test_nan_cpu_readings_sort_without_panicking() {
+        let procs: Vec<ProcessSnapshot> = (1..=200u32)
+            .map(|pid| ProcessSnapshot {
+                cpu_percent: if pid % 3 == 0 { f32::NAN } else { pid as f32 },
+                ..proc(pid, (pid > 1).then_some(1))
+            })
+            .collect();
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        assert_eq!(nodes.len(), 200);
+    }
+
+    #[test]
+    fn test_title_counts_only_the_processes_shown() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let mut kthread = proc(2, None);
+        kthread.is_kernel_thread = true;
+        let procs = vec![proc(1, None), kthread];
+        let mut state = ProcessTreeState::default();
+        let table = ProcessTableState::default();
+        let backend = ratatui::backend::TestBackend::new(80, 8);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let title: String = (0..buf.area.width)
+            .map(|x| buf[(x, 0)].symbol().to_string())
+            .collect();
+        assert!(title.contains("(1 procs)"), "{title}");
+    }
+
     #[test]
     fn test_tree_state_navigation() {
         let procs: Vec<ProcessSnapshot> = (1..=5)
@@ -658,113 +792,100 @@ mod tests {
         assert!(!text.contains("•43"));
     }
 
+    fn node(depth: usize, expanded: bool, has_children: bool, is_last_child: bool) -> TreeNode {
+        TreeNode {
+            process: ProcessSnapshot::default(),
+            depth,
+            expanded,
+            has_children,
+            is_last_child,
+            parent: None,
+        }
+    }
+
     #[test]
     fn test_tree_prefix_root_expanded() {
-        let node = TreeNode {
-            process: ProcessSnapshot {
-                pid: 1,
-                name: "init".into(),
-                ..Default::default()
-            },
-            depth: 0,
-            expanded: true,
-            has_children: true,
-            is_last_child: true,
-            ancestor_is_last: vec![],
-        };
-        assert_eq!(build_tree_prefix(&node), "▼ ");
+        assert_eq!(build_tree_prefix(&node(0, true, true, true), &[]), "▼ ");
     }
 
     #[test]
     fn test_tree_prefix_root_collapsed() {
-        let node = TreeNode {
-            process: ProcessSnapshot {
-                pid: 1,
-                name: "init".into(),
-                ..Default::default()
-            },
-            depth: 0,
-            expanded: false,
-            has_children: true,
-            is_last_child: true,
-            ancestor_is_last: vec![],
-        };
-        assert_eq!(build_tree_prefix(&node), "► ");
+        assert_eq!(build_tree_prefix(&node(0, false, true, true), &[]), "► ");
     }
 
     #[test]
     fn test_tree_prefix_leaf_root() {
-        let node = TreeNode {
-            process: ProcessSnapshot::default(),
-            depth: 0,
-            expanded: false,
-            has_children: false,
-            is_last_child: true,
-            ancestor_is_last: vec![],
-        };
-        assert_eq!(build_tree_prefix(&node), "  ");
+        assert_eq!(build_tree_prefix(&node(0, false, false, true), &[]), "  ");
     }
 
     #[test]
     fn test_tree_prefix_first_child() {
-        let node = TreeNode {
-            process: ProcessSnapshot::default(),
-            depth: 1,
-            expanded: false,
-            has_children: false,
-            is_last_child: false,
-            ancestor_is_last: vec![true], // parent was last root
-        };
         // depth=1: no continuation lines, branch = ├─, leaf = ─
-        assert_eq!(build_tree_prefix(&node), "├── ");
+        assert_eq!(
+            build_tree_prefix(&node(1, false, false, false), &[]),
+            "├── "
+        );
     }
 
     #[test]
     fn test_tree_prefix_last_child() {
-        let node = TreeNode {
-            process: ProcessSnapshot::default(),
-            depth: 1,
-            expanded: false,
-            has_children: false,
-            is_last_child: true,
-            ancestor_is_last: vec![true],
-        };
-        assert_eq!(build_tree_prefix(&node), "└── ");
+        assert_eq!(build_tree_prefix(&node(1, false, false, true), &[]), "└── ");
     }
 
     #[test]
     fn test_tree_prefix_nested_with_continuation() {
-        // Grandchild where parent is NOT last child → should show │
-        let node = TreeNode {
-            process: ProcessSnapshot::default(),
-            depth: 2,
-            expanded: false,
-            has_children: true,
-            is_last_child: true,
-            ancestor_is_last: vec![
-                false, // root is not last root
-                false, // parent is not last child
-            ],
-        };
-        // depth=2: continuation for depth 1 ancestor (not last → │  ), branch = └─, has_children+collapsed = ►
-        assert_eq!(build_tree_prefix(&node), "│  └─► ");
+        // Grandchild whose parent has siblings below it → │
+        assert_eq!(
+            build_tree_prefix(&node(2, false, true, true), &[false]),
+            "│  └─► "
+        );
     }
 
     #[test]
     fn test_tree_prefix_nested_no_continuation() {
-        // Grandchild where parent IS last child → should show spaces
-        let node = TreeNode {
-            process: ProcessSnapshot::default(),
-            depth: 2,
-            expanded: true,
-            has_children: true,
-            is_last_child: false,
-            ancestor_is_last: vec![
-                true, // root is last root
-                true, // parent is last child
-            ],
-        };
-        // depth=2: continuation for depth 1 ancestor (last → "   "), branch = ├─, expanded = ▼
-        assert_eq!(build_tree_prefix(&node), "   ├─▼ ");
+        // Grandchild whose parent was the last child → spaces
+        assert_eq!(
+            build_tree_prefix(&node(2, true, true, false), &[true]),
+            "   ├─▼ "
+        );
+    }
+
+    #[test]
+    fn test_continuation_lines_follow_the_parent_not_the_root() {
+        // ▼ a            (a has a sibling root below)
+        //   └─▼ b        (b is a's last child)
+        //      └── c     ← no │ under b: nothing follows b
+        // ▼ z
+        let procs = vec![
+            ProcessSnapshot {
+                cpu_percent: 2.0,
+                ..proc(1, None)
+            },
+            proc(2, Some(1)),
+            proc(3, Some(2)),
+            proc(4, None),
+        ];
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        let pids: Vec<u32> = nodes.iter().map(|n| n.process.pid).collect();
+        assert_eq!(pids, vec![1, 2, 3, 4]);
+        assert_eq!(
+            build_tree_prefix(&nodes[2], &ancestor_is_last(&nodes, 2)),
+            "   └── "
+        );
+    }
+
+    #[test]
+    fn test_very_deep_nodes_get_a_bounded_prefix() {
+        let procs: Vec<ProcessSnapshot> = (1..=100u32)
+            .map(|pid| proc(pid, (pid > 1).then(|| pid - 1)))
+            .collect();
+        let nodes = build_tree(&procs, &all_pids(&procs), false);
+        let last = nodes.len() - 1;
+        let prefix = build_tree_prefix(&nodes[last], &ancestor_is_last(&nodes, last));
+        assert!(prefix.starts_with('…'), "{prefix}");
+        assert!(
+            prefix.chars().count() <= 3 * MAX_DRAWN_DEPTH + 5,
+            "{prefix}"
+        );
     }
 }
