@@ -6,11 +6,14 @@
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
 //! Persistent preferences are loaded from `~/.config/raptop/config.toml`.
 
-use anyhow::Result;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use raptop_core::models::{AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN};
+use raptop_core::paths::BaseDirs;
 use raptop_tui::app::{App, STARTUP_NOTICE_DURATION};
 use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
@@ -36,9 +39,37 @@ struct Cli {
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(REFRESH_MS_MIN..=REFRESH_MS_MAX))]
     refresh: Option<u64>,
 
-    /// Enable debug logging (writes to /tmp/raptop.log).
+    /// Enable debug logging (writes to ~/.local/state/raptop/raptop.log).
     #[arg(short, long)]
     debug: bool,
+}
+
+/// Where `--debug` writes its log: `$XDG_STATE_HOME/raptop/raptop.log`.
+fn debug_log_path(dirs: &BaseDirs) -> Option<PathBuf> {
+    dirs.app_state_dir().map(|dir| dir.join("raptop.log"))
+}
+
+/// Open (and truncate) the debug log, private to the user.
+///
+/// The directory is created `0700` and the file `0600`. `O_NOFOLLOW` makes
+/// the open fail rather than write through a symlink planted at the log's
+/// path — which matters when raptop runs as root.
+fn open_debug_log(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
 }
 
 /// clap value parser for `--theme`.
@@ -69,7 +100,13 @@ fn main() -> Result<()> {
 
     // Set up logging if debug mode is enabled
     if cli.debug {
-        let file = std::fs::File::create("/tmp/raptop.log")?;
+        let path = debug_log_path(&BaseDirs::from_env()).ok_or_else(|| {
+            anyhow::anyhow!(
+                "--debug: cannot determine the state directory (set HOME or XDG_STATE_HOME)"
+            )
+        })?;
+        let file = open_debug_log(&path)
+            .with_context(|| format!("--debug: cannot open {}", path.display()))?;
         tracing_subscriber::fmt()
             .with_env_filter(EnvFilter::new("debug"))
             .with_writer(file)
@@ -134,6 +171,41 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn test_debug_log_path_is_in_state_dir() {
+        let dirs = BaseDirs::resolve(|key| {
+            (key == "XDG_STATE_HOME").then(|| std::ffi::OsString::from("/state"))
+        });
+        assert_eq!(
+            debug_log_path(&dirs),
+            Some(std::path::PathBuf::from("/state/raptop/raptop.log"))
+        );
+    }
+
+    #[test]
+    fn test_open_debug_log_creates_private_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("state/raptop/raptop.log");
+        open_debug_log(&path).expect("open");
+        let mode =
+            |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().expect("parent")), 0o700);
+    }
+
+    #[test]
+    fn test_open_debug_log_refuses_symlink() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let victim = tmp.path().join("victim");
+        std::fs::write(&victim, "keep me").expect("write");
+        let path = tmp.path().join("raptop.log");
+        std::os::unix::fs::symlink(&victim, &path).expect("symlink");
+        assert!(open_debug_log(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).expect("read"), "keep me");
+    }
 
     #[test]
     fn test_cli_rejects_unknown_theme() {

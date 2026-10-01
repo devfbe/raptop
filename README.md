@@ -86,7 +86,7 @@ raptop --theme matrix
 # Set refresh interval (in milliseconds)
 raptop --refresh 500
 
-# Enable debug logging (writes to /tmp/raptop.log)
+# Enable debug logging (writes to ~/.local/state/raptop/raptop.log)
 raptop --debug
 
 # Combine options
@@ -99,7 +99,7 @@ raptop --theme tokyo-night --refresh 2000 --debug
 |------|-------|-------------|---------|
 | `--theme <name>` | `-t` | Color theme | `cyberpunk` |
 | `--refresh <ms>` | `-r` | Refresh interval in milliseconds (100–30000) | `1000` |
-| `--debug` | `-d` | Enable debug logging to `/tmp/raptop.log` | `false` |
+| `--debug` | `-d` | Enable debug logging to `$XDG_STATE_HOME/raptop/raptop.log` (`~/.local/state/…`) | `false` |
 
 CLI arguments override values from `~/.config/raptop/config.toml`.
 
@@ -294,12 +294,14 @@ theme = "cyberpunk"
 refresh_ms = 1000
 default_view = 1                    # 1=Dashboard … 9=Cgroup, 10=Connections, 11=Docker
 show_kernel_threads = false
+show_threads = false                 # list threads as rows of their own (H)
+show_cpu_idle = true                 # idle line in the CPU breakdown graphs
 mouse_enabled = true
 show_header = true
 process_sort_field = "cpu"
 sort_direction = "desc"
 export_format = "json"               # "json" (whole snapshot) or "csv" (process table)
-export_dir = "/tmp"
+# export_dir = "/home/you/exports"  # default: $XDG_STATE_HOME/raptop/exports (~/.local/state/…)
 docker_socket = "/var/run/docker.sock"
 docker_grouping = false              # keep each container's processes together in the process list
 hidden_interfaces = ["lo", "veth*"]  # exact names, or a prefix ending in *

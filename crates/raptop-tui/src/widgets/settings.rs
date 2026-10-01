@@ -1036,7 +1036,10 @@ mod tests {
     #[test]
     fn test_settings_text_edit_flow() {
         let mut state = SettingsState::default();
-        state.open(AppConfig::default());
+        state.open(AppConfig {
+            export_dir: "/tmp".to_string(),
+            ..AppConfig::default()
+        });
         state.selected = index_of(SettingsField::ExportDir);
 
         // Start editing

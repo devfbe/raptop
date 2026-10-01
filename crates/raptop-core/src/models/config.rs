@@ -97,7 +97,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub export_format: ExportFormat,
 
-    /// Export directory path.
+    /// Directory exports are written to; defaults to
+    /// `$XDG_STATE_HOME/raptop/exports` (`~/.local/state/raptop/exports`).
     #[serde(default = "default_export_dir")]
     pub export_dir: String,
 
@@ -149,7 +150,14 @@ fn default_true() -> bool {
     true
 }
 fn default_export_dir() -> String {
-    "/tmp".to_string()
+    default_export_dir_in(&BaseDirs::from_env())
+}
+/// `$XDG_STATE_HOME/raptop/exports`: private to the user, unlike `/tmp`.
+/// Without a home directory, the working directory.
+fn default_export_dir_in(dirs: &BaseDirs) -> String {
+    dirs.app_state_dir()
+        .map(|dir| dir.join("exports").to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".to_string())
 }
 fn default_docker_socket() -> String {
     crate::collector::DEFAULT_DOCKER_SOCKET.to_string()
@@ -670,6 +678,23 @@ mod tests {
         assert!(cfg.hides_mount("/boot/efi"), "trailing slash is ignored");
         assert!(!cfg.hides_mount("/snapshots"), "only whole path components");
         assert!(!cfg.hides_mount("/"));
+    }
+
+    #[test]
+    fn test_default_export_dir_is_private_state_dir() {
+        let dirs = BaseDirs::resolve(|key| {
+            (key == "HOME").then(|| std::ffi::OsString::from("/home/alice"))
+        });
+        assert_eq!(
+            default_export_dir_in(&dirs),
+            "/home/alice/.local/state/raptop/exports"
+        );
+    }
+
+    #[test]
+    fn test_default_export_dir_without_home_is_not_tmp() {
+        let dirs = BaseDirs::resolve(|_| None);
+        assert_eq!(default_export_dir_in(&dirs), ".");
     }
 
     #[test]
