@@ -1,7 +1,8 @@
 //! Terminal setup and teardown that survives panics, signals and errors.
 //!
 //! raptop puts the terminal into raw mode, switches to the alternate screen
-//! and turns on mouse capture (with any-motion tracking). All three must be
+//! and turns on mouse capture (clicks, wheel and drags — not bare pointer
+//! motion, which would wake the app up on every mouse move). All three must be
 //! undone however the process ends, or the user's shell is left unusable:
 //!
 //! - normal exit or an early `?` return → [`TerminalGuard`]'s `Drop`
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::{
     cursor::Show,
-    event::{DisableMouseCapture, EnableMouseCapture},
+    event::DisableMouseCapture,
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -119,7 +120,7 @@ pub fn suspend(terminal: &mut DefaultTerminal) -> io::Result<()> {
 pub fn set_mouse_capture(enabled: bool) -> io::Result<()> {
     MOUSE_CAPTURE.store(enabled, Ordering::Relaxed);
     if enabled {
-        execute!(stdout(), EnableMouseCapture)
+        execute!(stdout(), EnableClickCapture)
     } else {
         execute!(stdout(), DisableMouseCapture)
     }
@@ -129,9 +130,32 @@ fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     execute!(stdout(), EnterAlternateScreen)?;
     if MOUSE_CAPTURE.load(Ordering::Relaxed) {
-        execute!(stdout(), EnableMouseCapture)?;
+        execute!(stdout(), EnableClickCapture)?;
     }
     Ok(())
+}
+
+/// crossterm's `EnableMouseCapture` without any-motion tracking (`?1003h`).
+///
+/// raptop only uses clicks, the wheel and button drags. With any-motion
+/// tracking the terminal reports every pointer movement, each of which wakes
+/// the event loop. [`DisableMouseCapture`] still switches all of these off.
+struct EnableClickCapture;
+
+impl crossterm::Command for EnableClickCapture {
+    fn write_ansi(&self, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        f.write_str(concat!(
+            "\x1b[?1000h", // normal tracking: button presses and releases
+            "\x1b[?1002h", // button-event tracking: motion only while pressed
+            "\x1b[?1015h", // RXVT extended coordinates
+            "\x1b[?1006h", // SGR extended coordinates
+        ))
+    }
+
+    #[cfg(windows)]
+    fn execute_winapi(&self) -> io::Result<()> {
+        crossterm::event::EnableMouseCapture.execute_winapi()
+    }
 }
 
 fn install_panic_hook() {
@@ -183,6 +207,19 @@ fn set_signal_handler(signal: libc::c_int, handler: libc::sighandler_t) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_mouse_capture_does_not_ask_for_motion_events() {
+        use crossterm::Command;
+        let mut ansi = String::new();
+        EnableClickCapture
+            .write_ansi(&mut ansi)
+            .expect("write to a String");
+        assert!(!ansi.contains("?1003h"), "no any-motion tracking: {ansi:?}");
+        for mode in ["?1000h", "?1002h", "?1006h"] {
+            assert!(ansi.contains(mode), "{mode} missing from {ansi:?}");
+        }
+    }
 
     #[test]
     fn test_termination_signals_request_quit() {
