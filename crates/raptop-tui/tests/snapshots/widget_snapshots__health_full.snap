@@ -14,9 +14,9 @@ expression: output
 │                                                                                                  │
 │                                                                                                  │
 │                                                  🌀  Fans (2)                                     │
-│                                                     │               ──┼──                        │
-│                                                   ──┼──               │                          │
-│                                                     │               ──┼──                        │
+│                                                    ╲ ╱              ──┼──                        │
+│                                                     ┼                 │                          │
+│                                                    ╱ ╲              ──┼──                        │
 │                                                 cpu_fan 1200rpm [msys_fan1 800rpm [low]          │
 │                                                                                                  │
 │                                                                                                  │
