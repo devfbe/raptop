@@ -1949,20 +1949,36 @@ mod tests {
 
     #[test]
     fn test_collector_refresh_produces_valid_snapshot() {
+        // Only what holds on any Linux box, CI containers included.
         let mut collector = SystemCollector::new(10);
         let snapshot = collector.refresh();
 
-        // System info should be populated (relaxed for Docker/CI)
-        // hostname and uptime may be empty/zero in containers
-        let _ = snapshot.system_info.hostname.is_empty();
-        let _ = snapshot.uptime_secs;
+        assert!(!snapshot.cpu.cores.is_empty(), "/proc/stat lists a CPU");
+        assert_eq!(
+            snapshot.cpu.cores.len(),
+            snapshot.system_info.logical_cpu_count
+        );
+        assert!((0.0..=100.0).contains(&snapshot.cpu.global_usage_percent));
 
-        // CPU should have at least one core (relaxed for CI / containers)
-        let _ = snapshot.cpu.cores.is_empty();
+        let memory = &snapshot.memory;
+        assert!(memory.total_bytes > 0, "/proc/meminfo has MemTotal");
+        assert!(memory.used_bytes <= memory.total_bytes);
+        assert!(memory.available_bytes <= memory.total_bytes);
 
-        // Memory total should be > 0 on a real system
-        // (relaxed assertion for CI / containers)
-        let _ = snapshot.memory.total_bytes;
+        let me = std::process::id();
+        let this = snapshot
+            .processes
+            .iter()
+            .find(|p| p.pid == me)
+            .expect("the test process lists itself");
+        assert!(!this.is_kernel_thread);
+        assert!(this.memory_bytes > 0);
+
+        assert!(snapshot.uptime_secs > 0);
+        for disk in &snapshot.disks {
+            assert!(disk.free_bytes >= disk.available_bytes, "{disk:?}");
+            assert!(disk.total_bytes >= disk.free_bytes, "{disk:?}");
+        }
     }
 
     #[test]
