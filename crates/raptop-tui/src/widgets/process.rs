@@ -44,7 +44,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{ProcessSnapshot, ProcessSortField, SortDirection};
+use raptop_core::models::{ProcessIdentity, ProcessSnapshot, ProcessSortField, SortDirection};
 
 use crate::{
     theme::{format_bytes, format_bytes_short, format_cpu_time, Theme},
@@ -89,11 +89,13 @@ pub struct ProcessTableState {
     /// The first column (PID) is always pinned.
     pub column_offset: usize,
 
-    /// PIDs the user has tagged, to act on several processes at once.
+    /// Processes the user has tagged, to act on several at once, by PID.
     ///
     /// Tags survive re-sorting and refreshes because they are PIDs, not row
-    /// indices — the row a process sits on changes every second.
-    pub tagged_pids: std::collections::HashSet<u32>,
+    /// indices — the row a process sits on changes every second. Each keeps
+    /// the full identity (PID + start time) so that a tag whose process
+    /// exited does not carry over to whatever process gets the PID next.
+    pub tags: std::collections::HashMap<u32, ProcessIdentity>,
 
     /// Divisor applied to CPU percentages before they are shown.
     ///
@@ -121,7 +123,7 @@ impl Default for ProcessTableState {
             visible_count: 0,
             tracked_pid: None,
             column_offset: 0,
-            tagged_pids: std::collections::HashSet::new(),
+            tags: std::collections::HashMap::new(),
             cpu_divisor: 1.0,
             header_hits: Vec::new(),
         }
@@ -262,46 +264,68 @@ impl ProcessTableState {
     /// Advancing afterwards is what makes tagging a run of processes a matter
     /// of pressing one key repeatedly, the way htop does it.
     pub fn toggle_tag(&mut self, processes: &[ProcessSnapshot]) {
-        let Some(pid) = self.selected_pid(processes) else {
+        let Some(process) = self.table_state.selected().and_then(|i| processes.get(i)) else {
             return;
         };
-        self.toggle_tag_pid(pid);
+        self.toggle_tag_process(process);
         self.select_next();
     }
 
-    /// Tag `pid` if it is untagged, untag it otherwise. Leaves the cursor
-    /// alone — the tree view uses this with its own selection.
-    pub fn toggle_tag_pid(&mut self, pid: u32) {
-        if !self.tagged_pids.remove(&pid) {
-            self.tagged_pids.insert(pid);
+    /// Tag `process` if it is untagged, untag it otherwise. Leaves the
+    /// cursor alone — the tree view uses this with its own selection.
+    pub fn toggle_tag_process(&mut self, process: &ProcessSnapshot) {
+        if self.tags.remove(&process.pid).is_none() {
+            self.tags.insert(process.pid, ProcessIdentity::of(process));
         }
     }
 
     /// Whether `pid` is tagged.
     pub fn is_tagged(&self, pid: u32) -> bool {
-        self.tagged_pids.contains(&pid)
+        self.tags.contains_key(&pid)
     }
 
     /// How many processes are tagged.
     pub fn tag_count(&self) -> usize {
-        self.tagged_pids.len()
+        self.tags.len()
+    }
+
+    /// Drop the tag on `pid`, if any.
+    pub fn untag(&mut self, pid: u32) {
+        self.tags.remove(&pid);
     }
 
     /// Drop every tag.
     pub fn clear_tags(&mut self) {
-        self.tagged_pids.clear();
+        self.tags.clear();
     }
 
-    /// Tagged PIDs that still exist, in the order they are listed.
+    /// Drop the tags of processes that are gone from `processes` (the full,
+    /// unfiltered snapshot), including those whose PID now belongs to a
+    /// different process. Call after every refresh.
+    pub fn prune_tags(&mut self, processes: &[ProcessSnapshot]) {
+        if self.tags.is_empty() {
+            return;
+        }
+        let mut alive = std::collections::HashSet::with_capacity(self.tags.len());
+        for process in processes {
+            if self.tags.get(&process.pid) == Some(&ProcessIdentity::of(process)) {
+                alive.insert(process.pid);
+            }
+        }
+        self.tags.retain(|pid, _| alive.contains(pid));
+    }
+
+    /// Tagged processes among `processes`, in the order they are listed.
     ///
-    /// A tagged process can exit between tagging and acting, so the stale PIDs
-    /// are dropped rather than signalled — by then the number may belong to
-    /// something else entirely.
-    pub fn live_tagged_pids(&self, processes: &[ProcessSnapshot]) -> Vec<u32> {
+    /// Only processes whose identity still matches the tag count: a PID
+    /// that was recycled since tagging belongs to something else entirely.
+    pub fn tagged_processes<'a>(
+        &self,
+        processes: &'a [ProcessSnapshot],
+    ) -> Vec<&'a ProcessSnapshot> {
         processes
             .iter()
-            .map(|p| p.pid)
-            .filter(|pid| self.tagged_pids.contains(pid))
+            .filter(|p| self.tags.get(&p.pid) == Some(&ProcessIdentity::of(p)))
             .collect()
     }
 
@@ -395,9 +419,9 @@ pub fn render_processes(
         ),
     ];
 
-    if !state.tagged_pids.is_empty() {
+    if state.tag_count() > 0 {
         title_spans.push(Span::styled(
-            format!("{} tagged ", state.tagged_pids.len()),
+            format!("{} tagged ", state.tag_count()),
             Style::default()
                 .fg(theme.alert_careful)
                 .add_modifier(Modifier::BOLD),
@@ -682,7 +706,7 @@ pub fn render_processes(
             name_width,
         );
 
-        let tagged = state.tagged_pids.contains(&proc.pid);
+        let tagged = state.tags.contains_key(&proc.pid);
 
         // Build all 14 cells
         let all_cells: Vec<Cell> = vec![
@@ -904,7 +928,7 @@ mod tests {
         state.table_state.select(Some(0));
 
         state.toggle_tag(&list);
-        assert!(state.tagged_pids.contains(&1));
+        assert!(state.is_tagged(1));
         assert_eq!(
             state.table_state.selected(),
             Some(1),
@@ -912,8 +936,8 @@ mod tests {
         );
 
         state.toggle_tag(&list);
-        assert!(state.tagged_pids.contains(&2));
-        assert_eq!(state.tagged_pids.len(), 2);
+        assert!(state.is_tagged(2));
+        assert_eq!(state.tag_count(), 2);
     }
 
     #[test]
@@ -927,7 +951,7 @@ mod tests {
         state.toggle_tag(&list);
         state.table_state.select(Some(0));
         state.toggle_tag(&list);
-        assert!(state.tagged_pids.is_empty());
+        assert_eq!(state.tag_count(), 0);
     }
 
     #[test]
@@ -940,16 +964,54 @@ mod tests {
         state.table_state.select(Some(0));
         state.toggle_tag(&list);
         state.clear_tags();
-        assert!(state.tagged_pids.is_empty());
+        assert_eq!(state.tag_count(), 0);
+    }
+
+    fn tag_all(state: &mut ProcessTableState, list: &[ProcessSnapshot]) {
+        for process in list {
+            state.toggle_tag_process(process);
+        }
     }
 
     #[test]
-    fn test_live_tagged_pids_drops_processes_that_have_exited() {
+    fn test_tagged_processes_skips_processes_that_have_exited() {
         let mut state = ProcessTableState::default();
-        state.tagged_pids.extend([1, 2, 999]);
+        tag_all(&mut state, &procs(&[1, 2, 999]));
 
         let still_running = procs(&[1, 2, 3]);
-        assert_eq!(state.live_tagged_pids(&still_running), vec![1, 2]);
+        let tagged: Vec<u32> = state
+            .tagged_processes(&still_running)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(tagged, vec![1, 2]);
+    }
+
+    #[test]
+    fn test_tagged_processes_skips_a_reused_pid() {
+        let mut state = ProcessTableState::default();
+        tag_all(&mut state, &procs(&[7]));
+
+        let mut reused = procs(&[7]);
+        reused[0].start_time_secs += 60; // same PID, newer process
+        assert!(state.tagged_processes(&reused).is_empty());
+    }
+
+    #[test]
+    fn test_prune_tags_drops_exited_and_reused_processes() {
+        let mut state = ProcessTableState::default();
+        tag_all(&mut state, &procs(&[1, 2, 3]));
+
+        let mut snapshot = procs(&[1, 2]); // 3 exited
+        snapshot[1].start_time_secs += 60; // 2 was reused
+        state.prune_tags(&snapshot);
+        assert!(state.is_tagged(1));
+        assert!(
+            !state.is_tagged(2),
+            "a recycled PID must not inherit the tag"
+        );
+        assert!(!state.is_tagged(3));
+        assert_eq!(state.tag_count(), 1);
     }
 
     #[test]
@@ -958,7 +1020,7 @@ mod tests {
             visible_count: 1,
             ..Default::default()
         };
-        state.tagged_pids.insert(42);
+        state.toggle_tag_process(&busy_process());
         let text = render_table(&mut state);
         assert!(text.contains("•42"), "a tagged row should carry a bullet");
         assert!(text.contains("1 tagged"), "the title should count the tags");

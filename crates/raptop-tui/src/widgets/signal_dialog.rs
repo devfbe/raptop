@@ -11,74 +11,127 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::ProcessSignal;
+use raptop_core::models::{ProcessIdentity, ProcessSignal, ProcessSnapshot};
 
 use crate::theme::Theme;
+
+/// One process the dialog will signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalTarget {
+    /// Which process, robust against PID reuse.
+    pub identity: ProcessIdentity,
+    /// Its name, for the confirmation line.
+    pub name: String,
+}
+
+impl SignalTarget {
+    /// The target for a process from the current snapshot.
+    pub fn of(process: &ProcessSnapshot) -> Self {
+        Self {
+            identity: ProcessIdentity::of(process),
+            name: process.name.clone(),
+        }
+    }
+}
 
 /// 🔫 State for the signal dialog.
 #[derive(Debug, Default)]
 pub struct SignalDialogState {
     /// Whether the dialog is currently visible.
     pub visible: bool,
-    /// The PID of the target process.
-    ///
-    /// When several processes are tagged this is the first of them; the full
-    /// list lives in [`Self::extra_pids`].
-    pub target_pid: u32,
-    /// Further PIDs the signal goes to, when the user tagged more than one.
-    pub extra_pids: Vec<u32>,
-    /// The name of the target process, or how many are being signalled.
-    pub target_name: String,
+    /// The processes the signal goes to. Emptied once the signal was sent,
+    /// so a second Enter cannot send it again to PIDs that may have been
+    /// recycled in the meantime.
+    pub targets: Vec<SignalTarget>,
     /// Currently selected signal index.
     pub selected: usize,
     /// Result message to show after sending (clears on next open).
     pub result_message: Option<(bool, String)>,
+    /// Why the targets need a second Enter to confirm, if they do (PID 1,
+    /// raptop's parent).
+    pub caution: Option<String>,
+    /// Whether the first of the two Enters has been pressed.
+    pub confirm_armed: bool,
 }
 
 impl SignalDialogState {
-    /// Open the dialog for a specific process.
-    pub fn open(&mut self, pid: u32, name: &str) {
-        self.visible = true;
-        self.target_pid = pid;
-        self.extra_pids.clear();
-        self.target_name = name.to_string();
-        self.selected = 0; // Default to SIGTERM
-        self.result_message = None;
-    }
-
-    /// Open the dialog for several tagged processes at once.
+    /// Open the dialog for the given processes.
     ///
-    /// Does nothing when the list is empty — there would be nothing to signal.
-    pub fn open_many(&mut self, pids: &[u32]) {
-        let Some((&first, rest)) = pids.split_first() else {
+    /// raptop's own process is never a target: it is dropped with a note.
+    /// Does nothing when there is nothing to signal at all.
+    pub fn open(&mut self, mut targets: Vec<SignalTarget>) {
+        if targets.is_empty() {
             return;
-        };
+        }
+        let own_pid = std::process::id();
+        let before = targets.len();
+        targets.retain(|t| t.identity.pid != own_pid);
+        self.result_message = (targets.len() < before).then(|| {
+            (
+                false,
+                format!("raptop will not signal itself (PID {own_pid})"),
+            )
+        });
+        self.caution = caution_for(&targets);
+        self.targets = targets;
         self.visible = true;
-        self.target_pid = first;
-        self.extra_pids = rest.to_vec();
-        self.target_name = format!("{} tagged processes", pids.len());
-        self.selected = 0;
-        self.result_message = None;
+        self.selected = 0; // Default to SIGTERM
+        self.confirm_armed = false;
     }
 
     /// Every PID this dialog will signal.
-    pub fn targets(&self) -> Vec<u32> {
-        let mut pids = Vec::with_capacity(1 + self.extra_pids.len());
-        pids.push(self.target_pid);
-        pids.extend_from_slice(&self.extra_pids);
-        pids
+    pub fn target_pids(&self) -> Vec<u32> {
+        self.targets.iter().map(|t| t.identity.pid).collect()
+    }
+
+    /// Handle Enter. Returns the signal and the processes to send it to, or
+    /// `None` when there is nothing to send yet:
+    ///
+    /// - no targets left (already sent, or only raptop itself) → closes
+    /// - a cautioned target and this is the first Enter → asks again
+    ///
+    /// The targets are handed over, so they cannot be signalled twice.
+    pub fn confirm(&mut self) -> Option<(ProcessSignal, Vec<ProcessIdentity>)> {
+        if self.targets.is_empty() {
+            self.close();
+            return None;
+        }
+        if let Some(caution) = &self.caution {
+            if !self.confirm_armed {
+                self.confirm_armed = true;
+                self.result_message = Some((
+                    false,
+                    format!(
+                        "{caution} — press Enter again to send {}",
+                        self.selected_signal()
+                    ),
+                ));
+                return None;
+            }
+        }
+        self.confirm_armed = false;
+        self.caution = None;
+        let targets = std::mem::take(&mut self.targets);
+        Some((
+            self.selected_signal(),
+            targets.into_iter().map(|t| t.identity).collect(),
+        ))
     }
 
     /// Close the dialog.
     pub fn close(&mut self) {
         self.visible = false;
         self.result_message = None;
+        self.targets.clear();
+        self.caution = None;
+        self.confirm_armed = false;
     }
 
     /// Move selection up.
     pub fn select_prev(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
+            self.disarm();
         }
     }
 
@@ -86,12 +139,34 @@ impl SignalDialogState {
     pub fn select_next(&mut self) {
         if self.selected + 1 < ProcessSignal::ALL.len() {
             self.selected += 1;
+            self.disarm();
         }
     }
 
     /// Get the currently selected signal.
     pub fn selected_signal(&self) -> ProcessSignal {
         ProcessSignal::ALL[self.selected]
+    }
+
+    /// A different signal needs its own confirmation.
+    fn disarm(&mut self) {
+        if self.confirm_armed {
+            self.confirm_armed = false;
+            self.result_message = None;
+        }
+    }
+}
+
+/// Why signalling `targets` deserves a second confirmation, if it does.
+fn caution_for(targets: &[SignalTarget]) -> Option<String> {
+    let parent = std::os::unix::process::parent_id();
+    let pids = || targets.iter().map(|t| t.identity.pid);
+    if pids().any(|pid| pid == 1) {
+        Some("PID 1 is init: signalling it can take the whole system down".into())
+    } else if pids().any(|pid| pid == parent) {
+        Some(format!("PID {parent} is raptop's parent (your shell?)"))
+    } else {
+        None
     }
 }
 
@@ -111,10 +186,10 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
         .title(Line::from(vec![
             Span::styled(" 🔫 ", Style::default().fg(theme.alert_warning)),
             Span::styled(
-                if state.extra_pids.is_empty() {
-                    format!("Send Signal to PID {} ", state.target_pid)
-                } else {
-                    format!("Send Signal to {} PIDs ", state.extra_pids.len() + 1)
+                match state.targets.as_slice() {
+                    [] => "Send Signal ".to_string(),
+                    [only] => format!("Send Signal to PID {} ", only.identity.pid),
+                    many => format!("Send Signal to {} PIDs ", many.len()),
                 },
                 Style::default()
                     .fg(theme.title)
@@ -123,7 +198,11 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
         ]))
         .title_bottom(
             Line::from(Span::styled(
-                " Enter=Send  Esc=Cancel  ↑↓=Select ",
+                if state.targets.is_empty() {
+                    " Enter/Esc=Close "
+                } else {
+                    " Enter=Send  Esc=Cancel  ↑↓=Select "
+                },
                 Style::default().fg(theme.fg_dim),
             ))
             .alignment(Alignment::Center),
@@ -139,29 +218,34 @@ pub fn render_signal_dialog(frame: &mut Frame, theme: &Theme, state: &SignalDial
     let mut lines: Vec<Line> = Vec::with_capacity(ProcessSignal::ALL.len() + 6);
 
     // Process info header
+    let (name, pids) = match state.targets.as_slice() {
+        [] => ("—".to_string(), String::new()),
+        [only] => (only.name.clone(), format!(" (PID {})", only.identity.pid)),
+        // Naming every PID would overflow the popup; the count is the
+        // thing the user needs to confirm before pulling the trigger.
+        [first, rest @ ..] => (
+            format!("{} tagged processes", rest.len() + 1),
+            format!(" (PID {} and {} more)", first.identity.pid, rest.len()),
+        ),
+    };
     lines.push(Line::from(vec![
         Span::styled("  Process: ", Style::default().fg(theme.fg_dim)),
         Span::styled(
-            &state.target_name,
+            name,
             Style::default()
                 .fg(theme.fg_highlight)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
-            if state.extra_pids.is_empty() {
-                format!(" (PID {})", state.target_pid)
-            } else {
-                // Naming every PID would overflow the popup; the count is the
-                // thing the user needs to confirm before pulling the trigger.
-                format!(
-                    " (PID {} and {} more)",
-                    state.target_pid,
-                    state.extra_pids.len()
-                )
-            },
-            Style::default().fg(theme.fg_dim),
-        ),
+        Span::styled(pids, Style::default().fg(theme.fg_dim)),
     ]));
+    if let Some(caution) = &state.caution {
+        lines.push(Line::from(Span::styled(
+            format!("  ⚠ {caution}"),
+            Style::default()
+                .fg(theme.alert_warning)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
     lines.push(Line::from(""));
 
     // Signal list
@@ -234,55 +318,121 @@ fn centered_rect(percent_x: u16, percent_y: u16, outer: Rect) -> Rect {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_open_many_targets_every_tagged_pid() {
-        let mut state = SignalDialogState::default();
-        state.open_many(&[10, 20, 30]);
-        assert!(state.visible);
-        assert_eq!(state.targets(), vec![10, 20, 30]);
-        assert!(state.target_name.contains('3'));
+    fn target(pid: u32, name: &str) -> SignalTarget {
+        SignalTarget {
+            identity: ProcessIdentity::new(pid, 1_000),
+            name: name.into(),
+        }
     }
 
     #[test]
-    fn test_open_many_with_no_targets_does_nothing() {
+    fn test_open_targets_every_given_process() {
         let mut state = SignalDialogState::default();
-        state.open_many(&[]);
+        state.open(vec![target(10, "a"), target(20, "b"), target(30, "c")]);
+        assert!(state.visible);
+        assert_eq!(state.target_pids(), vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn test_open_with_no_targets_does_nothing() {
+        let mut state = SignalDialogState::default();
+        state.open(Vec::new());
         assert!(!state.visible, "there is nothing to signal");
     }
 
     #[test]
-    fn test_open_single_clears_a_previous_multi_selection() {
+    fn test_open_replaces_a_previous_selection() {
         let mut state = SignalDialogState::default();
-        state.open_many(&[10, 20]);
-        state.open(42, "nginx");
-        assert_eq!(state.targets(), vec![42]);
-        assert_eq!(state.target_name, "nginx");
+        state.open(vec![target(10, "a"), target(20, "b")]);
+        state.open(vec![target(42, "nginx")]);
+        assert_eq!(state.target_pids(), vec![42]);
     }
 
     #[test]
     fn test_signal_dialog_state_default() {
         let state = SignalDialogState::default();
         assert!(!state.visible);
-        assert_eq!(state.target_pid, 0);
+        assert!(state.targets.is_empty());
         assert_eq!(state.selected, 0);
     }
 
     #[test]
     fn test_signal_dialog_open_close() {
         let mut state = SignalDialogState::default();
-        state.open(1234, "nginx");
+        state.open(vec![target(1234, "nginx")]);
         assert!(state.visible);
-        assert_eq!(state.target_pid, 1234);
-        assert_eq!(state.target_name, "nginx");
+        assert_eq!(state.target_pids(), vec![1234]);
 
         state.close();
         assert!(!state.visible);
+        assert!(state.targets.is_empty());
+    }
+
+    #[test]
+    fn test_confirm_hands_over_the_targets_only_once() {
+        let mut state = SignalDialogState::default();
+        state.open(vec![target(1234, "nginx")]);
+        let (signal, sent) = state.confirm().expect("first Enter sends");
+        assert_eq!(signal, ProcessSignal::Term);
+        assert_eq!(sent, vec![ProcessIdentity::new(1234, 1_000)]);
+
+        assert!(state.confirm().is_none(), "a second Enter must not re-send");
+        assert!(!state.visible, "it closes the dialog instead");
+    }
+
+    #[test]
+    fn test_raptop_never_targets_itself() {
+        let own = std::process::id();
+        let mut state = SignalDialogState::default();
+        state.open(vec![target(own, "raptop"), target(1234, "nginx")]);
+        assert_eq!(state.target_pids(), vec![1234]);
+        assert!(state
+            .result_message
+            .as_ref()
+            .is_some_and(|(ok, msg)| !ok && msg.contains("itself")));
+    }
+
+    #[test]
+    fn test_pid_1_needs_a_second_enter() {
+        let mut state = SignalDialogState::default();
+        state.open(vec![target(1, "systemd")]);
+        assert!(state.caution.is_some());
+
+        assert!(state.confirm().is_none(), "the first Enter only arms");
+        assert!(state
+            .result_message
+            .as_ref()
+            .is_some_and(|(_, msg)| msg.contains("Enter again")));
+        assert_eq!(state.target_pids(), vec![1]);
+
+        assert!(state.confirm().is_some(), "the second Enter sends");
+    }
+
+    #[test]
+    fn test_parent_process_needs_a_second_enter() {
+        let parent = std::os::unix::process::parent_id();
+        let mut state = SignalDialogState::default();
+        state.open(vec![target(parent, "shell")]);
+        assert!(state.confirm().is_none(), "the first Enter only arms");
+        assert!(state.confirm().is_some());
+    }
+
+    #[test]
+    fn test_changing_the_signal_disarms_the_confirmation() {
+        let mut state = SignalDialogState::default();
+        state.open(vec![target(1, "systemd")]);
+        assert!(state.confirm().is_none());
+        state.select_next();
+        assert!(
+            state.confirm().is_none(),
+            "SIGKILL needs its own confirmation, not the one given for SIGTERM"
+        );
     }
 
     #[test]
     fn test_signal_dialog_selection() {
         let mut state = SignalDialogState::default();
-        state.open(1, "test");
+        state.open(vec![target(1234, "test")]);
         assert_eq!(state.selected_signal(), ProcessSignal::Term);
 
         state.select_next();

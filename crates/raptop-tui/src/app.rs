@@ -20,7 +20,7 @@ use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
     models::{
-        send_signal, sort_processes, AppConfig, ContainerDetail, ProcessDetail, ProcessSnapshot,
+        send_signal_to, sort_processes, AppConfig, ContainerDetail, ProcessDetail, ProcessSnapshot,
         ProcessSortField, SortDirection, SystemSnapshot,
     },
 };
@@ -371,8 +371,8 @@ impl App {
                 continue;
             }
             if refresh_due {
-                self.snapshot = self.collector.refresh();
-                self.alert_engine.evaluate(&self.snapshot);
+                let snapshot = self.collector.refresh();
+                self.apply_snapshot(snapshot);
                 self.tick = self.tick.wrapping_add(1);
                 last_refresh = Instant::now();
 
@@ -400,6 +400,15 @@ impl App {
         Ok(())
     }
 
+    /// Take over a freshly collected snapshot.
+    fn apply_snapshot(&mut self, snapshot: SystemSnapshot) {
+        self.snapshot = snapshot;
+        self.alert_engine.evaluate(&self.snapshot);
+        // A tagged process that exited must not pass its tag on to the
+        // next process that happens to get the same PID.
+        self.process_state.prune_tags(&self.snapshot.processes);
+    }
+
     /// Handle a key press event.
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         // ─── Ctrl+C / Ctrl+Z work everywhere, even in dialogs and text fields ──
@@ -424,16 +433,21 @@ impl App {
                 KeyCode::Up | KeyCode::Char('k') => self.signal_dialog_state.select_prev(),
                 KeyCode::Down | KeyCode::Char('j') => self.signal_dialog_state.select_next(),
                 KeyCode::Enter => {
-                    let sig = self.signal_dialog_state.selected_signal();
-                    let targets = self.signal_dialog_state.targets();
+                    // `confirm` hands the targets over only once (and only
+                    // after a second Enter for PID 1 / our parent), so Enter
+                    // can never re-send to PIDs that may have been recycled.
+                    let Some((sig, targets)) = self.signal_dialog_state.confirm() else {
+                        return;
+                    };
                     let mut sent = 0usize;
                     let mut first_error = None;
-                    for pid in &targets {
-                        let result = send_signal(*pid, sig);
+                    for target in &targets {
+                        // Re-checks the start time right before signalling.
+                        let result = send_signal_to(*target, sig);
                         if result.success {
                             sent += 1;
                             // A signalled process is no longer worth tagging.
-                            self.process_state.tagged_pids.remove(pid);
+                            self.process_state.untag(target.pid);
                         } else if first_error.is_none() {
                             first_error = result.error;
                         }
@@ -441,7 +455,7 @@ impl App {
 
                     self.signal_dialog_state.result_message = Some(match first_error {
                         None if targets.len() == 1 => {
-                            (true, format!("{sig} sent to PID {}", targets[0]))
+                            (true, format!("{sig} sent to PID {}", targets[0].pid))
                         }
                         None => (true, format!("{sig} sent to {sent} processes")),
                         Some(error) if sent == 0 => (false, error),
@@ -593,8 +607,9 @@ impl App {
             KeyCode::Char('v') if self.in_tree() => {
                 // Tag what the tree shows as selected — the flat table is
                 // hidden and its cursor points at some other process.
-                if let Some(pid) = self.process_tree_state.selected_pid(&self.tree_nodes) {
-                    self.process_state.toggle_tag_pid(pid);
+                let selected = self.process_tree_state.table_state.selected();
+                if let Some(node) = selected.and_then(|i| self.tree_nodes.get(i)) {
+                    self.process_state.toggle_tag_process(&node.process);
                     self.process_tree_state.select_next(&self.tree_nodes);
                 }
             }
@@ -606,26 +621,24 @@ impl App {
 
             KeyCode::F(9) | KeyCode::Char('x') if self.is_process_view() => {
                 let sorted_procs = self.filter_and_sort_processes();
-                let tagged = self.process_state.live_tagged_pids(&sorted_procs);
                 // Any tag at all wins over the cursor: with one tag the user
                 // has usually stepped past it, so the cursor row is not it.
-                if let [pid] = tagged[..] {
-                    let name = sorted_procs
-                        .iter()
-                        .find(|p| p.pid == pid)
-                        .map(|p| p.name.as_str())
-                        .unwrap_or("?");
-                    self.signal_dialog_state.open(pid, name);
-                } else if !tagged.is_empty() {
-                    self.signal_dialog_state.open_many(&tagged);
-                } else if let Some(pid) = self.selected_process_pid(&sorted_procs) {
-                    let name = sorted_procs
-                        .iter()
-                        .find(|p| p.pid == pid)
-                        .map(|p| p.name.as_str())
-                        .unwrap_or("?");
-                    self.signal_dialog_state.open(pid, name);
+                let mut targets: Vec<signal_dialog::SignalTarget> = self
+                    .process_state
+                    .tagged_processes(&sorted_procs)
+                    .into_iter()
+                    .map(signal_dialog::SignalTarget::of)
+                    .collect();
+                if targets.is_empty() {
+                    let selected = self.selected_process_pid(&sorted_procs);
+                    targets.extend(
+                        sorted_procs
+                            .iter()
+                            .filter(|p| Some(p.pid) == selected)
+                            .map(signal_dialog::SignalTarget::of),
+                    );
                 }
+                self.signal_dialog_state.open(targets);
             }
 
             // ─── Process detail drill-down (Enter) ───────────
@@ -2512,6 +2525,7 @@ fn parse_sort_field(s: &str) -> Option<ProcessSortField> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use raptop_core::models::ProcessIdentity;
 
     #[test]
     fn test_view_cycling() {
@@ -2767,7 +2781,10 @@ mod tests {
         let mut states = Vec::new();
 
         let mut app = new_app();
-        app.signal_dialog_state.open(1, "init");
+        app.signal_dialog_state
+            .open(vec![signal_dialog::SignalTarget::of(&proc_with(
+                99_999_901, None, "x", 0.0,
+            ))]);
         states.push(("signal dialog", app));
 
         let mut app = new_app();
@@ -3095,11 +3112,11 @@ mod tests {
 
         app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
-        assert_eq!(app.process_state.tagged_pids.len(), 2);
+        assert_eq!(app.process_state.tag_count(), 2);
 
         app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
         assert!(app.signal_dialog_state.visible);
-        let mut targets = app.signal_dialog_state.targets();
+        let mut targets = app.signal_dialog_state.target_pids();
         targets.sort_unstable();
         assert_eq!(targets, vec![11, 22]);
     }
@@ -3108,10 +3125,13 @@ mod tests {
     fn test_capital_v_clears_the_tags() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
-        app.process_state.tagged_pids.extend([1, 2, 3]);
+        for pid in [1, 2, 3] {
+            app.process_state
+                .toggle_tag_process(&proc_with(pid, None, "p", 0.0));
+        }
 
         app.handle_key(KeyCode::Char('V'), KeyModifiers::NONE);
-        assert!(app.process_state.tagged_pids.is_empty());
+        assert_eq!(app.process_state.tag_count(), 0);
     }
 
     #[test]
@@ -3129,8 +3149,8 @@ mod tests {
 
         app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
         app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
-        assert_eq!(app.signal_dialog_state.targets(), vec![11]);
-        assert_eq!(app.signal_dialog_state.target_name, "only");
+        assert_eq!(app.signal_dialog_state.target_pids(), vec![11]);
+        assert_eq!(app.signal_dialog_state.targets[0].name, "only");
     }
 
     fn proc_with(pid: u32, ppid: Option<u32>, name: &str, cpu: f32) -> ProcessSnapshot {
@@ -3143,6 +3163,113 @@ mod tests {
             start_time_secs: 1_000 + u64::from(pid),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn test_refresh_drops_the_tag_of_a_recycled_pid() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let original = proc_with(99_999_911, None, "original", 0.0);
+        app.process_state.toggle_tag_process(&original);
+
+        let mut snapshot = app.snapshot.clone();
+        let mut newcomer = original.clone();
+        newcomer.name = "newcomer".into();
+        newcomer.start_time_secs += 60;
+        snapshot.processes = vec![newcomer];
+        app.apply_snapshot(snapshot);
+        assert_eq!(
+            app.process_state.tag_count(),
+            0,
+            "the tag belonged to the process that exited, not to its PID"
+        );
+    }
+
+    #[test]
+    fn test_signal_targets_carry_the_process_start_time() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.snapshot.processes = vec![proc_with(99_999_911, None, "a", 0.0)];
+        drawn(&mut app, 120, 24);
+        app.process_state.table_state.select(Some(0));
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(
+            app.signal_dialog_state
+                .targets
+                .iter()
+                .map(|t| t.identity)
+                .collect::<Vec<_>>(),
+            vec![ProcessIdentity::new(99_999_911, 1_000 + 99_999_911)]
+        );
+    }
+
+    #[test]
+    fn test_enter_sends_once_and_a_second_enter_closes() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        // A PID above pid_max: the send fails harmlessly with "exited".
+        app.signal_dialog_state
+            .open(vec![signal_dialog::SignalTarget::of(&proc_with(
+                99_999_911, None, "gone", 0.0,
+            ))]);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.signal_dialog_state.visible, "the result stays visible");
+        assert!(app.signal_dialog_state.targets.is_empty());
+        assert!(app
+            .signal_dialog_state
+            .result_message
+            .as_ref()
+            .is_some_and(|(ok, _)| !ok));
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!app.signal_dialog_state.visible);
+    }
+
+    #[test]
+    fn test_raptop_refuses_to_signal_itself() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.snapshot.processes = vec![proc_with(std::process::id(), None, "raptop", 0.0)];
+        drawn(&mut app, 120, 24);
+        app.process_state.table_state.select(Some(0));
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert!(app.signal_dialog_state.visible, "the refusal is shown");
+        assert!(app.signal_dialog_state.targets.is_empty());
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!app.signal_dialog_state.visible, "Enter just closes");
+    }
+
+    #[test]
+    fn test_signalling_pid_1_takes_two_enters() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        // Start time 1001 is not init's real one, so even the second Enter
+        // is refused by the identity check and nothing is signalled.
+        app.snapshot.processes = vec![proc_with(1, None, "init", 0.0)];
+        drawn(&mut app, 120, 24);
+        app.process_state.table_state.select(Some(0));
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            app.signal_dialog_state.target_pids(),
+            vec![1],
+            "not sent yet"
+        );
+        assert!(app
+            .signal_dialog_state
+            .result_message
+            .as_ref()
+            .is_some_and(|(_, msg)| msg.contains("Enter again")));
+
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(
+            app.signal_dialog_state.targets.is_empty(),
+            "sent (and refused)"
+        );
+        assert!(app
+            .signal_dialog_state
+            .result_message
+            .as_ref()
+            .is_some_and(|(ok, msg)| !ok && msg.contains("different process")));
     }
 
     #[test]
@@ -3160,7 +3287,7 @@ mod tests {
         app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
         assert_eq!(
-            app.signal_dialog_state.targets(),
+            app.signal_dialog_state.target_pids(),
             vec![99_999_911],
             "the one tagged process, not the cursor row"
         );
@@ -3331,7 +3458,10 @@ mod tests {
         app.handle_key(KeyCode::F(9), KeyModifiers::NONE);
         assert!(app.signal_dialog_state.visible);
         let expected = app.process_tree_state.selected_pid(&app.tree_nodes);
-        assert_eq!(Some(app.signal_dialog_state.target_pid), expected);
+        assert_eq!(
+            app.signal_dialog_state.target_pids().first().copied(),
+            expected
+        );
     }
 
     #[test]

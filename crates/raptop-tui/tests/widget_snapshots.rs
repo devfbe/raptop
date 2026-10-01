@@ -18,8 +18,9 @@ use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CpuCoreSnapshot, CpuSnapshot, DiskKind, DiskSnapshot,
     FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry,
-    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot,
-    ProcessState, PsiLine, PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
+    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessIdentity,
+    ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot, SensorSnapshot,
+    SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
@@ -1295,7 +1296,10 @@ fn snapshot_docker_empty() {
 fn snapshot_signal_dialog_open() {
     let theme = Theme::cyberpunk();
     let mut state = signal_dialog::SignalDialogState::default();
-    state.open(1234, "firefox");
+    state.open(vec![signal_dialog::SignalTarget {
+        identity: ProcessIdentity::new(1234, 1_000),
+        name: "firefox".into(),
+    }]);
 
     let output = render_to_string(80, 30, |frame| {
         signal_dialog::render_signal_dialog(frame, &theme, &state);
@@ -1308,7 +1312,10 @@ fn snapshot_signal_dialog_open() {
 fn snapshot_signal_dialog_with_result() {
     let theme = Theme::cyberpunk();
     let mut state = signal_dialog::SignalDialogState::default();
-    state.open(5678, "cargo");
+    state.open(vec![signal_dialog::SignalTarget {
+        identity: ProcessIdentity::new(5678, 1_000),
+        name: "cargo".into(),
+    }]);
     state.selected = 2; // SIGQUIT
     state.result_message = Some((true, "Signal sent successfully".into()));
 
