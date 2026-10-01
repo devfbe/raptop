@@ -1506,50 +1506,25 @@ impl App {
         }
     }
 
-    /// 📤 Export the current system snapshot to a JSON file.
+    /// 📤 Export the current system snapshot.
     ///
-    /// Writes to `<export_dir>/raptop_<timestamp>.json`. Shows a transient
-    /// success/error message in the status bar for 3 seconds.
+    /// Writes `<export_dir>/raptop_<timestamp>.<json|csv>` in the configured
+    /// export format — JSON holds the whole snapshot, CSV the process table.
+    /// The file is created private (`0600`) and never overwrites anything.
+    /// Shows a transient success/error message in the status bar.
     fn export_snapshot(&mut self) {
-        let timestamp = Local::now().format("%Y%m%d_%H%M%S");
-        let filename = format!("raptop_{timestamp}.json");
-        let path = std::path::PathBuf::from(&self.config.export_dir).join(&filename);
-
-        // Ensure the export directory exists
-        if let Err(e) = std::fs::create_dir_all(&self.config.export_dir) {
-            self.export_message = Some((
-                format!("Export failed: {e}"),
-                false,
-                Instant::now() + Duration::from_secs(3),
-            ));
-            return;
-        }
-
-        match serde_json::to_string_pretty(&self.snapshot) {
-            Ok(json) => match std::fs::write(&path, json) {
-                Ok(()) => {
-                    self.export_message = Some((
-                        format!("Exported to {}", path.display()),
-                        true,
-                        Instant::now() + Duration::from_secs(3),
-                    ));
-                }
-                Err(e) => {
-                    self.export_message = Some((
-                        format!("Write failed: {e}"),
-                        false,
-                        Instant::now() + Duration::from_secs(3),
-                    ));
-                }
-            },
-            Err(e) => {
-                self.export_message = Some((
-                    format!("Serialize failed: {e}"),
-                    false,
-                    Instant::now() + Duration::from_secs(3),
-                ));
-            }
-        }
+        let stem = format!("raptop_{}", Local::now().format("%Y%m%d_%H%M%S"));
+        let dir = std::path::Path::new(&self.config.export_dir);
+        let (message, ok) = match raptop_core::export::write_export(
+            dir,
+            &stem,
+            self.config.export_format,
+            &self.snapshot,
+        ) {
+            Ok(path) => (format!("Exported to {}", path.display()), true),
+            Err(e) => (format!("Export failed: {e}"), false),
+        };
+        self.show_status(message, ok, Duration::from_secs(3));
     }
 
     /// Draw the full UI for the current frame.
@@ -3856,11 +3831,48 @@ mod tests {
         assert_eq!(pids, [10, 11, 1]);
     }
 
+    /// The files in `dir`, by name.
+    fn files_in(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
     fn test_export_key() {
-        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("exports");
+        let mut app = App::new(
+            ThemeName::Cyberpunk,
+            1000,
+            dir.to_string_lossy().into_owned(),
+            true,
+        );
         app.handle_key(KeyCode::Char('E'), KeyModifiers::NONE);
-        assert!(app.export_message.is_some());
+        let (msg, ok, _) = app.export_message.clone().expect("status shown");
+        assert!(ok, "{msg}");
+        let files = files_in(&dir);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with(".json"), "{files:?}");
+    }
+
+    #[test]
+    fn test_export_key_writes_csv_when_configured() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = App::new(
+            ThemeName::Cyberpunk,
+            1000,
+            tmp.path().to_string_lossy().into_owned(),
+            true,
+        );
+        app.config.export_format = raptop_core::models::ExportFormat::Csv;
+        app.handle_key(KeyCode::Char('E'), KeyModifiers::NONE);
+        let files = files_in(tmp.path());
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with(".csv"), "{files:?}");
+        let csv = std::fs::read_to_string(tmp.path().join(&files[0])).expect("read");
+        assert!(csv.starts_with("pid,"), "{csv}");
     }
 
     #[test]

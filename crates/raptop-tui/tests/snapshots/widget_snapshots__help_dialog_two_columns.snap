@@ -17,7 +17,7 @@ expression: output
                         ║     Space  │  Pause/resume auto-refresh                                                                      ║
                         ║       t/T  │  Cycle themes forward / backward           ── Table Sorting (views with s/r) ──                 ║
                         ║       +/-  │  Increase / decrease refresh rate                 s  │  Cycle sort field (Net/Disk/Conn)        ║
-                        ║         E  │  Export snapshot to JSON file                     r  │  Toggle sort direction (Net/Disk/Conn)   ║
+                        ║         E  │  Export snapshot (JSON or CSV)                    r  │  Toggle sort direction (Net/Disk/Conn)   ║
                         ║                                                                                                              ║
                         ║  ── Views ──                                            ── Filtering & Signals ──                            ║
                         ║         1  │  Dashboard (all panels)                           /  │  Enter filter mode (processes)           ║

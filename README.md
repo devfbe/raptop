@@ -38,7 +38,7 @@
 - **Adjustable refresh rate** — 100ms to 30s, changeable on the fly with `+`/`-`
 - **Mouse support** — Scroll wheel, click-to-select rows, click status bar to change theme
 - **Pause & resume** — Freeze the display to inspect a snapshot
-- **JSON export** — Export current system snapshot to file (`E`)
+- **JSON / CSV export** — Export the current snapshot (JSON) or process table (CSV) to a private file (`E`)
 - **Persistent config** — `~/.config/raptop/config.toml` with CLI overrides
 - **Clean architecture** — Strict backend/frontend separation for future frontend extensibility
 
@@ -119,7 +119,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `Space` | Pause / resume auto-refresh |
 | `+` / `=` | Increase refresh rate (faster, min 200ms) |
 | `-` | Decrease refresh rate (slower, max 10s) |
-| `E` | Export current snapshot to JSON |
+| `E` | Export current snapshot (JSON, or the process table as CSV — see `export_format`) |
 
 ### View Switching
 
@@ -298,7 +298,7 @@ mouse_enabled = true
 show_header = true
 process_sort_field = "cpu"
 sort_direction = "desc"
-export_format = "json"
+export_format = "json"               # "json" (whole snapshot) or "csv" (process table)
 export_dir = "/tmp"
 docker_socket = "/var/run/docker.sock"
 docker_grouping = false              # keep each container's processes together in the process list

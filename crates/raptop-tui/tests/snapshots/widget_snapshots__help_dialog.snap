@@ -16,7 +16,7 @@ expression: output
             ║     Space  │  Pause/resume auto-refresh              ║
             ║       t/T  │  Cycle themes forward / backward        ║
             ║       +/-  │  Increase / decrease refresh rate       ║
-            ║         E  │  Export snapshot to JSON file           ║
+            ║         E  │  Export snapshot (JSON or CSV)          ║
             ║                                                      ║
             ║  ── Views ──                                         ║
             ║         1  │  Dashboard (all panels)                 ║
