@@ -93,6 +93,11 @@ pub(super) struct ContainerTracker {
     docker_socket: PathBuf,
     /// Container names and images from the runtimes' API sockets.
     meta_cache: MetadataCache,
+    /// The container (if any) of each process, by PID, as last read from
+    /// `/proc/<pid>/cgroup` — processes rarely change cgroups.
+    memberships: HashMap<u32, CachedMembership>,
+    /// Refreshes so far, to age the cached memberships.
+    tick: u64,
     /// Where procfs is mounted (`/proc`).
     proc_root: PathBuf,
     /// Where the cgroup file systems are mounted (`/sys/fs/cgroup`).
@@ -145,6 +150,8 @@ impl ContainerTracker {
         Self {
             docker_socket: PathBuf::from(DEFAULT_DOCKER_SOCKET),
             meta_cache: MetadataCache::default(),
+            memberships: HashMap::new(),
+            tick: 0,
             proc_root,
             cgroup_root,
         }
@@ -167,12 +174,33 @@ impl ContainerTracker {
     /// The containers `processes` run in, with their usage added up, their
     /// cgroup's limits and I/O, and what the runtimes' API sockets say.
     pub(super) fn collect(&mut self, processes: &[ProcessSnapshot]) -> Vec<Container> {
-        let proc_root = &self.proc_root;
+        self.tick += 1;
+        let (proc_root, tick) = (&self.proc_root, self.tick);
+        let memberships = &mut self.memberships;
         let mut container_map = aggregate_usage(processes, |proc| {
-            let content =
-                std::fs::read_to_string(proc_root.join(format!("{}/cgroup", proc.pid))).ok()?;
-            Membership::of_cgroup_file(&content)
+            let cached = memberships
+                .get(&proc.pid)
+                .filter(|cached| cached.is_current(proc.start_time_secs, tick));
+            if let Some(cached) = cached {
+                return cached.membership.clone();
+            }
+            let membership =
+                std::fs::read_to_string(proc_root.join(format!("{}/cgroup", proc.pid)))
+                    .ok()
+                    .and_then(|content| Membership::of_cgroup_file(&content));
+            memberships.insert(
+                proc.pid,
+                CachedMembership {
+                    start_time_secs: proc.start_time_secs,
+                    read_at: tick,
+                    membership: membership.clone(),
+                },
+            );
+            membership
         });
+        // Forget processes that are gone.
+        let alive: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+        self.memberships.retain(|pid, _| alive.contains(pid));
 
         for (container, cgroups) in container_map.values_mut() {
             let stats = cgroup::read_stats(&self.cgroup_root, cgroups);
@@ -213,6 +241,28 @@ impl ContainerTracker {
             .collect();
         containers.sort_by(|a, b| a.name.cmp(&b.name));
         containers
+    }
+}
+
+/// How many refreshes a process's cgroup is trusted before it is read
+/// again, in case the process was moved (e.g. by systemd or `runc exec`).
+const MEMBERSHIP_MAX_AGE: u64 = 30;
+
+/// A process's [`Membership`] (or none) as read at refresh `read_at`.
+#[derive(Debug, Clone)]
+struct CachedMembership {
+    /// Start time of the process read, to notice a reused PID.
+    start_time_secs: u64,
+    read_at: u64,
+    membership: Option<Membership>,
+}
+
+impl CachedMembership {
+    /// Whether this still describes the process started at
+    /// `start_time_secs`, at refresh `tick`.
+    fn is_current(&self, start_time_secs: u64, tick: u64) -> bool {
+        self.start_time_secs == start_time_secs
+            && tick.saturating_sub(self.read_at) < MEMBERSHIP_MAX_AGE
     }
 }
 
@@ -629,6 +679,39 @@ mod tests {
         assert_eq!(container.memory_bytes, 1_000_000);
         assert_eq!(container.pids, 1);
         assert_eq!(container.process_pids, vec![100]);
+    }
+
+    #[test]
+    fn test_collect_reads_a_process_cgroup_once_not_every_tick() {
+        let id = "e".repeat(64);
+        let proc_root = tempfile::tempdir().unwrap();
+        let cgroup_root = tempfile::tempdir().unwrap();
+        let cgroup_file = proc_root.path().join("42/cgroup");
+        std::fs::create_dir_all(cgroup_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cgroup_file,
+            format!("0::/system.slice/docker-{id}.scope\n"),
+        )
+        .unwrap();
+
+        let mut tracker = ContainerTracker::with_roots(
+            proc_root.path().to_path_buf(),
+            cgroup_root.path().to_path_buf(),
+        );
+        tracker.meta_cache.last_query = Some(std::time::Instant::now());
+        tracker.meta_cache.unknown.insert(id.clone());
+        let started = |start_time_secs| ProcessSnapshot {
+            start_time_secs,
+            ..process(42, 42, 1)
+        };
+        assert_eq!(tracker.collect(&[started(100)]).len(), 1);
+
+        // Unchanged process: the cached cgroup is used, the file not read.
+        std::fs::remove_file(&cgroup_file).unwrap();
+        assert_eq!(tracker.collect(&[started(100)]).len(), 1);
+
+        // Same PID, new process: its cgroup is read afresh.
+        assert!(tracker.collect(&[started(200)]).is_empty());
     }
 
     #[test]

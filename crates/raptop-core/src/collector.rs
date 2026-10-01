@@ -19,7 +19,10 @@ mod disks;
 mod sensors;
 mod topology;
 
-use sysinfo::{Networks, System, Users};
+use sysinfo::{
+    CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
+    RefreshKind, System, UpdateKind, Users,
+};
 
 use crate::sanitize::{sanitize_display, sanitize_string};
 
@@ -66,7 +69,8 @@ pub struct SystemCollector {
     disks: DiskTracker,
     /// Temperature sensors and their highest readings.
     sensors: SensorTracker,
-    users: Users,
+    /// User names by UID, for the process list.
+    users: UserNames,
 
     /// Cached static system info (populated once on first refresh).
     system_info: Option<SystemInfo>,
@@ -87,6 +91,9 @@ pub struct SystemCollector {
     /// Container detection state (metadata cache, API socket).
     containers: ContainerTracker,
 
+    /// Whether [`Self::refresh`] lists the network connections.
+    collect_connections: bool,
+
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
 }
@@ -94,12 +101,16 @@ pub struct SystemCollector {
 impl SystemCollector {
     /// Create a new collector, taking a first reading of the system.
     pub fn new() -> Self {
-        let mut sys = System::new_all();
-        // First refresh to populate initial values.
-        sys.refresh_all();
+        // The first reading; CPU usage is computed against it next time.
+        let sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_memory(MemoryRefreshKind::everything())
+                .with_cpu(CpuRefreshKind::everything())
+                .with_processes(process_refresh_kind()),
+        );
 
         let networks = Networks::new_with_refreshed_list();
-        let users = Users::new_with_refreshed_list();
+        let users = UserNames::new();
 
         Self {
             sys,
@@ -113,6 +124,7 @@ impl SystemCollector {
             prev_global_cpu_times: CpuTimes::default(),
             prev_package_throttle_count: None,
             containers: ContainerTracker::new(),
+            collect_connections: true,
             last_refresh: std::time::Instant::now(),
         }
     }
@@ -126,7 +138,12 @@ impl SystemCollector {
         let elapsed_secs = now.duration_since(self.last_refresh).as_secs_f64();
         self.last_refresh = now;
 
-        self.sys.refresh_all();
+        // Only what the snapshot uses: not every process's environment,
+        // working directory and root, which `refresh_all` would read.
+        self.sys.refresh_memory();
+        self.sys.refresh_cpu_specifics(CpuRefreshKind::everything());
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh_kind());
         self.networks.refresh(true);
 
         let system_info = self.collect_system_info();
@@ -143,7 +160,11 @@ impl SystemCollector {
         let networks = self.collect_networks(elapsed_secs);
         let processes = self.collect_processes();
         let sensors = self.sensors.collect(std::path::Path::new(HWMON_ROOT));
-        let connections = self.collect_connections();
+        let connections = if self.collect_connections {
+            self.collect_connections()
+        } else {
+            Vec::new()
+        };
         let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
         let fans = Self::collect_fans();
         let containers = self.containers.collect(&processes);
@@ -151,6 +172,12 @@ impl SystemCollector {
         let uptime_secs = System::uptime();
         let pressure = Self::collect_pressure();
         let (entropy_avail, entropy_pool_size) = Self::collect_entropy();
+
+        tracing::debug!(
+            elapsed_ms = now.elapsed().as_secs_f64() * 1000.0,
+            processes = processes.len(),
+            "collector refresh"
+        );
 
         SystemSnapshot {
             timestamp: chrono::Utc::now(),
@@ -171,6 +198,16 @@ impl SystemCollector {
             entropy_avail,
             entropy_pool_size,
         }
+    }
+
+    /// Whether refreshes list the network connections (they do by default).
+    ///
+    /// Matching sockets to processes reads the link of every open file
+    /// descriptor of every process — the most expensive part of a refresh.
+    /// A frontend that shows the connections only now and then turns this
+    /// off in between; the snapshots then have no connections.
+    pub fn set_collect_connections(&mut self, collect: bool) {
+        self.collect_connections = collect;
     }
 
     /// The Docker API socket queried for container names and images.
@@ -471,41 +508,22 @@ impl SystemCollector {
             .collect()
     }
 
-    fn collect_processes(&self) -> Vec<ProcessSnapshot> {
-        self.sys
+    fn collect_processes(&mut self) -> Vec<ProcessSnapshot> {
+        let total_memory = self.sys.total_memory();
+        let mut processes: Vec<ProcessSnapshot> = self
+            .sys
             .processes()
             .iter()
             .map(|(pid, proc_info)| {
-                let state = process_state(proc_info.status());
-
-                let disk_usage = proc_info.disk_usage();
-
-                // Detect kernel threads: ppid == 2 (kthreadd), or pid <= 2,
-                // or no executable path (kernel threads have no user-space exe).
                 let pid_u32 = pid.as_u32();
                 let ppid = proc_info.parent().map(|p| p.as_u32());
-                let exe_path = proc_info
-                    .exe()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                // PID 2 is kthreadd; anything parented to it is a kernel thread.
-                // PID 1 (init/systemd) is a normal userspace process.
-                let is_kernel_thread =
-                    pid_u32 == 2 || ppid == Some(2) || (ppid == Some(0) && exe_path.is_empty());
-
-                // Find username for this process
+                let (is_kernel_thread, tgid) =
+                    task_identity(pid_u32, proc_info.thread_kind(), ppid);
+                let disk_usage = proc_info.disk_usage();
                 let user = proc_info
                     .user_id()
-                    .and_then(|uid| {
-                        self.users
-                            .iter()
-                            .find(|u| u.id() == uid)
-                            .map(|u| sanitize_display(u.name()).into_owned())
-                    })
+                    .and_then(|uid| self.users.name(**uid))
                     .unwrap_or_default();
-
-                // Read swap usage and thread count from /proc/<PID>/status.
-                let (swap_bytes, thread_count, tgid) = Self::read_proc_status(pid_u32);
 
                 ProcessSnapshot {
                     pid: pid_u32,
@@ -519,19 +537,27 @@ impl SystemCollector {
                             .collect::<Vec<_>>()
                             .join(" "),
                     ),
-                    exe: sanitize_string(exe_path),
+                    exe: sanitize_string(
+                        proc_info
+                            .exe()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    ),
                     user,
                     cpu_percent: proc_info.cpu_usage(),
                     memory_bytes: proc_info.memory(),
-                    mem_percent: if self.sys.total_memory() > 0 {
-                        (proc_info.memory() as f64 / self.sys.total_memory() as f64 * 100.0) as f32
+                    mem_percent: if total_memory > 0 {
+                        (proc_info.memory() as f64 / total_memory as f64 * 100.0) as f32
                     } else {
                         0.0
                     },
                     virtual_memory_bytes: proc_info.virtual_memory(),
-                    swap_bytes,
-                    state,
-                    thread_count,
+                    swap_bytes: 0,
+                    state: process_state(proc_info.status()),
+                    // sysinfo lists the threads besides the main one.
+                    thread_count: proc_info.tasks().map_or(1, |tasks| {
+                        u32::try_from(tasks.len() + 1).unwrap_or(u32::MAX)
+                    }),
                     start_time_secs: proc_info.start_time(),
                     cpu_time_secs: proc_info.run_time(),
                     disk_read_bytes: disk_usage.read_bytes,
@@ -540,20 +566,40 @@ impl SystemCollector {
                     tgid,
                 }
             })
-            .collect()
+            .collect();
+
+        // Swap is not something sysinfo reads; `/proc/<pid>/status` has it.
+        // Threads share their process's memory, so only processes are read
+        // and their threads get the same figures.
+        let mut per_process: std::collections::HashMap<u32, (u64, u32)> =
+            std::collections::HashMap::with_capacity(processes.len());
+        for process in processes.iter_mut().filter(|p| !p.is_thread()) {
+            if !process.is_kernel_thread {
+                process.swap_bytes = Self::read_proc_swap(process.pid);
+            }
+            per_process.insert(process.pid, (process.swap_bytes, process.thread_count));
+        }
+        for thread in processes.iter_mut().filter(|p| p.is_thread()) {
+            if let Some(&(swap_bytes, thread_count)) = per_process.get(&thread.tgid) {
+                thread.swap_bytes = swap_bytes;
+                thread.thread_count = thread_count;
+            }
+        }
+
+        // A UID nobody could name yet: maybe a user added since startup.
+        if self.users.missed_any() {
+            self.users.reload_if_due();
+        }
+        processes
     }
 
-    /// Read `VmSwap`, `Threads` and `Tgid` from `/proc/<PID>/status`.
-    ///
-    /// Returns `(swap_bytes, thread_count, tgid)`. Falls back to
-    /// `(0, 0, 0)` if the file cannot be read — a process that exited
-    /// between listing and reading is normal, not an error.
-    fn read_proc_status(pid: u32) -> (u64, u32, u32) {
-        let path = format!("/proc/{pid}/status");
-        match std::fs::read_to_string(&path) {
-            Ok(content) => parse_proc_status(&content),
-            Err(_) => (0, 0, 0),
-        }
+    /// Read `VmSwap` from `/proc/<PID>/status`, in bytes. 0 if the file
+    /// cannot be read — a process that exited between listing and reading
+    /// is normal, not an error.
+    fn read_proc_swap(pid: u32) -> u64 {
+        std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .map(|content| parse_proc_status(&content).0)
+            .unwrap_or(0)
     }
 
     /// Collect fan speed readings from `/sys/class/hwmon/hwmon*/fan*_input`.
@@ -1312,6 +1358,90 @@ fn unreadable(error: &std::io::Error) -> String {
     }
 }
 
+/// Whether a `/proc` entry is a kernel thread, and the process (thread
+/// group) it belongs to: `(is_kernel_thread, tgid)`. `parent` is what
+/// sysinfo reports as parent — for a thread, the process owning it.
+fn task_identity(
+    pid: u32,
+    thread_kind: Option<sysinfo::ThreadKind>,
+    parent: Option<u32>,
+) -> (bool, u32) {
+    match thread_kind {
+        // sysinfo reads the PF_KTHREAD flag; PIDs say nothing in a PID
+        // namespace, where PID 2 can be any process.
+        Some(sysinfo::ThreadKind::Kernel) => (true, pid),
+        Some(sysinfo::ThreadKind::Userland) => (false, parent.unwrap_or(pid)),
+        None => (false, pid),
+    }
+}
+
+/// What sysinfo refreshes per process: no environment, working directory
+/// or root, which nothing shows; command line, executable and user only
+/// once per process.
+fn process_refresh_kind() -> ProcessRefreshKind {
+    ProcessRefreshKind::nothing()
+        .with_cpu()
+        .with_memory()
+        .with_disk_usage()
+        .with_user(UpdateKind::OnlyIfNotSet)
+        .with_cmd(UpdateKind::OnlyIfNotSet)
+        .with_exe(UpdateKind::OnlyIfNotSet)
+        .with_tasks()
+}
+
+/// User names by UID.
+///
+/// Looking a name up is a hash lookup instead of a scan of all users per
+/// process; UIDs not found make the list be reloaded, at most every
+/// [`Self::RELOAD_INTERVAL`], so users created after startup get a name.
+struct UserNames {
+    names: std::collections::HashMap<u32, String>,
+    /// Whether a lookup failed since the last reload.
+    missed: std::cell::Cell<bool>,
+    loaded_at: std::time::Instant,
+}
+
+impl UserNames {
+    const RELOAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self {
+            names: Self::load(),
+            missed: std::cell::Cell::new(false),
+            loaded_at: std::time::Instant::now(),
+        }
+    }
+
+    fn load() -> std::collections::HashMap<u32, String> {
+        Users::new_with_refreshed_list()
+            .iter()
+            .map(|user| (**user.id(), sanitize_display(user.name()).into_owned()))
+            .collect()
+    }
+
+    /// The name of `uid`, if known.
+    fn name(&self, uid: u32) -> Option<String> {
+        let name = self.names.get(&uid).cloned();
+        if name.is_none() {
+            self.missed.set(true);
+        }
+        name
+    }
+
+    fn missed_any(&self) -> bool {
+        self.missed.get()
+    }
+
+    /// Reload the user list if the last load is old enough.
+    fn reload_if_due(&mut self) {
+        if self.loaded_at.elapsed() >= Self::RELOAD_INTERVAL {
+            self.names = Self::load();
+            self.loaded_at = std::time::Instant::now();
+            self.missed.set(false);
+        }
+    }
+}
+
 /// Our name for a sysinfo process status.
 fn process_state(status: sysinfo::ProcessStatus) -> ProcessState {
     match status {
@@ -1712,6 +1842,13 @@ mod tests {
     }
 
     #[test]
+    fn test_connections_are_only_listed_when_wanted() {
+        let mut collector = SystemCollector::new();
+        collector.set_collect_connections(false);
+        assert!(collector.refresh().connections.is_empty());
+    }
+
+    #[test]
     fn test_snapshot_is_serializable() {
         let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
@@ -1804,6 +1941,25 @@ mod tests {
         assert_eq!(detail.environ, vec!["LANG=C", "NAME=caf\u{fffd}"]);
         // A file that is simply not there is not a permission problem.
         assert_ne!(detail.cwd, "(not visible without root)");
+    }
+
+    #[test]
+    fn test_task_identity_tells_kernel_threads_by_their_flag() {
+        use sysinfo::ThreadKind;
+        // A kernel thread is one by its PF_KTHREAD flag, whatever its PIDs.
+        assert_eq!(
+            task_identity(97, Some(ThreadKind::Kernel), Some(2)),
+            (true, 97)
+        );
+        // In a PID namespace (a container), PID 2 and its children are
+        // ordinary processes.
+        assert_eq!(task_identity(2, None, Some(1)), (false, 2));
+        assert_eq!(task_identity(5, None, Some(2)), (false, 5));
+        // A user thread belongs to the process sysinfo lists as its parent.
+        assert_eq!(
+            task_identity(1240, Some(ThreadKind::Userland), Some(1234)),
+            (false, 1234)
+        );
     }
 
     #[test]
