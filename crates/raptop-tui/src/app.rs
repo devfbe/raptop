@@ -1510,15 +1510,32 @@ impl App {
             area,
         );
 
-        // Split into body + tab bar
+        // Split into header + body + tab bar
+        let header_height = if self.config.show_header { 3 } else { 0 };
         let outer = Layout::vertical([
-            Constraint::Min(4),    // Main content
-            Constraint::Length(1), // Tab bar
+            Constraint::Length(header_height), // Header (optional)
+            Constraint::Min(4),                // Main content
+            Constraint::Length(1),             // Tab bar
         ])
         .split(area);
 
-        let body = outer[0];
-        let tab_area = outer[1];
+        let body = outer[1];
+        let tab_area = outer[2];
+
+        if self.config.show_header {
+            header::render_header(
+                frame,
+                outer[0],
+                &self.theme,
+                &self.snapshot.system_info,
+                &self.snapshot.load_average,
+                self.snapshot.uptime_secs,
+                &self.collector.global_cpu_history,
+                &self.snapshot.memory,
+                self.process_count(),
+                self.thread_count(),
+            );
+        }
 
         match self.view {
             View::Dashboard => self.draw_dashboard(frame, body),
@@ -1558,30 +1575,12 @@ impl App {
 
     /// Draw the main dashboard with all panels.
     fn draw_dashboard(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let main_chunks = Layout::vertical([
-            Constraint::Length(3), // Header
-            Constraint::Min(10),   // Body
-        ])
-        .split(area);
-
         // ─── Header ──────────────────────────────────────────
-        header::render_header(
-            frame,
-            main_chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
 
         // ─── Body: 2 columns ────────────────────────────────
         let body_cols =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .split(main_chunks[1]);
+                .split(area);
 
         // Left column: CPU, Memory (fixed 8 rows), Sensors (adaptive)
         // Sensor height: 2 (border) + 1 (header) + sensor count, clamped to reasonable bounds.
@@ -1686,26 +1685,7 @@ impl App {
     /// └─────────────────┴──────────────────┘
     /// ```
     fn draw_dashboard2(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let main_chunks = Layout::vertical([
-            Constraint::Length(3), // Header
-            Constraint::Min(4),    // Body
-        ])
-        .split(area);
-
-        header::render_header(
-            frame,
-            main_chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
-        let body = main_chunks[1];
+        let body = area;
 
         // Adaptive bottom section heights
         let sensor_count = self.snapshot.sensors.len() as u16;
@@ -1850,24 +1830,9 @@ impl App {
 
     /// Draw full-screen CPU detail view.
     fn draw_cpu_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         cpu::render_cpu(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.cpu,
             &self.collector.global_usr_history,
@@ -1883,29 +1848,15 @@ impl App {
     /// Draw full-screen memory detail view.
     fn draw_memory_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         let chunks = Layout::vertical([
-            Constraint::Length(3),                                           // Header
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
             Constraint::Min(4),                                              // Top memory consumers
         ])
         .split(area);
 
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
-        memory::render_memory(frame, chunks[1], &self.theme, &self.snapshot.memory);
+        memory::render_memory(frame, chunks[0], &self.theme, &self.snapshot.memory);
 
         // Show top memory consumers in remaining space
-        self.draw_top_memory_consumers(frame, chunks[2]);
+        self.draw_top_memory_consumers(frame, chunks[1]);
     }
 
     /// Render a table of the top memory-consuming processes.
@@ -1975,27 +1926,12 @@ impl App {
 
     /// Draw full-screen disk detail view with I/O line chart for selected disk.
     fn draw_disk_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         // Split body: disk table on top, I/O line chart below (proportional).
         let body_chunks = Layout::vertical([
             Constraint::Percentage(55), // Disk table
             Constraint::Percentage(45), // I/O chart
         ])
-        .split(chunks[1]);
+        .split(area);
 
         // Cached for mouse hit-testing (row selection, header clicks).
         self.disk_area = body_chunks[0];
@@ -2022,27 +1958,12 @@ impl App {
 
     /// Draw full-screen network detail view.
     fn draw_network_detail(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         // Cached for mouse hit-testing (row selection, header clicks).
-        self.network_area = chunks[1];
+        self.network_area = area;
 
         network::render_network(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.networks,
             &self.collector.net_rx_history,
@@ -2054,23 +1975,8 @@ impl App {
 
     /// Draw full-screen process table view.
     fn draw_process_full(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         // Cache the process area for mouse hit-testing
-        self.process_area = chunks[1];
+        self.process_area = area;
 
         let sorted_procs = self.filter_and_sort_processes();
 
@@ -2078,7 +1984,7 @@ impl App {
             self.process_tree_state.show_kernel_threads = self.show_kernel_threads;
             self.tree_nodes = process_tree::render_process_tree(
                 frame,
-                chunks[1],
+                area,
                 &self.theme,
                 &sorted_procs,
                 &mut self.process_tree_state,
@@ -2089,7 +1995,7 @@ impl App {
 
         process::render_processes(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &sorted_procs,
             &mut self.process_state,
@@ -2115,24 +2021,9 @@ impl App {
 
     /// Draw full-screen hardware health view (sensors + batteries + fans).
     fn draw_health(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         health::render_health(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.sensors,
             &self.collector.sensor_temp_history,
@@ -2148,24 +2039,9 @@ impl App {
 
     /// Draw neofetch-style system information view.
     fn draw_system_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         system_detail::render_system_detail(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.system_info,
             self.snapshot.uptime_secs,
@@ -2176,50 +2052,15 @@ impl App {
 
     /// Draw the cgroup tree explorer view.
     fn draw_cgroup_explorer(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
-        cgroup_explorer::render_cgroup_explorer(
-            frame,
-            chunks[1],
-            &self.theme,
-            &mut self.cgroup_state,
-        );
+        cgroup_explorer::render_cgroup_explorer(frame, area, &self.theme, &mut self.cgroup_state);
     }
 
     /// Draw the process detail drill-down view.
     fn draw_process_detail_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         if let Some(ref detail) = self.selected_process_detail {
             process_detail::render_process_detail(
                 frame,
-                chunks[1],
+                area,
                 &self.theme,
                 detail,
                 &mut self.process_detail_state,
@@ -2228,30 +2069,15 @@ impl App {
             let msg =
                 ratatui::widgets::Paragraph::new("No process selected. Press Esc to go back.")
                     .style(ratatui::style::Style::default().fg(self.theme.fg_dim));
-            frame.render_widget(msg, chunks[1]);
+            frame.render_widget(msg, area);
         }
     }
 
     /// Draw full-screen network connections (ss/netstat style).
     fn draw_connections(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         connections::render_connections(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.connections,
             &mut self.connections_state,
@@ -2260,24 +2086,9 @@ impl App {
 
     /// Draw full-screen Docker container view.
     fn draw_docker(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         docker::render_docker(
             frame,
-            chunks[1],
+            area,
             &self.theme,
             &self.snapshot.containers,
             &mut self.docker_state,
@@ -2286,28 +2097,13 @@ impl App {
 
     /// 🐳 Draw the container detail drill-down view.
     fn draw_container_detail_view(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
-        let chunks = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(area);
-
-        header::render_header(
-            frame,
-            chunks[0],
-            &self.theme,
-            &self.snapshot.system_info,
-            &self.snapshot.load_average,
-            self.snapshot.uptime_secs,
-            &self.collector.global_cpu_history,
-            &self.snapshot.memory,
-            self.process_count(),
-            self.thread_count(),
-        );
-
         if let Some(ref detail) = self.selected_container_detail {
-            container_detail::render_container_detail(frame, chunks[1], &self.theme, detail);
+            container_detail::render_container_detail(frame, area, &self.theme, detail);
         } else {
             let msg =
                 ratatui::widgets::Paragraph::new("No container selected. Press Esc to go back.")
                     .style(ratatui::style::Style::default().fg(self.theme.fg_dim));
-            frame.render_widget(msg, chunks[1]);
+            frame.render_widget(msg, area);
         }
     }
 
@@ -3017,6 +2813,28 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(width, height);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    #[test]
+    fn test_show_header_off_gives_the_rows_to_the_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 120, 30);
+        assert_eq!(app.process_area.y, 3, "header takes the top three rows");
+
+        app.config.show_header = false;
+        drawn(&mut app, 120, 30);
+        assert_eq!(app.process_area.y, 0, "no header, table starts at the top");
+    }
+
+    #[test]
+    fn test_every_view_draws_without_header() {
+        for number in 1..=11 {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.config.show_header = false;
+            app.set_view(View::from_config_number(number).expect("valid number"));
+            drawn(&mut app, 100, 30);
+        }
     }
 
     #[test]
