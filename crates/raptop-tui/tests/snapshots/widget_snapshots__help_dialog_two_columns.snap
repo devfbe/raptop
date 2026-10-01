@@ -13,23 +13,23 @@ expression: output
                         ║        F2  │  Open settings                                    r  │  Reverse sort direction                  ║
                         ║        F3  │  Cycle theme forward                          p/n/u  │  Sort by PID / Name / User               ║
                         ║     q/Esc  │  Quit raptop                                  s/c/m  │  Sort by State / CPU% / MEM%             ║
-                        ║     Space  │  Pause/resume auto-refresh                  d/w/S/i  │  Sort by DiskR / DiskW / Swap / CPUtime  ║
-                        ║       t/T  │  Cycle themes forward / backward                                                                ║
-                        ║       +/-  │  Increase / decrease refresh rate          ── Table Sorting (views with s/r) ──                 ║
-                        ║         E  │  Export snapshot to JSON file                     s  │  Cycle sort field (Net/Disk/Conn)        ║
-                        ║                                                                r  │  Toggle sort direction (Net/Disk/Conn)   ║
-                        ║  ── Views ──                                                                                                 ║
-                        ║         1  │  Dashboard (all panels)                    ── Filtering & Signals ──                            ║
-                        ║         !  │  Dashboard 2 (alternative layout)                 /  │  Enter filter mode (processes)           ║
-                        ║         2  │  CPU detailed view                                H  │  Show/hide a process's own threads       ║
-                        ║         3  │  Memory detailed view                             I  │  CPU%: per core ↔ share of all cores     ║
-                        ║         4  │  Disk detailed view                              F5  │  Process view: table ↔ tree              ║
-                        ║         5  │  Network detailed view                          l/L  │  Toggle listen-only (connections)        ║
-                        ║         6  │  Process table view                               v  │  Tag/untag the selected process          ║
-                        ║         7  │  Hardware health (sensors/battery/fans)           V  │  Clear all tags                          ║
-                        ║         8  │  System information (neofetch-style)           F9/x  │  Send signal (to all tagged, if any)     ║
-                        ║         9  │  Cgroup v2 tree explorer                                                                        ║
-                        ║         0  │  Network connections (ss/netstat)          ── Tree Views (Process Tree, Cgroups) ──             ║
-                        ║         B  │  Hardware health (alt shortcut)               Space  │  Expand/collapse selected node           ║
-                        ║         D  │  Docker / Podman container view                   e  │  Expand all nodes                        ║
+                        ║    Ctrl+Z  │  Suspend to the shell (fg resumes)          d/w/S/i  │  Sort by DiskR / DiskW / Swap / CPUtime  ║
+                        ║     Space  │  Pause/resume auto-refresh                                                                      ║
+                        ║       t/T  │  Cycle themes forward / backward           ── Table Sorting (views with s/r) ──                 ║
+                        ║       +/-  │  Increase / decrease refresh rate                 s  │  Cycle sort field (Net/Disk/Conn)        ║
+                        ║         E  │  Export snapshot to JSON file                     r  │  Toggle sort direction (Net/Disk/Conn)   ║
+                        ║                                                                                                              ║
+                        ║  ── Views ──                                            ── Filtering & Signals ──                            ║
+                        ║         1  │  Dashboard (all panels)                           /  │  Enter filter mode (processes)           ║
+                        ║         !  │  Dashboard 2 (alternative layout)                 H  │  Show/hide a process's own threads       ║
+                        ║         2  │  CPU detailed view                                I  │  CPU%: per core ↔ share of all cores     ║
+                        ║         3  │  Memory detailed view                            F5  │  Process view: table ↔ tree              ║
+                        ║         4  │  Disk detailed view                             l/L  │  Toggle listen-only (connections)        ║
+                        ║         5  │  Network detailed view                            v  │  Tag/untag the selected process          ║
+                        ║         6  │  Process table view                               V  │  Clear all tags                          ║
+                        ║         7  │  Hardware health (sensors/battery/fans)        F9/x  │  Send signal (to all tagged, if any)     ║
+                        ║         8  │  System information (neofetch-style)                                                            ║
+                        ║         9  │  Cgroup v2 tree explorer                   ── Tree Views (Process Tree, Cgroups) ──             ║
+                        ║         0  │  Network connections (ss/netstat)             Space  │  Expand/collapse selected node           ║
+                        ║         B  │  Hardware health (alt shortcut)                   e  │  Expand all nodes                        ║
                         ╚══════════════════════════════════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════════════════════════════════╝

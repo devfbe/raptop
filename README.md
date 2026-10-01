@@ -110,7 +110,8 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | Key | Action |
 |-----|--------|
 | `q` / `Q` | Quit |
-| `Ctrl+C` | Force quit |
+| `Ctrl+C` | Force quit (also from inside dialogs and text fields) |
+| `Ctrl+Z` | Suspend to the shell (`fg` resumes) |
 | `Esc` | Close overlay / exit detail view / quit |
 | `?` / `F1` | Toggle help overlay |
 | `F2` | Open settings overlay |

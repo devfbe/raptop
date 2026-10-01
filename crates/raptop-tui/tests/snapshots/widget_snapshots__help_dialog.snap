@@ -12,6 +12,7 @@ expression: output
             ║        F2  │  Open settings                          ║
             ║        F3  │  Cycle theme forward                    ║
             ║     q/Esc  │  Quit raptop                            ║
+            ║    Ctrl+Z  │  Suspend to the shell (fg resumes)      ║
             ║     Space  │  Pause/resume auto-refresh              ║
             ║       t/T  │  Cycle themes forward / backward        ║
             ║       +/-  │  Increase / decrease refresh rate       ║
@@ -28,5 +29,4 @@ expression: output
             ║         7  │  Hardware health (sensors/battery/fans) ║
             ║         8  │  System information (neofetch-style)    ║
             ║         9  │  Cgroup v2 tree explorer                ║
-            ║         0  │  Network connections (ss/netstat)       ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝

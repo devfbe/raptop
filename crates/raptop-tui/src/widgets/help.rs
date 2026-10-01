@@ -56,6 +56,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("F2", "Open settings"),
         HelpEntry::Binding("F3", "Cycle theme forward"),
         HelpEntry::Binding("q/Esc", "Quit raptop"),
+        HelpEntry::Binding("Ctrl+Z", "Suspend to the shell (fg resumes)"),
         HelpEntry::Binding("Space", "Pause/resume auto-refresh"),
         HelpEntry::Binding("t/T", "Cycle themes forward / backward"),
         HelpEntry::Binding("+/-", "Increase / decrease refresh rate"),
