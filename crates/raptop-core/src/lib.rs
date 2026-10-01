@@ -30,8 +30,19 @@
 //! to obtain a [`models::SystemSnapshot`] and render it however they like. A
 //! refresh reads a few hundred files and can block on a stuck file system, so
 //! interactive frontends run the collector on a thread of its own.
+//!
+//! ## 🐧 Platform
+//!
+//! Linux only: the collector reads `/proc`, `/sys` and the cgroup v2
+//! hierarchy, and signals use pidfds where the kernel has them. Building for
+//! another target
+//! fails with a compile error rather than producing a binary that shows
+//! nothing.
 
 #![warn(missing_docs)]
+
+#[cfg(not(target_os = "linux"))]
+compile_error!("raptop currently supports Linux only");
 
 pub mod alert;
 pub mod collector;
