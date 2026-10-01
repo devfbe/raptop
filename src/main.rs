@@ -1,6 +1,6 @@
 //! # 🦖 raptop
 //!
-//! A blazing-fast, unified system monitor combining btop + htop + glances.
+//! A terminal system monitor for Linux, inspired by btop, htop and glances.
 //!
 //! This binary entry point wires together `raptop-core` (data collection)
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use tracing_subscriber::EnvFilter;
 
 use raptop_core::models::{AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN};
@@ -18,16 +18,17 @@ use raptop_tui::app::{App, STARTUP_NOTICE_DURATION};
 use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
 
-/// 🦖 raptop — a blazing-fast system monitor for the terminal.
+/// A terminal system monitor for Linux, inspired by btop, htop and glances.
 ///
-/// Combines the best features of btop, htop, and glances into a single,
-/// visually stunning TUI dashboard with multiple themes.
+/// Shows CPU, memory, disks, network, processes, connections, containers,
+/// sensors and cgroups in one ratatui dashboard. Press `?` inside for the
+/// key bindings.
 ///
-/// Persistent preferences are stored in `~/.config/raptop/config.toml`
-/// (`$XDG_CONFIG_HOME/raptop/config.toml`).
-/// CLI arguments override config file values.
+/// Settings are read from $XDG_CONFIG_HOME/raptop/config.toml (by default
+/// ~/.config/raptop/config.toml) and saved there from the settings overlay
+/// (F2). Command-line options override the file.
 #[derive(Parser, Debug)]
-#[command(name = "raptop", version, about, long_about = None)]
+#[command(name = "raptop", version, about)]
 struct Cli {
     /// Color theme to use.
     ///
@@ -42,6 +43,24 @@ struct Cli {
     /// Enable debug logging (writes to ~/.local/state/raptop/raptop.log).
     #[arg(short, long)]
     debug: bool,
+
+    /// Print a completion script for SHELL to stdout and exit.
+    #[arg(long, value_name = "SHELL", hide = true, exclusive = true)]
+    generate_completions: Option<clap_complete::Shell>,
+
+    /// Print the man page (roff) to stdout and exit.
+    #[arg(long, hide = true, exclusive = true)]
+    generate_man: bool,
+}
+
+/// Write the completion script for `shell` to `out`.
+fn write_completions(shell: clap_complete::Shell, out: &mut dyn std::io::Write) {
+    clap_complete::generate(shell, &mut Cli::command(), "raptop", out);
+}
+
+/// Write the man page to `out`.
+fn write_man_page(out: &mut dyn std::io::Write) -> std::io::Result<()> {
+    clap_mangen::Man::new(Cli::command()).render(out)
 }
 
 /// Where `--debug` writes its log: `$XDG_STATE_HOME/raptop/raptop.log`.
@@ -97,6 +116,16 @@ fn resolve_theme(cli: Option<ThemeName>, config_theme: &str) -> (ThemeName, Opti
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Packaging helpers: print and exit before touching the terminal.
+    if let Some(shell) = cli.generate_completions {
+        write_completions(shell, &mut std::io::stdout().lock());
+        return Ok(());
+    }
+    if cli.generate_man {
+        write_man_page(&mut std::io::stdout().lock()).context("writing the man page")?;
+        return Ok(());
+    }
 
     // Set up logging if debug mode is enabled
     if cli.debug {
@@ -240,6 +269,36 @@ mod tests {
     #[test]
     fn test_cli_rejects_refresh_above_maximum() {
         assert!(Cli::try_parse_from(["raptop", "-r", "30001"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_completions_cover_the_options() {
+        let mut out = Vec::new();
+        write_completions(clap_complete::Shell::Bash, &mut out);
+        let script = String::from_utf8(out).expect("utf-8");
+        assert!(script.contains("--theme") && script.contains("--refresh"));
+    }
+
+    #[test]
+    fn test_man_page_documents_the_options() {
+        let mut out = Vec::new();
+        write_man_page(&mut out).expect("render");
+        let page = String::from_utf8(out).expect("utf-8");
+        assert!(page.contains(".TH raptop"));
+        assert!(page.contains("theme") && page.contains("refresh"));
+        assert!(!page.contains("generate"), "hidden flags stay hidden");
+    }
+
+    #[test]
+    fn test_generate_flags_take_no_other_options() {
+        assert!(Cli::try_parse_from(["raptop", "--generate-man", "-t", "nord"]).is_err());
+        let cli = Cli::try_parse_from(["raptop", "--generate-completions", "zsh"]).expect("valid");
+        assert_eq!(cli.generate_completions, Some(clap_complete::Shell::Zsh));
     }
 
     #[test]
