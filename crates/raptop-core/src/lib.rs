@@ -31,6 +31,7 @@
 pub mod alert;
 pub mod collector;
 pub mod export;
+pub mod history;
 pub mod models;
 pub mod paths;
 pub mod sanitize;

@@ -555,8 +555,8 @@ fn disk_cell(disk: &DiskSnapshot, column: usize, width: u16, theme: &Theme) -> C
 /// 📈 Render I/O line chart for the currently selected disk.
 ///
 /// Shows read (disk_read color) and write (disk_write color) throughput as
-/// dual-line Chart widgets using the history ring buffers from the collector.
-/// Only rendered in the full-screen Disk view.
+/// dual-line Chart widgets from the history series, which are keyed by mount
+/// point. Only rendered in the full-screen Disk view.
 pub fn render_disk_io_chart(
     frame: &mut Frame,
     area: Rect,
@@ -571,11 +571,13 @@ pub fn render_disk_io_chart(
         // We need to re-sort to match what the table shows.
         let mut sorted: Vec<&DiskSnapshot> = disks.iter().collect();
         sort_disks(&mut sorted, state.sort_field, state.sort_ascending);
-        sorted.get(idx).map(|d| d.name.clone())
+        sorted
+            .get(idx)
+            .map(|d| (d.name.clone(), d.mount_point.clone()))
     });
 
-    let disk_name = match selected_disk {
-        Some(name) => name,
+    let (disk_name, mount_point) = match selected_disk {
+        Some(selected) => selected,
         None => {
             let block = Block::default()
                 .title(Line::from(vec![Span::styled(
@@ -595,13 +597,13 @@ pub fn render_disk_io_chart(
     // Look up history for this disk.
     let read_hist: Vec<u64> = disk_read_history
         .iter()
-        .find(|(name, _)| name == &disk_name)
+        .find(|(mount, _)| mount == &mount_point)
         .map(|(_, h)| h.iter().copied().collect())
         .unwrap_or_default();
 
     let write_hist: Vec<u64> = disk_write_history
         .iter()
-        .find(|(name, _)| name == &disk_name)
+        .find(|(mount, _)| mount == &mount_point)
         .map(|(_, h)| h.iter().copied().collect())
         .unwrap_or_default();
 

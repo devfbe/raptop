@@ -1,0 +1,285 @@
+//! # 📈 History
+//!
+//! Ring buffers of recent values for the graphs and sparklines a frontend
+//! draws, filled from one [`SystemSnapshot`] after another.
+//!
+//! Series of things that come and go — network interfaces (every container
+//! adds a veth), mounts — are dropped once they have not been seen for
+//! [`History::FORGET_AFTER`] snapshots, so the buffers do not grow without
+//! bound on a busy host.
+
+use std::collections::VecDeque;
+
+use crate::models::SystemSnapshot;
+
+/// Per-key series, e.g. one per network interface.
+#[derive(Debug, Clone, Default)]
+struct KeyedSeries {
+    /// `(key, values)`, in the order the keys first appeared.
+    series: Vec<(String, VecDeque<u64>)>,
+    /// When each key was last seen, by snapshot number (same order).
+    last_seen: Vec<u64>,
+}
+
+impl KeyedSeries {
+    /// Append `value` to the series of `key`, unless snapshot `tick`
+    /// already added one to it (two entries sharing a key).
+    fn push(&mut self, key: &str, value: u64, tick: u64, depth: usize) {
+        match self.series.iter().position(|(name, _)| name == key) {
+            Some(index) => {
+                if self.last_seen[index] == tick {
+                    return;
+                }
+                self.last_seen[index] = tick;
+                push_bounded(&mut self.series[index].1, value, depth);
+            }
+            None => {
+                let mut values = VecDeque::with_capacity(depth.min(64));
+                push_bounded(&mut values, value, depth);
+                self.series.push((key.to_string(), values));
+                self.last_seen.push(tick);
+            }
+        }
+    }
+
+    /// Drop the series not seen since snapshot `oldest_kept`.
+    fn forget_before(&mut self, oldest_kept: u64) {
+        let mut index = 0;
+        while index < self.series.len() {
+            if self.last_seen[index] < oldest_kept {
+                self.series.remove(index);
+                self.last_seen.remove(index);
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
+/// Append `value`, dropping the oldest values beyond `depth`.
+fn push_bounded<T>(values: &mut VecDeque<T>, value: T, depth: usize) {
+    while values.len() >= depth.max(1) {
+        values.pop_front();
+    }
+    values.push_back(value);
+}
+
+/// 📈 Recent values of the metrics frontends graph over time.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::history::History;
+/// use raptop_core::models::SystemSnapshot;
+///
+/// let mut history = History::new(60);
+/// let mut snapshot = SystemSnapshot::default();
+/// snapshot.cpu.global_usage_percent = 12.5;
+/// history.record(&snapshot);
+/// assert_eq!(history.global_cpu().back(), Some(&12.5));
+/// ```
+#[derive(Debug, Clone)]
+pub struct History {
+    depth: usize,
+    /// Snapshots recorded so far.
+    tick: u64,
+    global_cpu: VecDeque<f32>,
+    usr: VecDeque<f32>,
+    sys: VecDeque<f32>,
+    idle: VecDeque<f32>,
+    iowait: VecDeque<f32>,
+    steal: VecDeque<f32>,
+    net_rx: KeyedSeries,
+    net_tx: KeyedSeries,
+    disk_read: KeyedSeries,
+    disk_write: KeyedSeries,
+}
+
+impl History {
+    /// How many snapshots a network interface or mount may be missing
+    /// before its series is dropped.
+    pub const FORGET_AFTER: u64 = 30;
+
+    /// An empty history keeping the last `depth` values of each series.
+    pub fn new(depth: usize) -> Self {
+        Self {
+            depth,
+            tick: 0,
+            global_cpu: VecDeque::new(),
+            usr: VecDeque::new(),
+            sys: VecDeque::new(),
+            idle: VecDeque::new(),
+            iowait: VecDeque::new(),
+            steal: VecDeque::new(),
+            net_rx: KeyedSeries::default(),
+            net_tx: KeyedSeries::default(),
+            disk_read: KeyedSeries::default(),
+            disk_write: KeyedSeries::default(),
+        }
+    }
+
+    /// How many values each series keeps.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Add the values of `snapshot`.
+    pub fn record(&mut self, snapshot: &SystemSnapshot) {
+        self.tick += 1;
+        let (tick, depth) = (self.tick, self.depth);
+
+        let cpu = &snapshot.cpu;
+        push_bounded(&mut self.global_cpu, cpu.global_usage_percent, depth);
+        push_bounded(&mut self.usr, cpu.global_usr_percent, depth);
+        push_bounded(&mut self.sys, cpu.global_sys_percent, depth);
+        push_bounded(&mut self.idle, cpu.global_idle_percent, depth);
+        push_bounded(&mut self.iowait, cpu.global_iowait_percent, depth);
+        push_bounded(&mut self.steal, cpu.global_steal_percent, depth);
+
+        for net in &snapshot.networks {
+            let name = &net.interface_name;
+            self.net_rx.push(name, net.rx_bytes_per_sec, tick, depth);
+            self.net_tx.push(name, net.tx_bytes_per_sec, tick, depth);
+        }
+        for disk in &snapshot.disks {
+            let mount = &disk.mount_point;
+            self.disk_read
+                .push(mount, disk.read_bytes_per_sec, tick, depth);
+            self.disk_write
+                .push(mount, disk.write_bytes_per_sec, tick, depth);
+        }
+
+        let oldest_kept = tick.saturating_sub(Self::FORGET_AFTER);
+        for series in [
+            &mut self.net_rx,
+            &mut self.net_tx,
+            &mut self.disk_read,
+            &mut self.disk_write,
+        ] {
+            series.forget_before(oldest_kept);
+        }
+    }
+
+    /// Overall CPU usage in percent.
+    pub fn global_cpu(&self) -> &VecDeque<f32> {
+        &self.global_cpu
+    }
+
+    /// CPU time in user space (user + nice), in percent.
+    pub fn usr(&self) -> &VecDeque<f32> {
+        &self.usr
+    }
+
+    /// CPU time in the kernel (system + irq + softirq), in percent.
+    pub fn sys(&self) -> &VecDeque<f32> {
+        &self.sys
+    }
+
+    /// Idle CPU time (not counting I/O wait), in percent.
+    pub fn idle(&self) -> &VecDeque<f32> {
+        &self.idle
+    }
+
+    /// CPU time waiting for I/O, in percent.
+    pub fn iowait(&self) -> &VecDeque<f32> {
+        &self.iowait
+    }
+
+    /// CPU time stolen by the hypervisor, in percent.
+    pub fn steal(&self) -> &VecDeque<f32> {
+        &self.steal
+    }
+
+    /// Bytes/s received, per network interface name.
+    pub fn net_rx(&self) -> &[(String, VecDeque<u64>)] {
+        &self.net_rx.series
+    }
+
+    /// Bytes/s sent, per network interface name.
+    pub fn net_tx(&self) -> &[(String, VecDeque<u64>)] {
+        &self.net_tx.series
+    }
+
+    /// Bytes/s read, per mount point.
+    pub fn disk_read(&self) -> &[(String, VecDeque<u64>)] {
+        &self.disk_read.series
+    }
+
+    /// Bytes/s written, per mount point.
+    pub fn disk_write(&self) -> &[(String, VecDeque<u64>)] {
+        &self.disk_write.series
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{DiskSnapshot, NetworkSnapshot};
+
+    fn with_interfaces(names: &[&str]) -> SystemSnapshot {
+        SystemSnapshot {
+            networks: names
+                .iter()
+                .map(|name| NetworkSnapshot {
+                    interface_name: name.to_string(),
+                    rx_bytes_per_sec: 10,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn names(series: &[(String, VecDeque<u64>)]) -> Vec<&str> {
+        series.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    #[test]
+    fn test_history_respects_depth() {
+        let mut history = History::new(3);
+        for i in 0..10 {
+            let mut snapshot = SystemSnapshot::default();
+            snapshot.cpu.global_usage_percent = i as f32;
+            history.record(&snapshot);
+        }
+        assert_eq!(history.global_cpu(), &VecDeque::from([7.0, 8.0, 9.0]));
+    }
+
+    #[test]
+    fn test_history_forgets_interfaces_that_are_gone() {
+        // Every container start adds a veth; they must not pile up forever.
+        let mut history = History::new(300);
+        history.record(&with_interfaces(&["eth0", "veth1a2b"]));
+        for _ in 0..History::FORGET_AFTER {
+            history.record(&with_interfaces(&["eth0"]));
+        }
+        assert_eq!(names(history.net_rx()), vec!["eth0", "veth1a2b"]);
+        history.record(&with_interfaces(&["eth0"]));
+        assert_eq!(names(history.net_rx()), vec!["eth0"]);
+        assert_eq!(names(history.net_tx()), vec!["eth0"]);
+    }
+
+    #[test]
+    fn test_history_adds_one_value_per_key_and_snapshot() {
+        // Two mounts of one device share a name but not a mount point; two
+        // entries with the same key must not push twice in one snapshot.
+        let disk = |mount: &str| DiskSnapshot {
+            name: "overlay".to_string(),
+            mount_point: mount.to_string(),
+            read_bytes_per_sec: 5,
+            ..Default::default()
+        };
+        let snapshot = SystemSnapshot {
+            disks: vec![disk("/a"), disk("/b"), disk("/a")],
+            ..Default::default()
+        };
+        let mut history = History::new(300);
+        history.record(&snapshot);
+        history.record(&snapshot);
+        assert_eq!(names(history.disk_read()), vec!["/a", "/b"]);
+        assert!(history
+            .disk_read()
+            .iter()
+            .all(|(_, values)| values.len() == 2));
+    }
+}

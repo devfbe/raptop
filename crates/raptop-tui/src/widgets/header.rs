@@ -18,7 +18,7 @@
 //! | `system_info`        | `SystemSnapshot::system_info`              |
 //! | `load_average`       | `SystemSnapshot::load_average`             |
 //! | `uptime_secs`        | `SystemSnapshot::uptime_secs`              |
-//! | `global_cpu_history` | `SystemCollector::global_cpu_history`       |
+//! | `global_cpu_history` | `History::global_cpu`                      |
 //! | `memory`             | `SystemSnapshot::memory`                   |
 //! | `process_count`      | processes in `SystemSnapshot::processes`   |
 //! | `thread_count`       | threads of those processes                 |

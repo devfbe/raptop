@@ -69,7 +69,7 @@ fn assert_clean(what: &str, s: &str) {
 fn test_collected_process_strings_have_no_control_chars() {
     let evil = spawn_evil_process("snapshot");
     let pid = evil.child.id();
-    let mut collector = SystemCollector::new(2);
+    let mut collector = SystemCollector::new();
     let snapshot = collector.refresh();
 
     let proc = snapshot
@@ -87,7 +87,7 @@ fn test_collected_process_strings_have_no_control_chars() {
 #[test]
 fn test_collected_process_detail_has_no_control_chars() {
     let evil = spawn_evil_process("detail");
-    let collector = SystemCollector::new(2);
+    let collector = SystemCollector::new();
     let detail = collector.collect_process_detail(evil.child.id());
 
     assert!(detail.cwd.contains("]0;cwd"), "{:?}", detail.cwd);

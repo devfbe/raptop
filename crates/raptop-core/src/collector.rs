@@ -3,8 +3,8 @@
 //! Bridges the `sysinfo` crate to our frontend-agnostic [`SystemSnapshot`] model.
 //!
 //! The collector owns the `sysinfo` state and efficiently refreshes only what's
-//! needed between ticks. It also maintains history ring buffers for time-series
-//! data that frontends can use for graphs and sparklines.
+//! needed between ticks. Time series for graphs are kept by
+//! [`crate::history::History`], fed with the snapshots.
 //!
 //! ## ♻️ Refresh Strategy
 //!
@@ -19,8 +19,6 @@ mod disks;
 mod sensors;
 mod topology;
 
-use std::collections::VecDeque;
-
 use sysinfo::{Networks, System, Users};
 
 use crate::sanitize::{sanitize_display, sanitize_string};
@@ -32,11 +30,11 @@ pub use disks::{compute_disk_io_rate, normalize_disk_name};
 use sensors::SensorTracker;
 
 use crate::models::{
-    BatterySnapshot, CgroupEntry, Container, ContainerDetail, CpuCoreSnapshot, CpuSnapshot,
-    CpuTimes, CpuTopology, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion,
-    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
-    ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
-    SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
+    CgroupEntry, Container, ContainerDetail, CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology,
+    FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry,
+    NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot,
+    ProcessState, PsiLine, PsiResource, PsiSnapshot, SharedLibrary, SystemInfo, SystemSnapshot,
+    ThrottleSnapshot,
 };
 
 /// Where the kernel describes the CPUs.
@@ -48,20 +46,16 @@ const HWMON_ROOT: &str = "/sys/class/hwmon";
 /// Where the kernel lists power supplies.
 const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
 
-/// Default number of historical data points to retain.
-const DEFAULT_HISTORY_DEPTH: usize = 300;
-
 /// 🔬 The main system data collector.
 ///
 /// Wraps `sysinfo` types and produces [`SystemSnapshot`] instances.
-/// Maintains per-tick history for time-series visualization.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// use raptop_core::collector::SystemCollector;
 ///
-/// let mut collector = SystemCollector::new(60);
+/// let mut collector = SystemCollector::new();
 /// let snapshot = collector.refresh();
 /// println!("CPU: {:.1}%", snapshot.cpu.global_usage_percent);
 /// ```
@@ -81,40 +75,6 @@ pub struct SystemCollector {
     /// `None` if topology cannot be determined (e.g. missing sysfs, containers).
     cpu_topology: Option<CpuTopology>,
 
-    // — History ring buffers —
-    /// Per-core CPU usage history. Outer vec = cores, inner = time series.
-    pub cpu_history: Vec<VecDeque<f32>>,
-    /// Global CPU usage history.
-    pub global_cpu_history: VecDeque<f32>,
-    /// Memory usage percentage history.
-    pub memory_history: VecDeque<f32>,
-    /// Per-interface network RX history. Key = interface name.
-    pub net_rx_history: Vec<(String, VecDeque<u64>)>,
-    /// Per-interface network TX history.
-    pub net_tx_history: Vec<(String, VecDeque<u64>)>,
-
-    /// Per-disk read bytes/sec history. Key = disk name.
-    pub disk_read_history: Vec<(String, VecDeque<u64>)>,
-    /// Per-disk write bytes/sec history. Key = disk name.
-    pub disk_write_history: Vec<(String, VecDeque<u64>)>,
-
-    /// Per-sensor temperature history. Key = sensor label.
-    pub sensor_temp_history: Vec<(String, VecDeque<f32>)>,
-
-    /// Per-battery charge percentage history. Key = battery name.
-    pub battery_history: Vec<(String, VecDeque<f32>)>,
-
-    /// Global user-space CPU usage history (user+nice %).
-    pub global_usr_history: VecDeque<f32>,
-    /// Global system/kernel CPU usage history (system+irq+softirq+steal %).
-    pub global_sys_history: VecDeque<f32>,
-    /// Global idle CPU usage history (idle+iowait %).
-    pub global_idle_history: VecDeque<f32>,
-    /// Global I/O-wait CPU usage history (%).
-    pub global_iowait_history: VecDeque<f32>,
-    /// Global steal CPU usage history (hypervisor-stolen %).
-    pub global_steal_history: VecDeque<f32>,
-
     /// Previous `/proc/stat` per-core raw counters for delta computation.
     prev_cpu_times: Vec<CpuTimes>,
     /// Previous `/proc/stat` global (aggregate "cpu" line) raw counters.
@@ -129,19 +89,11 @@ pub struct SystemCollector {
 
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
-
-    /// Maximum number of historical data points to retain.
-    history_depth: usize,
 }
 
 impl SystemCollector {
-    /// Create a new collector with the specified history depth.
-    ///
-    /// # Arguments
-    ///
-    /// * `history_depth` — Number of historical data points to keep per metric.
-    ///   A typical value for a 1-second refresh rate is 300 (5 minutes of history).
-    pub fn new(history_depth: usize) -> Self {
+    /// Create a new collector, taking a first reading of the system.
+    pub fn new() -> Self {
         let mut sys = System::new_all();
         // First refresh to populate initial values.
         sys.refresh_all();
@@ -157,26 +109,11 @@ impl SystemCollector {
             users,
             system_info: None,
             cpu_topology: None,
-            cpu_history: Vec::new(),
-            global_cpu_history: VecDeque::with_capacity(history_depth),
-            memory_history: VecDeque::with_capacity(history_depth),
-            net_rx_history: Vec::new(),
-            net_tx_history: Vec::new(),
-            disk_read_history: Vec::new(),
-            disk_write_history: Vec::new(),
-            sensor_temp_history: Vec::new(),
-            battery_history: Vec::new(),
-            global_usr_history: VecDeque::with_capacity(history_depth),
-            global_sys_history: VecDeque::with_capacity(history_depth),
-            global_idle_history: VecDeque::with_capacity(history_depth),
-            global_iowait_history: VecDeque::with_capacity(history_depth),
-            global_steal_history: VecDeque::with_capacity(history_depth),
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
             prev_package_throttle_count: None,
             containers: ContainerTracker::new(),
             last_refresh: std::time::Instant::now(),
-            history_depth,
         }
     }
 
@@ -215,14 +152,6 @@ impl SystemCollector {
         let pressure = Self::collect_pressure();
         let (entropy_avail, entropy_pool_size) = Self::collect_entropy();
 
-        // Update histories
-        self.update_cpu_history(&cpu);
-        self.update_memory_history(&memory);
-        self.update_network_history(&networks);
-        self.update_disk_io_history(&disks);
-        self.update_sensor_temp_history(&sensors);
-        self.update_battery_history(&batteries);
-
         SystemSnapshot {
             timestamp: chrono::Utc::now(),
             system_info,
@@ -253,11 +182,6 @@ impl SystemCollector {
     /// [`DEFAULT_DOCKER_SOCKET`] (Podman's sockets are still tried after it).
     pub fn set_docker_socket(&mut self, path: impl Into<std::path::PathBuf>) {
         self.containers.set_docker_socket(path.into());
-    }
-
-    /// Get the current history depth setting.
-    pub fn history_depth(&self) -> usize {
-        self.history_depth
     }
 
     /// Get the CPU topology, if available.
@@ -1297,179 +1221,6 @@ impl SystemCollector {
             .unwrap_or(0)
     }
 
-    // ─── History update methods ───────────────────────────────────────
-
-    fn update_cpu_history(&mut self, cpu: &CpuSnapshot) {
-        // Global CPU
-        if self.global_cpu_history.len() >= self.history_depth {
-            self.global_cpu_history.pop_front();
-        }
-        self.global_cpu_history.push_back(cpu.global_usage_percent);
-
-        // Global usr/sys/idle breakdown
-        if self.global_usr_history.len() >= self.history_depth {
-            self.global_usr_history.pop_front();
-        }
-        self.global_usr_history.push_back(cpu.global_usr_percent);
-
-        if self.global_sys_history.len() >= self.history_depth {
-            self.global_sys_history.pop_front();
-        }
-        self.global_sys_history.push_back(cpu.global_sys_percent);
-
-        if self.global_idle_history.len() >= self.history_depth {
-            self.global_idle_history.pop_front();
-        }
-        self.global_idle_history.push_back(cpu.global_idle_percent);
-
-        if self.global_iowait_history.len() >= self.history_depth {
-            self.global_iowait_history.pop_front();
-        }
-        self.global_iowait_history
-            .push_back(cpu.global_iowait_percent);
-
-        if self.global_steal_history.len() >= self.history_depth {
-            self.global_steal_history.pop_front();
-        }
-        self.global_steal_history
-            .push_back(cpu.global_steal_percent);
-
-        // Per-core
-        if self.cpu_history.len() != cpu.cores.len() {
-            self.cpu_history = vec![VecDeque::with_capacity(self.history_depth); cpu.cores.len()];
-        }
-        for (i, core) in cpu.cores.iter().enumerate() {
-            if self.cpu_history[i].len() >= self.history_depth {
-                self.cpu_history[i].pop_front();
-            }
-            self.cpu_history[i].push_back(core.usage_percent);
-        }
-    }
-
-    fn update_memory_history(&mut self, memory: &MemorySnapshot) {
-        if self.memory_history.len() >= self.history_depth {
-            self.memory_history.pop_front();
-        }
-        self.memory_history.push_back(memory.used_percent());
-    }
-
-    fn update_network_history(&mut self, networks: &[NetworkSnapshot]) {
-        // Update history
-        for net in networks {
-            // RX history
-            if let Some((_, history)) = self
-                .net_rx_history
-                .iter_mut()
-                .find(|(name, _)| name == &net.interface_name)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(net.rx_bytes_per_sec);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(net.rx_bytes_per_sec);
-                self.net_rx_history
-                    .push((net.interface_name.clone(), history));
-            }
-
-            // TX history
-            if let Some((_, history)) = self
-                .net_tx_history
-                .iter_mut()
-                .find(|(name, _)| name == &net.interface_name)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(net.tx_bytes_per_sec);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(net.tx_bytes_per_sec);
-                self.net_tx_history
-                    .push((net.interface_name.clone(), history));
-            }
-        }
-    }
-
-    /// Update disk I/O sparkline history with read/write bytes per second.
-    fn update_disk_io_history(&mut self, disks: &[DiskSnapshot]) {
-        for disk in disks {
-            // Read history
-            if let Some((_, history)) = self
-                .disk_read_history
-                .iter_mut()
-                .find(|(name, _)| name == &disk.name)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(disk.read_bytes_per_sec);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(disk.read_bytes_per_sec);
-                self.disk_read_history.push((disk.name.clone(), history));
-            }
-
-            // Write history
-            if let Some((_, history)) = self
-                .disk_write_history
-                .iter_mut()
-                .find(|(name, _)| name == &disk.name)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(disk.write_bytes_per_sec);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(disk.write_bytes_per_sec);
-                self.disk_write_history.push((disk.name.clone(), history));
-            }
-        }
-    }
-
-    /// Update per-sensor temperature history for sparklines.
-    fn update_sensor_temp_history(&mut self, sensors: &[SensorSnapshot]) {
-        for sensor in sensors {
-            if let Some((_, history)) = self
-                .sensor_temp_history
-                .iter_mut()
-                .find(|(label, _)| label == &sensor.label)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(sensor.temperature_celsius);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(sensor.temperature_celsius);
-                self.sensor_temp_history
-                    .push((sensor.label.clone(), history));
-            }
-        }
-    }
-
-    /// Update per-battery charge percentage history for trend visualization.
-    fn update_battery_history(&mut self, batteries: &[BatterySnapshot]) {
-        for battery in batteries {
-            if let Some((_, history)) = self
-                .battery_history
-                .iter_mut()
-                .find(|(name, _)| name == &battery.name)
-            {
-                if history.len() >= self.history_depth {
-                    history.pop_front();
-                }
-                history.push_back(battery.charge_percent);
-            } else {
-                let mut history = VecDeque::with_capacity(self.history_depth);
-                history.push_back(battery.charge_percent);
-                self.battery_history.push((battery.name.clone(), history));
-            }
-        }
-    }
-
     // ─── Pressure Stall Information (/proc/pressure/*) ──────────────────
 
     /// Parse `/proc/pressure/{cpu,memory,io}` into a [`PsiSnapshot`].
@@ -1545,7 +1296,7 @@ impl SystemCollector {
 
 impl Default for SystemCollector {
     fn default() -> Self {
-        Self::new(DEFAULT_HISTORY_DEPTH)
+        Self::new()
     }
 }
 
@@ -1913,7 +1664,7 @@ mod tests {
 
     #[test]
     fn test_collector_docker_socket_is_configurable() {
-        let mut collector = SystemCollector::new(5);
+        let mut collector = SystemCollector::new();
         assert_eq!(
             collector.docker_socket(),
             std::path::Path::new(DEFAULT_DOCKER_SOCKET)
@@ -1926,23 +1677,9 @@ mod tests {
     }
 
     #[test]
-    fn test_collector_creation() {
-        let collector = SystemCollector::new(100);
-        assert_eq!(collector.history_depth(), 100);
-        assert!(collector.cpu_history.is_empty());
-        assert!(collector.global_cpu_history.is_empty());
-    }
-
-    #[test]
-    fn test_collector_default_history_depth() {
-        let collector = SystemCollector::default();
-        assert_eq!(collector.history_depth(), DEFAULT_HISTORY_DEPTH);
-    }
-
-    #[test]
     fn test_collector_refresh_produces_valid_snapshot() {
         // Only what holds on any Linux box, CI containers included.
-        let mut collector = SystemCollector::new(10);
+        let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
 
         assert!(!snapshot.cpu.cores.is_empty(), "/proc/stat lists a CPU");
@@ -1974,28 +1711,8 @@ mod tests {
     }
 
     #[test]
-    fn test_history_grows_on_refresh() {
-        let mut collector = SystemCollector::new(10);
-        collector.refresh();
-        let len1 = collector.global_cpu_history.len();
-        collector.refresh();
-        let len2 = collector.global_cpu_history.len();
-        assert!(len2 >= len1);
-    }
-
-    #[test]
-    fn test_history_respects_depth_limit() {
-        let mut collector = SystemCollector::new(3);
-        for _ in 0..10 {
-            collector.refresh();
-        }
-        assert!(collector.global_cpu_history.len() <= 3);
-        assert!(collector.memory_history.len() <= 3);
-    }
-
-    #[test]
     fn test_snapshot_is_serializable() {
-        let mut collector = SystemCollector::new(5);
+        let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
         let json = serde_json::to_string(&snapshot);
         assert!(json.is_ok());

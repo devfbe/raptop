@@ -20,7 +20,7 @@ fn main() {
         .unwrap_or(20);
 
     let start = Instant::now();
-    let mut collector = SystemCollector::new(300);
+    let mut collector = SystemCollector::new();
     let setup = start.elapsed();
 
     let mut timings = Vec::with_capacity(rounds);

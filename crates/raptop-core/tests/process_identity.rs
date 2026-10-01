@@ -14,7 +14,7 @@ fn test_snapshot_identity_matches_the_running_process() {
         .stdin(Stdio::piped())
         .spawn()
         .expect("spawn sh");
-    let snapshot = SystemCollector::new(2).refresh();
+    let snapshot = SystemCollector::new().refresh();
     let proc = snapshot
         .processes
         .iter()

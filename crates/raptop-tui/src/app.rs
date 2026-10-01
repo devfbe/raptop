@@ -20,6 +20,7 @@ use chrono::Local;
 use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
+    history::History,
     models::{
         clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
         ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection,
@@ -34,6 +35,9 @@ use crate::widgets::{
     memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
     system_detail,
 };
+
+/// How many values the graphs keep — 5 minutes at the default refresh rate.
+const HISTORY_DEPTH: usize = 300;
 
 /// How long problems found at startup stay in the status bar.
 pub const STARTUP_NOTICE_DURATION: Duration = Duration::from_secs(15);
@@ -154,6 +158,8 @@ pub struct App {
     collector: SystemCollector,
     /// Most recent system snapshot.
     snapshot: SystemSnapshot,
+    /// Recent values for the graphs, fed with every snapshot.
+    history: History,
     /// Alert engine for threshold-based alerts.
     alert_engine: AlertEngine,
 
@@ -284,13 +290,16 @@ impl App {
         export_dir: String,
         show_cpu_idle: bool,
     ) -> Self {
-        let mut collector = SystemCollector::new(300);
+        let mut collector = SystemCollector::new();
         let snapshot = collector.refresh();
+        let mut history = History::new(HISTORY_DEPTH);
+        history.record(&snapshot);
         let alert_engine = AlertEngine::default();
 
         Self {
             collector,
             snapshot,
+            history,
             alert_engine,
             theme: theme_name.to_theme(),
             theme_name,
@@ -519,6 +528,7 @@ impl App {
         self.snapshot = snapshot;
         self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
         self.hide_configured_devices();
+        self.history.record(&self.snapshot);
         self.alert_engine.evaluate(&self.snapshot);
         // A tagged process that exited must not pass its tag on to the
         // next process that happens to get the same PID.
@@ -1605,7 +1615,7 @@ impl App {
                 &self.snapshot.system_info,
                 &self.snapshot.load_average,
                 self.snapshot.uptime_secs,
-                &self.collector.global_cpu_history,
+                self.history.global_cpu(),
                 &self.snapshot.memory,
                 self.process_count(),
                 self.thread_count(),
@@ -1674,11 +1684,11 @@ impl App {
             left_rows[0],
             &self.theme,
             &self.snapshot.cpu,
-            &self.collector.global_usr_history,
-            &self.collector.global_sys_history,
-            &self.collector.global_idle_history,
-            &self.collector.global_iowait_history,
-            &self.collector.global_steal_history,
+            self.history.usr(),
+            self.history.sys(),
+            self.history.idle(),
+            self.history.iowait(),
+            self.history.steal(),
             self.collector.cpu_topology(),
             self.show_cpu_idle,
         );
@@ -1690,7 +1700,6 @@ impl App {
             left_rows[2],
             &self.theme,
             &self.snapshot.sensors,
-            &self.collector.sensor_temp_history,
             &self.snapshot.cpu,
             self.collector.cpu_topology(),
         );
@@ -1742,8 +1751,8 @@ impl App {
             right_rows[2],
             &self.theme,
             &self.snapshot.networks,
-            &self.collector.net_rx_history,
-            &self.collector.net_tx_history,
+            self.history.net_rx(),
+            self.history.net_tx(),
             &mut self.network_state,
             self.focused_panel == DashboardPanel::Network,
         );
@@ -1833,11 +1842,11 @@ impl App {
                     frame,
                     cpu_cols[1],
                     &self.theme,
-                    &self.collector.global_usr_history,
-                    &self.collector.global_sys_history,
-                    &self.collector.global_idle_history,
-                    &self.collector.global_iowait_history,
-                    &self.collector.global_steal_history,
+                    self.history.usr(),
+                    self.history.sys(),
+                    self.history.idle(),
+                    self.history.iowait(),
+                    self.history.steal(),
                     self.show_cpu_idle,
                 );
             }
@@ -1885,7 +1894,6 @@ impl App {
             row4_cols[0],
             &self.theme,
             &self.snapshot.sensors,
-            &self.collector.sensor_temp_history,
             &self.snapshot.cpu,
             self.collector.cpu_topology(),
         );
@@ -1896,8 +1904,8 @@ impl App {
             row4_cols[1],
             &self.theme,
             &self.snapshot.networks,
-            &self.collector.net_rx_history,
-            &self.collector.net_tx_history,
+            self.history.net_rx(),
+            self.history.net_tx(),
             &mut self.network_state,
             self.focused_panel == DashboardPanel::Network,
         );
@@ -1910,11 +1918,11 @@ impl App {
             area,
             &self.theme,
             &self.snapshot.cpu,
-            &self.collector.global_usr_history,
-            &self.collector.global_sys_history,
-            &self.collector.global_idle_history,
-            &self.collector.global_iowait_history,
-            &self.collector.global_steal_history,
+            self.history.usr(),
+            self.history.sys(),
+            self.history.idle(),
+            self.history.iowait(),
+            self.history.steal(),
             self.collector.cpu_topology(),
             self.show_cpu_idle,
         );
@@ -2025,8 +2033,8 @@ impl App {
             body_chunks[1],
             &self.theme,
             &self.snapshot.disks,
-            &self.collector.disk_read_history,
-            &self.collector.disk_write_history,
+            self.history.disk_read(),
+            self.history.disk_write(),
             &self.disk_state,
         );
     }
@@ -2041,8 +2049,8 @@ impl App {
             area,
             &self.theme,
             &self.snapshot.networks,
-            &self.collector.net_rx_history,
-            &self.collector.net_tx_history,
+            self.history.net_rx(),
+            self.history.net_tx(),
             &mut self.network_state,
             true, // always focused in full-screen view
         );

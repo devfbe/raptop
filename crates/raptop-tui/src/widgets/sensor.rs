@@ -7,8 +7,6 @@
 //! the available sensors, so rows are ordered hottest-first. The full-screen
 //! [`crate::widgets::health`] panel lists every sensor and stays alphabetical.
 
-use std::collections::VecDeque;
-
 use ratatui::{
     layout::{Constraint, Rect},
     style::{Modifier, Style},
@@ -29,7 +27,6 @@ pub fn render_sensors(
     area: Rect,
     theme: &Theme,
     sensors: &[SensorSnapshot],
-    _sensor_temp_history: &[(String, VecDeque<f32>)],
     cpu: &CpuSnapshot,
     topology: Option<&CpuTopology>,
 ) {

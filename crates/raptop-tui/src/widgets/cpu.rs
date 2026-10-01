@@ -30,7 +30,7 @@
 //! global `usr_percent`, `sys_percent`, `idle_percent`, `iowait_percent`,
 //! and `steal_percent` fields computed from `/proc/stat` deltas.
 //!
-//! History `VecDeque<f32>`s are maintained by `SystemCollector`.
+//! History `VecDeque<f32>`s are kept by `raptop_core::history::History`.
 //!
 //! ## Interactions
 //!

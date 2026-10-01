@@ -83,7 +83,7 @@ fn assert_no_control_chars(screen: &str) {
 fn test_evil_process_renders_without_control_chars() {
     let evil = spawn_evil_process();
     let pid = evil.child.id();
-    let mut collector = SystemCollector::new(2);
+    let mut collector = SystemCollector::new();
     let snapshot = collector.refresh();
     let procs: Vec<_> = snapshot
         .processes

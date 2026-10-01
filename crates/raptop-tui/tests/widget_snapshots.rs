@@ -195,7 +195,6 @@ fn snapshot_sensors_mixed_status() {
             ..Default::default()
         },
     ];
-    let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(70, 10, |frame| {
         sensor::render_sensors(
@@ -203,7 +202,6 @@ fn snapshot_sensors_mixed_status() {
             frame.area(),
             &theme,
             &sensors,
-            &history,
             &CpuSnapshot::default(),
             None,
         );
@@ -216,7 +214,6 @@ fn snapshot_sensors_mixed_status() {
 fn snapshot_sensors_empty() {
     let theme = Theme::cyberpunk();
     let sensors: Vec<SensorSnapshot> = vec![];
-    let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(60, 6, |frame| {
         sensor::render_sensors(
@@ -224,7 +221,6 @@ fn snapshot_sensors_empty() {
             frame.area(),
             &theme,
             &sensors,
-            &history,
             &CpuSnapshot::default(),
             None,
         );
@@ -259,7 +255,6 @@ fn snapshot_sensors_hottest_first() {
             ..Default::default()
         },
     ];
-    let history: Vec<(String, VecDeque<f32>)> = vec![];
 
     let output = render_to_string(70, 10, |frame| {
         sensor::render_sensors(
@@ -267,7 +262,6 @@ fn snapshot_sensors_hottest_first() {
             frame.area(),
             &theme,
             &sensors,
-            &history,
             &CpuSnapshot::default(),
             None,
         );
@@ -1646,7 +1640,7 @@ fn snapshot_disk_io_chart_with_history() {
         ..Default::default()
     }];
     let read_hist: Vec<(String, VecDeque<u64>)> = vec![(
-        "nvme0n1p1".into(),
+        "/".into(),
         VecDeque::from(vec![
             50_000_000,
             80_000_000,
@@ -1656,7 +1650,7 @@ fn snapshot_disk_io_chart_with_history() {
         ]),
     )];
     let write_hist: Vec<(String, VecDeque<u64>)> = vec![(
-        "nvme0n1p1".into(),
+        "/".into(),
         VecDeque::from(vec![
             20_000_000, 30_000_000, 60_000_000, 45_000_000, 50_000_000,
         ]),
@@ -1893,15 +1887,7 @@ fn snapshot_sensors_with_core_clocks() {
     };
 
     let output = render_to_string(80, 9, |frame| {
-        sensor::render_sensors(
-            frame,
-            frame.area(),
-            &theme,
-            &sensors,
-            &[],
-            &cpu,
-            Some(&topology),
-        );
+        sensor::render_sensors(frame, frame.area(), &theme, &sensors, &cpu, Some(&topology));
     });
 
     insta::assert_snapshot!("sensors_with_core_clocks", output);
