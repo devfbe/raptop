@@ -110,8 +110,9 @@ pub struct SystemCollector {
     /// Previous `/proc/stat` global (aggregate "cpu" line) raw counters.
     prev_global_cpu_times: CpuTimes,
 
-    /// Previous package throttle event count for detecting active throttling.
-    prev_package_throttle_count: u64,
+    /// Package throttle event count at the previous refresh, for detecting
+    /// active throttling (`None` before the first reading).
+    prev_package_throttle_count: Option<u64>,
 
     /// Container detection state (metadata cache, API socket).
     containers: ContainerTracker,
@@ -163,7 +164,7 @@ impl SystemCollector {
             global_steal_history: VecDeque::with_capacity(history_depth),
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
-            prev_package_throttle_count: 0,
+            prev_package_throttle_count: None,
             containers: ContainerTracker::new(),
             last_refresh: std::time::Instant::now(),
             history_depth,
@@ -637,9 +638,8 @@ impl SystemCollector {
         let pkg_time = read_u64("package_throttle_total_time_ms");
         let core_time = read_u64("core_throttle_total_time_ms");
 
-        let is_active =
-            pkg_count > self.prev_package_throttle_count && self.prev_package_throttle_count > 0;
-        self.prev_package_throttle_count = pkg_count;
+        let is_active = throttle_active(self.prev_package_throttle_count, pkg_count);
+        self.prev_package_throttle_count = Some(pkg_count);
 
         ThrottleSnapshot {
             is_active,
@@ -1807,6 +1807,12 @@ impl Default for SystemCollector {
 
 // ─── Decoupled parsers (testable without filesystem) ───────────────────
 
+/// Whether the package was throttled since the previous reading of its
+/// throttle event counter (`previous`, `None` before the first reading).
+fn throttle_active(previous: Option<u64>, now: u64) -> bool {
+    previous.is_some_and(|previous| now > previous)
+}
+
 /// Parse `/proc/stat` content into global and per-core CPU times.
 fn parse_proc_stat_from_str(content: &str) -> (CpuTimes, Vec<CpuTimes>) {
     let mut global = CpuTimes::default();
@@ -2395,6 +2401,16 @@ mod tests {
     }
 
     // ─── Decoupled parser tests ──────────────────────────────────────
+
+    #[test]
+    fn test_throttle_active_counts_the_first_ever_event() {
+        // The counter is cumulative since boot: 0 → 1 is a throttle event.
+        assert!(throttle_active(Some(0), 1));
+        assert!(throttle_active(Some(41), 42));
+        assert!(!throttle_active(Some(42), 42));
+        // Before the first reading the count since boot says nothing new.
+        assert!(!throttle_active(None, 42));
+    }
 
     #[test]
     fn test_parse_proc_stat_basic() {
