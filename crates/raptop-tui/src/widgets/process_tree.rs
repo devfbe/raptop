@@ -55,7 +55,10 @@ use ratatui::{
 
 use raptop_core::models::ProcessSnapshot;
 
-use crate::theme::{format_bytes, Theme};
+use crate::{
+    theme::{format_bytes, Theme},
+    widgets::process::{filter_spans, ProcessTableState},
+};
 
 /// 🌳 A node in the process tree.
 #[derive(Debug, Clone)]
@@ -348,15 +351,15 @@ fn build_tree_prefix(node: &TreeNode) -> String {
 
 /// 🌳 Render the process tree.
 ///
-/// `is_tagged` says which PIDs the user tagged; those rows get the same
-/// bullet as in the flat table, so tags are visible in both views.
+/// `table` is the flat table's state, whose tags and filter the tree shares:
+/// tagged rows get the same bullet, and the filter prompt shows here too.
 pub fn render_process_tree(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     processes: &[ProcessSnapshot],
     state: &mut ProcessTreeState,
-    is_tagged: &dyn Fn(u32) -> bool,
+    table: &ProcessTableState,
 ) -> Vec<TreeNode> {
     // Auto-expand root processes on first render so the tree isn't empty
     if !state.has_been_expanded && !processes.is_empty() {
@@ -374,19 +377,22 @@ pub fn render_process_tree(
     state.visible_count = nodes.len();
     state.restore_selection(&nodes);
 
+    let mut title_spans = vec![
+        Span::styled(
+            " 🌳 Process Tree ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("({} procs) ", processes.len()),
+            Style::default().fg(theme.fg_dim),
+        ),
+    ];
+    title_spans.extend(filter_spans(theme, &table.filter, table.filter_active));
+
     let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " 🌳 Process Tree ",
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("({} procs) ", processes.len()),
-                Style::default().fg(theme.fg_dim),
-            ),
-        ]))
+        .title(Line::from(title_spans))
         .title_bottom(Line::from(vec![
             Span::styled(
                 " Space",
@@ -452,7 +458,7 @@ pub fn render_process_tree(
         let tree_prefix = build_tree_prefix(node);
 
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
-        let tagged = is_tagged(proc.pid);
+        let tagged = table.is_tagged(proc.pid);
 
         Row::new(vec![
             Cell::from(if tagged {
@@ -633,15 +639,14 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let tagged: std::collections::HashSet<u32> = [42].into();
+        let mut table = ProcessTableState::default();
+        table.toggle_tag_process(&procs[0]);
         let mut state = ProcessTreeState::default();
         let backend = ratatui::backend::TestBackend::new(80, 8);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal
             .draw(|frame| {
-                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &|pid| {
-                    tagged.contains(&pid)
-                });
+                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
             })
             .unwrap();
         let buf = terminal.backend().buffer();

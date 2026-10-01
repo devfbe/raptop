@@ -628,36 +628,36 @@ impl App {
             return;
         }
 
-        // If filter mode is active in process table, route keys there
+        // Typing a filter: every key but Ctrl+C/Ctrl+Z goes into it. Enter
+        // keeps the filter, Esc throws it away — neither leaves the user stuck.
         if self.process_state.filter_active {
-            match code {
-                KeyCode::Esc => {
-                    self.process_state.filter_active = false;
-                }
-                KeyCode::Enter => {
-                    self.process_state.filter_active = false;
-                }
-                KeyCode::Backspace => {
-                    self.process_state.filter.pop();
-                }
-                KeyCode::Char(c) => {
-                    self.process_state.filter.push(c);
-                }
-                _ => {}
-            }
+            edit_filter(
+                &mut self.process_state.filter,
+                &mut self.process_state.filter_active,
+                code,
+            );
             return;
         }
-
-        // If filter mode is active in connections view, route keys there
-        if self.view == View::Connections && !self.connections_state.filter.is_empty() {
-            // Connections filter is text-based; we handle it inline below
+        if self.connections_state.filter_active {
+            edit_filter(
+                &mut self.connections_state.filter,
+                &mut self.connections_state.filter_active,
+                code,
+            );
+            return;
         }
 
         match code {
             // ─── Quit ─────────────────────────────────────────
             KeyCode::Char('q') | KeyCode::Char('Q') => self.should_quit = true,
             KeyCode::Esc => {
-                if self.view == View::ProcessDetailView {
+                // An applied filter hides rows; Esc drops it before it does
+                // anything as drastic as leaving the view or quitting.
+                if self.view == View::Connections && !self.connections_state.filter.is_empty() {
+                    self.connections_state.filter.clear();
+                } else if self.shows_process_table() && !self.process_state.filter.is_empty() {
+                    self.process_state.filter.clear();
+                } else if self.view == View::ProcessDetailView {
                     // Return to the view we came from
                     self.set_view(self.previous_view.unwrap_or(View::Process));
                     self.selected_process_detail = None;
@@ -724,7 +724,7 @@ impl App {
 
             // ─── Signal dialog (F9 or x) ─────────────────────
             // htop's key for the same switch.
-            KeyCode::F(5) => self.tree_mode = !self.tree_mode,
+            KeyCode::F(5) if self.view == View::Process => self.tree_mode = !self.tree_mode,
 
             // Tagging: `v` marks the selected process and steps on, `V` clears.
             // htop uses Space for this, which here already means pause.
@@ -835,8 +835,11 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_next(),
                     DashboardPanel::Network => self.network_state.select_next(),
                 },
-                _ if self.in_tree() => self.process_tree_state.select_next(&self.tree_nodes),
-                _ => self.process_state.select_next(),
+                View::Process if self.tree_mode => {
+                    self.process_tree_state.select_next(&self.tree_nodes);
+                }
+                View::Process => self.process_state.select_next(),
+                _ => {}
             },
             KeyCode::Up | KeyCode::Char('k') => match self.view {
                 View::CgroupExplorer => self.cgroup_state.select_previous(),
@@ -850,8 +853,11 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.select_previous(),
                     DashboardPanel::Network => self.network_state.select_previous(),
                 },
-                _ if self.in_tree() => self.process_tree_state.select_prev(&self.tree_nodes),
-                _ => self.process_state.select_previous(),
+                View::Process if self.tree_mode => {
+                    self.process_tree_state.select_prev(&self.tree_nodes);
+                }
+                View::Process => self.process_state.select_previous(),
+                _ => {}
             },
             KeyCode::Home | KeyCode::Char('g') => match self.view {
                 View::CgroupExplorer => {
@@ -868,8 +874,11 @@ impl App {
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
                     DashboardPanel::Network => self.network_state.table_state.select(Some(0)),
                 },
-                _ if self.in_tree() => self.process_tree_state.select_index(0, &self.tree_nodes),
-                _ => self.process_state.select_first(),
+                View::Process if self.tree_mode => {
+                    self.process_tree_state.select_index(0, &self.tree_nodes);
+                }
+                View::Process => self.process_state.select_first(),
+                _ => {}
             },
             KeyCode::End | KeyCode::Char('G') => match self.view {
                 View::CgroupExplorer => {
@@ -927,10 +936,12 @@ impl App {
                         }
                     }
                 },
-                _ if self.in_tree() => self
-                    .process_tree_state
-                    .select_index(usize::MAX, &self.tree_nodes),
-                _ => self.process_state.select_last(),
+                View::Process if self.tree_mode => {
+                    self.process_tree_state
+                        .select_index(usize::MAX, &self.tree_nodes);
+                }
+                View::Process => self.process_state.select_last(),
+                _ => {}
             },
 
             // ─── Horizontal scroll: Left/Right ───────────────
@@ -1027,9 +1038,15 @@ impl App {
             }
 
             // ─── Process sorting ──────────────────────────────
-            KeyCode::Char('<') | KeyCode::Char(',') => self.process_state.prev_sort_field(),
-            KeyCode::Char('>') | KeyCode::Char('.') => self.process_state.next_sort_field(),
-            KeyCode::Char('r') => self.process_state.toggle_sort_direction(),
+            KeyCode::Char('<') | KeyCode::Char(',') if self.is_process_view() => {
+                self.process_state.prev_sort_field();
+            }
+            KeyCode::Char('>') | KeyCode::Char('.') if self.is_process_view() => {
+                self.process_state.next_sort_field();
+            }
+            KeyCode::Char('r') if self.is_process_view() => {
+                self.process_state.toggle_sort_direction();
+            }
 
             // ─── Direct sort-by-column shortcuts ─────────────
             // Active in Process and Dashboard views.
@@ -1069,9 +1086,14 @@ impl App {
                 self.process_state.set_sort_field(ProcessSortField::CpuTime);
             }
 
-            // ─── Process filtering ────────────────────────────
-            KeyCode::Char('/') => {
+            // ─── Filtering ────────────────────────────────────
+            // Only where a table shows the filter prompt — elsewhere the
+            // keys typed next would vanish into an invisible text field.
+            KeyCode::Char('/') if self.is_process_view() => {
                 self.process_state.filter_active = true;
+            }
+            KeyCode::Char('/') if self.view == View::Connections => {
+                self.connections_state.filter_active = true;
             }
 
             // ─── Refresh rate ─────────────────────────────────
@@ -1345,6 +1367,15 @@ impl App {
             || ((matches!(self.view, View::Dashboard | View::Dashboard2)
                 || self.view == View::Dashboard2)
                 && self.focused_panel == DashboardPanel::Process)
+    }
+
+    /// Whether the current view draws the process table (or tree), and so
+    /// shows the process filter.
+    fn shows_process_table(&self) -> bool {
+        matches!(
+            self.view,
+            View::Dashboard | View::Dashboard2 | View::Process
+        )
     }
 
     /// Handle key events when the settings overlay is visible.
@@ -2015,7 +2046,7 @@ impl App {
                 &self.theme,
                 &sorted_procs,
                 &mut self.process_tree_state,
-                &|pid| self.process_state.is_tagged(pid),
+                &self.process_state,
             );
             return;
         }
@@ -2476,6 +2507,23 @@ fn group_container_processes(
         }
     }
     grouped
+}
+
+/// Apply a key to a filter being typed. Enter keeps the text, Esc drops it;
+/// both leave filter mode.
+fn edit_filter(filter: &mut String, active: &mut bool, code: KeyCode) {
+    match code {
+        KeyCode::Esc => {
+            filter.clear();
+            *active = false;
+        }
+        KeyCode::Enter => *active = false,
+        KeyCode::Backspace => {
+            filter.pop();
+        }
+        KeyCode::Char(c) => filter.push(c),
+        _ => {}
+    }
 }
 
 /// Height of a bordered list panel showing `rows` items (border + header +
@@ -4203,6 +4251,160 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "draw panicked for: {failures:#?}");
+    }
+
+    #[test]
+    fn test_slash_does_not_enter_filter_mode_in_views_without_a_prompt() {
+        for view in [
+            View::Cpu,
+            View::Memory,
+            View::Health,
+            View::System,
+            View::Disk,
+        ] {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.set_view(view);
+            app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+            assert!(!app.process_state.filter_active, "{view:?}");
+            // Keys keep working: 3 switches views, q quits.
+            app.handle_key(KeyCode::Char('3'), KeyModifiers::NONE);
+            assert_eq!(app.view, View::Memory, "{view:?}");
+            app.handle_key(KeyCode::Char('q'), KeyModifiers::NONE);
+            assert!(app.should_quit, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn test_slash_on_dashboard_filters_only_with_the_process_panel_focused() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.focused_panel = DashboardPanel::Disk;
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(!app.process_state.filter_active);
+        app.focused_panel = DashboardPanel::Process;
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(app.process_state.filter_active);
+    }
+
+    #[test]
+    fn test_connections_filter_has_a_visible_prompt_and_filters() {
+        use raptop_core::models::NetConnection;
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Connections);
+        app.snapshot.connections = vec![
+            NetConnection {
+                local_port: 443,
+                process_name: Some("nginx".into()),
+                ..Default::default()
+            },
+            NetConnection {
+                local_port: 22,
+                process_name: Some("sshd".into()),
+                ..Default::default()
+            },
+        ];
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        assert!(app.connections_state.filter_active);
+        assert!(!app.process_state.filter_active);
+        for c in "nginx".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        assert_eq!(app.connections_state.filter, "nginx");
+        assert_eq!(app.process_state.filter, "");
+
+        let backend = ratatui::backend::TestBackend::new(140, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("nginx"), "the filter text is shown");
+        assert!(text.contains("FILTER"), "the prompt is shown");
+        assert_eq!(app.connections_state.visible_count, 1);
+
+        // Enter keeps the filter, so `q` quits again afterwards.
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!app.connections_state.filter_active);
+        assert_eq!(app.connections_state.filter, "nginx");
+    }
+
+    #[test]
+    fn test_esc_in_filter_mode_clears_the_filter_and_does_not_quit() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.process_state.filter_active);
+        assert_eq!(app.process_state.filter, "", "Esc cancels the filter");
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn test_esc_clears_an_applied_filter_before_quitting() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.process_state.filter = "nginx".into();
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.process_state.filter, "");
+        assert!(!app.should_quit, "the first Esc only drops the filter");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_esc_clears_the_connections_filter_before_leaving_the_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Connections);
+        app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Connections);
+        assert_eq!(app.connections_state.filter, "");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Dashboard);
+    }
+
+    #[test]
+    fn test_f5_only_switches_the_tree_in_the_process_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Cpu);
+        app.handle_key(KeyCode::F(5), KeyModifiers::NONE);
+        assert!(
+            !app.tree_mode,
+            "F5 on the CPU view must not flip a hidden mode"
+        );
+    }
+
+    #[test]
+    fn test_process_sort_keys_do_nothing_in_unrelated_views() {
+        for view in [View::Cpu, View::Memory, View::Health, View::System] {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.set_view(view);
+            let field = app.process_state.sort_field;
+            let direction = app.process_state.sort_direction;
+            for key in ['r', '<', '>', ',', '.'] {
+                app.handle_key(KeyCode::Char(key), KeyModifiers::NONE);
+            }
+            assert_eq!(app.process_state.sort_field, field, "{view:?}");
+            assert_eq!(app.process_state.sort_direction, direction, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn test_navigation_keys_leave_the_hidden_process_table_alone() {
+        for view in [View::Cpu, View::Memory, View::Health, View::System] {
+            let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.snapshot.processes =
+                vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
+            app.process_state.visible_count = 2;
+            app.set_view(view);
+            for key in [KeyCode::Down, KeyCode::Up, KeyCode::End, KeyCode::Home] {
+                app.handle_key(key, KeyModifiers::NONE);
+            }
+            assert_eq!(app.process_state.table_state.selected(), None, "{view:?}");
+        }
     }
 
     #[test]

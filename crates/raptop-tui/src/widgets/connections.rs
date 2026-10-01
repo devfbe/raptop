@@ -32,6 +32,7 @@
 //! - **s** — cycle sort field (Proto → State → LocalPort → RemotePort → RxQ → TxQ → PID)
 //! - **r** — toggle sort direction
 //! - **l/L** — toggle LISTEN-only filter
+//! - **/** — filter by address, port or process name (Enter keeps, Esc clears)
 //!
 //! ## Where it's used
 //!
@@ -47,7 +48,10 @@ use ratatui::{
 
 use raptop_core::models::{NetConnection, NetState};
 
-use crate::{theme::Theme, widgets::key_hints::hint_line};
+use crate::{
+    theme::Theme,
+    widgets::{key_hints::hint_line, process::filter_spans},
+};
 
 /// Total number of columns in the connections table.
 const CONNECTIONS_COLUMN_COUNT: usize = 10;
@@ -109,6 +113,8 @@ pub struct ConnectionsState {
     pub filter_listen_only: bool,
     /// Text filter for process name / address.
     pub filter: String,
+    /// Whether the filter text is being typed (`/` was pressed).
+    pub filter_active: bool,
     /// Current sort field.
     pub sort_field: ConnectionsSortField,
     /// Sort ascending (true) or descending (false).
@@ -127,6 +133,7 @@ impl Default for ConnectionsState {
             visible_count: 0,
             filter_listen_only: false,
             filter: String::new(),
+            filter_active: false,
             sort_field: ConnectionsSortField::default(),
             sort_ascending: true,
             column_offset: 0,
@@ -273,28 +280,32 @@ pub fn render_connections(
     // Sort indicator in title
     let arrow = if state.sort_ascending { "▲" } else { "▼" };
 
+    let mut title_spans = vec![
+        Span::styled(
+            " 🔌 Connections ",
+            Style::default()
+                .fg(theme.title)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("({}) ", sorted.len()),
+            Style::default().fg(theme.fg_dim),
+        ),
+        Span::styled(
+            format!("[{}{}] ", arrow, state.sort_field.label()),
+            Style::default().fg(theme.fg_dim),
+        ),
+    ];
+    if state.filter_listen_only {
+        title_spans.push(Span::styled(
+            "[LISTEN only] ",
+            Style::default().fg(theme.alert_warning),
+        ));
+    }
+    title_spans.extend(filter_spans(theme, &state.filter, state.filter_active));
+
     let block = Block::default()
-        .title(Line::from(vec![
-            Span::styled(
-                " 🔌 Connections ",
-                Style::default()
-                    .fg(theme.title)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("({}) ", sorted.len()),
-                Style::default().fg(theme.fg_dim),
-            ),
-            Span::styled(
-                format!("[{}{}] ", arrow, state.sort_field.label()),
-                Style::default().fg(theme.fg_dim),
-            ),
-            if state.filter_listen_only {
-                Span::styled("[LISTEN only] ", Style::default().fg(theme.alert_warning))
-            } else {
-                Span::styled("", Style::default())
-            },
-        ]))
+        .title(Line::from(title_spans))
         .title_bottom(hint_line(
             theme,
             &[

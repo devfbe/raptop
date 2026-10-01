@@ -20,7 +20,7 @@ expression: output
                         ║         E  │  Export snapshot (JSON or CSV)                    r  │  Toggle sort direction (Net/Disk/Conn)   ║
                         ║                                                                                                              ║
                         ║  ── Views ──                                            ── Filtering & Signals ──                            ║
-                        ║         1  │  Dashboard (all panels)                           /  │  Enter filter mode (processes)           ║
+                        ║         1  │  Dashboard (all panels)                           /  │  Filter processes, connections           ║
                         ║         !  │  Dashboard 2 (alternative layout)                 H  │  Show/hide a process's own threads       ║
                         ║         2  │  CPU detailed view                                I  │  CPU%: per core ↔ share of all cores     ║
                         ║         3  │  Memory detailed view                            F5  │  Process view: table ↔ tree              ║

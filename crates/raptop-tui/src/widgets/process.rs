@@ -367,6 +367,30 @@ impl ProcessTableState {
     }
 }
 
+/// Title spans showing a table's text filter, and a prompt while it is
+/// being typed. Empty when there is neither.
+pub(crate) fn filter_spans(theme: &Theme, filter: &str, active: bool) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    if !filter.is_empty() || active {
+        spans.push(Span::styled("Filter: ", Style::default().fg(theme.fg_dim)));
+        spans.push(Span::styled(
+            format!("\"{filter}\" "),
+            Style::default()
+                .fg(theme.alert_warning)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if active {
+        spans.push(Span::styled(
+            "[FILTER: Enter keeps, Esc clears] ",
+            Style::default()
+                .fg(theme.alert_warning)
+                .add_modifier(Modifier::BOLD | Modifier::SLOW_BLINK),
+        ));
+    }
+    spans
+}
+
 /// 📋 Render the process table.
 ///
 /// The `processes` slice should already be sorted and filtered.
@@ -451,24 +475,7 @@ pub fn render_processes(
         ));
     }
 
-    if !state.filter.is_empty() {
-        title_spans.push(Span::styled("Filter: ", Style::default().fg(theme.fg_dim)));
-        title_spans.push(Span::styled(
-            format!("\"{}\" ", state.filter),
-            Style::default()
-                .fg(theme.alert_warning)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    if state.filter_active {
-        title_spans.push(Span::styled(
-            "[FILTER MODE] ",
-            Style::default()
-                .fg(theme.alert_warning)
-                .add_modifier(Modifier::BOLD | Modifier::SLOW_BLINK),
-        ));
-    }
+    title_spans.extend(filter_spans(theme, &state.filter, state.filter_active));
 
     let sort_hint = Line::from(vec![
         Span::styled(" Sort: ", Style::default().fg(theme.fg_dim)),

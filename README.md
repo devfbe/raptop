@@ -112,7 +112,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `q` / `Q` | Quit |
 | `Ctrl+C` | Force quit (also from inside dialogs and text fields) |
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes) |
-| `Esc` | Close overlay / exit detail view / quit |
+| `Esc` | Close overlay / clear the filter / exit detail view / quit |
 | `?` / `F1` | Toggle help overlay |
 | `F2` | Open settings overlay |
 | `F3` | Cycle theme forward |
@@ -149,7 +149,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | `k` / `Up` | Select previous process |
 | `g` / `Home` | Jump to first |
 | `G` / `End` | Jump to last |
-| `/` | Enter filter mode (regex search) |
+| `/` | Filter by name, command, user or PID (Enter keeps it, Esc clears it) |
 | `H` | Show/hide threads (a process's own tasks) |
 | `I` | CPU% per core ↔ as a share of all cores |
 | `F5` | Switch the process view between table and tree |
@@ -182,6 +182,7 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | Key | Action |
 |-----|--------|
 | `l` / `L` | Toggle listen-only filter |
+| `/` | Filter by address, port or process name |
 
 ### Themes
 
