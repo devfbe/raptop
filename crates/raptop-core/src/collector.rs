@@ -2035,7 +2035,9 @@ fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
         let addr = match proto {
             NetProtocol::Tcp | NetProtocol::Udp => {
                 if let Ok(n) = u32::from_str_radix(addr_hex, 16) {
-                    let bytes = n.to_le_bytes();
+                    // The kernel prints the address as a host-order word,
+                    // so its memory layout is the native byte order.
+                    let bytes = n.to_ne_bytes();
                     format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3])
                 } else {
                     addr_hex.to_string()
@@ -2054,7 +2056,7 @@ fn parse_hex_addr_from_str(hex: &str, proto: NetProtocol) -> (String, u16) {
                         let Ok(n) = u32::from_str_radix(group, 16) else {
                             break;
                         };
-                        octets[word * 4..(word + 1) * 4].copy_from_slice(&n.to_le_bytes());
+                        octets[word * 4..(word + 1) * 4].copy_from_slice(&n.to_ne_bytes());
                         parsed_words += 1;
                     }
                 }
@@ -2538,7 +2540,24 @@ Inter-|   Receive                                                |  Transmit
         assert!(map.is_empty());
     }
 
+    /// How the kernel prints an IPv4 address in `/proc/net/tcp`: its bytes
+    /// read as one host-order word.
+    fn proc_ipv4(octets: [u8; 4]) -> String {
+        format!("{:08X}", u32::from_ne_bytes(octets))
+    }
+
     #[test]
+    fn test_parse_hex_addr_ipv4_in_host_byte_order() {
+        // Little- and big-endian kernels print 127.0.0.1 differently
+        // (0100007F vs 7F000001); either way it must come out right.
+        let hex = format!("{}:0050", proc_ipv4([192, 168, 1, 20]));
+        let (addr, port) = parse_hex_addr_from_str(&hex, NetProtocol::Tcp);
+        assert_eq!(addr, "192.168.1.20");
+        assert_eq!(port, 80);
+    }
+
+    #[test]
+    #[cfg(target_endian = "little")]
     fn test_parse_hex_addr_ipv4() {
         // 127.0.0.1:8080 = 0100007F:1F90
         let (addr, port) = parse_hex_addr_from_str("0100007F:1F90", NetProtocol::Tcp);
@@ -2578,6 +2597,7 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    #[cfg(target_endian = "little")] // fixture as a little-endian kernel prints it
     fn test_parse_hex_addr_ipv6_loopback() {
         // ::1 in /proc/net/tcp6 format
         let (addr, port) =
@@ -2588,6 +2608,7 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    #[cfg(target_endian = "little")] // fixture as a little-endian kernel prints it
     fn test_parse_hex_addr_ipv6_compressed() {
         // ::1 must render RFC 5952 style, not as eight zero-padded groups.
         let (addr, _) =
@@ -2604,6 +2625,7 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    #[cfg(target_endian = "little")] // fixture as a little-endian kernel prints it
     fn test_parse_hex_addr_ipv6_mapped_v4_shown_as_v4() {
         // ::ffff:127.0.0.1 — a v4-mapped socket should read as the v4 address.
         let (addr, _) =
@@ -2627,6 +2649,7 @@ Inter-|   Receive                                                |  Transmit
     }
 
     #[test]
+    #[cfg(target_endian = "little")] // fixture as a little-endian kernel prints it
     fn test_parse_proc_net_line_tcp() {
         let line = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000   1000        0 12345 1 0000000000000000 100 0 0 10 0";
         let inode_map = std::collections::HashMap::from([(12345u64, (42u32, "myapp".to_string()))]);
