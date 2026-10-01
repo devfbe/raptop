@@ -14,23 +14,25 @@
 
 mod cgroup;
 mod containers;
+mod disks;
 
 use std::collections::VecDeque;
 
-use sysinfo::{Components, Disks, Networks, System, Users};
+use sysinfo::{Components, Networks, System, Users};
 
 use crate::sanitize::{sanitize_display, sanitize_string};
 
 use containers::ContainerTracker;
 pub use containers::DEFAULT_DOCKER_SOCKET;
+use disks::DiskTracker;
+pub use disks::{compute_disk_io_rate, normalize_disk_name};
 
 use crate::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, CoreTopology, CoreType,
-    CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology, DiskKind, DiskSnapshot, FanSnapshot,
-    LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection,
-    NetProtocol, NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine,
-    PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot,
-    ThrottleSnapshot,
+    CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology, DiskSnapshot, FanSnapshot, LoadAverage,
+    MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
+    NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
+    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
 };
 
 /// Default number of historical data points to retain.
@@ -53,7 +55,8 @@ const DEFAULT_HISTORY_DEPTH: usize = 300;
 pub struct SystemCollector {
     sys: System,
     networks: Networks,
-    disks: Disks,
+    /// Mounted file systems: I/O counters and drive details.
+    disks: DiskTracker,
     components: Components,
     users: Users,
 
@@ -103,10 +106,6 @@ pub struct SystemCollector {
     /// Previous `/proc/stat` global (aggregate "cpu" line) raw counters.
     prev_global_cpu_times: CpuTimes,
 
-    /// Previous disk I/O counters (sectors_read, sectors_written) for delta computation.
-    /// Keys are `(major, minor)` device numbers from `/proc/diskstats`.
-    prev_disk_io: std::collections::HashMap<(u32, u32), (u64, u64)>,
-
     /// Previous package throttle event count for detecting active throttling.
     prev_package_throttle_count: u64,
 
@@ -118,73 +117,6 @@ pub struct SystemCollector {
 
     /// Maximum number of historical data points to retain.
     history_depth: usize,
-}
-
-/// Normalize a disk device name to its basename.
-///
-/// sysinfo may return full paths like `/dev/sda1` while `/proc/diskstats`
-/// uses bare names like `sda1`. This function strips any directory prefix
-/// to ensure consistent HashMap key matching.
-///
-/// # Examples
-///
-/// ```
-/// use raptop_core::collector::normalize_disk_name;
-///
-/// assert_eq!(normalize_disk_name("/dev/sda1"), "sda1");
-/// assert_eq!(normalize_disk_name("nvme0n1p1"), "nvme0n1p1");
-/// assert_eq!(normalize_disk_name("/dev/mapper/vg0-lv0"), "vg0-lv0");
-/// ```
-pub fn normalize_disk_name(name: &str) -> String {
-    name.rsplit('/').next().unwrap_or(name).to_string()
-}
-
-/// Compute disk I/O throughput in bytes/sec from sector counters.
-///
-/// Given current and previous cumulative sector counts from `/proc/diskstats`,
-/// computes the delta, converts from 512-byte sectors to bytes, and divides
-/// by the elapsed time to produce a true per-second rate.
-///
-/// Returns `(read_bytes_per_sec, write_bytes_per_sec)`.
-///
-/// # First-tick behaviour
-///
-/// When `prev` is `None` (first refresh), the function returns `(0, 0)` to
-/// avoid an artificial spike from the full cumulative counter value.
-///
-/// # Examples
-///
-/// ```
-/// use raptop_core::collector::compute_disk_io_rate;
-///
-/// // 1000 sectors read in 2 seconds → 256000 bytes/sec
-/// let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 400)), 2.0);
-/// assert_eq!(r, 256_000); // (2000−1000) × 512 / 2
-/// assert_eq!(w, 25_600);  // (500−400) × 512 / 2
-/// ```
-pub fn compute_disk_io_rate(
-    sectors_read: u64,
-    sectors_written: u64,
-    prev: Option<(u64, u64)>,
-    elapsed_secs: f64,
-) -> (u64, u64) {
-    let (prev_read, prev_written) = match prev {
-        // First tick: no previous data, return zero to avoid spike.
-        None => return (0, 0),
-        Some(p) => p,
-    };
-
-    let read_delta_bytes = sectors_read.saturating_sub(prev_read) * 512;
-    let write_delta_bytes = sectors_written.saturating_sub(prev_written) * 512;
-
-    if elapsed_secs > 0.0 {
-        (
-            (read_delta_bytes as f64 / elapsed_secs) as u64,
-            (write_delta_bytes as f64 / elapsed_secs) as u64,
-        )
-    } else {
-        (read_delta_bytes, write_delta_bytes)
-    }
 }
 
 impl SystemCollector {
@@ -200,14 +132,13 @@ impl SystemCollector {
         sys.refresh_all();
 
         let networks = Networks::new_with_refreshed_list();
-        let disks = Disks::new_with_refreshed_list();
         let components = Components::new_with_refreshed_list();
         let users = Users::new_with_refreshed_list();
 
         Self {
             sys,
             networks,
-            disks,
+            disks: DiskTracker::default(),
             components,
             users,
             system_info: None,
@@ -228,7 +159,6 @@ impl SystemCollector {
             global_steal_history: VecDeque::with_capacity(history_depth),
             prev_cpu_times: Vec::new(),
             prev_global_cpu_times: CpuTimes::default(),
-            prev_disk_io: std::collections::HashMap::new(),
             prev_package_throttle_count: 0,
             containers: ContainerTracker::new(),
             last_refresh: std::time::Instant::now(),
@@ -247,7 +177,6 @@ impl SystemCollector {
 
         self.sys.refresh_all();
         self.networks.refresh(true);
-        self.disks.refresh(true);
         self.components.refresh(true);
 
         let system_info = self.collect_system_info();
@@ -259,7 +188,7 @@ impl SystemCollector {
 
         let cpu = self.collect_cpu();
         let memory = self.collect_memory();
-        let disks = self.collect_disks(elapsed_secs);
+        let disks = self.disks.collect(elapsed_secs);
         let networks = self.collect_networks(elapsed_secs);
         let processes = self.collect_processes();
         let sensors = self.collect_sensors();
@@ -812,108 +741,6 @@ impl SystemCollector {
             zram_total_bytes,
             zram_used_bytes,
             zram_mem_bytes,
-        }
-    }
-
-    fn collect_disks(&mut self, elapsed_secs: f64) -> Vec<DiskSnapshot> {
-        let current_stats = Self::parse_proc_diskstats();
-        let mountinfo = Self::parse_mountinfo();
-
-        let snapshots: Vec<DiskSnapshot> = self
-            .disks
-            .iter()
-            .map(|disk| {
-                let kind = match disk.kind() {
-                    sysinfo::DiskKind::SSD => DiskKind::Ssd,
-                    sysinfo::DiskKind::HDD => DiskKind::Hdd,
-                    _ => DiskKind::Unknown,
-                };
-                let disk_name = disk.name().to_string_lossy().to_string();
-                let mount_point = disk.mount_point().to_string_lossy().to_string();
-
-                // Collect inode stats via statvfs.
-                let (inodes_total, inodes_free) = Self::collect_inodes(&mount_point);
-
-                // Resolve the block device via mount point → major:minor → diskstats.
-                let dev_id = mountinfo.get(mount_point.as_str()).copied();
-
-                let (read_bytes_per_sec, write_bytes_per_sec) = if let Some(id) = dev_id {
-                    if let Some(&(sectors_read, sectors_written)) = current_stats.get(&id) {
-                        compute_disk_io_rate(
-                            sectors_read,
-                            sectors_written,
-                            self.prev_disk_io.get(&id).copied(),
-                            elapsed_secs,
-                        )
-                    } else {
-                        (0, 0)
-                    }
-                } else {
-                    (0, 0)
-                };
-
-                DiskSnapshot {
-                    name: sanitize_string(disk_name),
-                    mount_point: sanitize_string(mount_point),
-                    extra_mounts: Vec::new(),
-                    fs_type: sanitize_display(&disk.file_system().to_string_lossy()).into_owned(),
-                    kind,
-                    is_removable: disk.is_removable(),
-                    total_bytes: disk.total_space(),
-                    available_bytes: disk.available_space(),
-                    read_bytes_per_sec,
-                    write_bytes_per_sec,
-                    inodes_total,
-                    inodes_free,
-                }
-            })
-            .collect();
-
-        // Update prev_disk_io with current sector counts keyed by (major, minor).
-        for (dev_id, sectors) in &current_stats {
-            self.prev_disk_io.insert(*dev_id, *sectors);
-        }
-
-        merge_duplicate_devices(snapshots)
-    }
-
-    /// Parse `/proc/diskstats` to get cumulative sector read/write counts.
-    ///
-    /// Returns a map of `(major, minor) → (sectors_read, sectors_written)`.
-    /// Each sector is 512 bytes. Keyed by device numbers so we can match
-    /// against `/proc/self/mountinfo` regardless of device-mapper names.
-    fn parse_proc_diskstats() -> std::collections::HashMap<(u32, u32), (u64, u64)> {
-        let content = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
-        parse_proc_diskstats_from_str(&content)
-    }
-
-    /// Parse `/proc/self/mountinfo` to build a map of `mount_point → (major, minor)`.
-    ///
-    /// Format per line (space-separated, variable fields):
-    /// ```text
-    /// mount_id parent_id major:minor root mount_point options ... - fs_type source options
-    /// ```
-    /// Field index 2 is `major:minor`, field index 4 is the mount point.
-    fn parse_mountinfo() -> std::collections::HashMap<String, (u32, u32)> {
-        let content = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        parse_mountinfo_from_str(&content)
-    }
-
-    /// Collect inode statistics for a mount point via `libc::statvfs`.
-    ///
-    /// Returns `(inodes_total, inodes_free)`. Falls back to `(0, 0)` on error.
-    fn collect_inodes(mount_point: &str) -> (u64, u64) {
-        use std::ffi::CString;
-        let Ok(c_path) = CString::new(mount_point.as_bytes()) else {
-            return (0, 0);
-        };
-        unsafe {
-            let mut buf: libc::statvfs = std::mem::zeroed();
-            if libc::statvfs(c_path.as_ptr(), &mut buf) == 0 {
-                (buf.f_files as u64, buf.f_ffree as u64)
-            } else {
-                (0, 0)
-            }
         }
     }
 
@@ -2164,43 +1991,6 @@ fn parse_proc_swaps_from_str(content: &str) -> (u64, u64) {
     (zram_total, zram_used)
 }
 
-/// Parse `/proc/diskstats` content into `(major, minor) → (sectors_read, sectors_written)`.
-fn parse_proc_diskstats_from_str(
-    content: &str,
-) -> std::collections::HashMap<(u32, u32), (u64, u64)> {
-    let mut map = std::collections::HashMap::new();
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 10 {
-            continue;
-        }
-        let major: u32 = fields[0].parse().unwrap_or(0);
-        let minor: u32 = fields[1].parse().unwrap_or(0);
-        let sectors_read: u64 = fields[5].parse().unwrap_or(0);
-        let sectors_written: u64 = fields[9].parse().unwrap_or(0);
-        map.insert((major, minor), (sectors_read, sectors_written));
-    }
-    map
-}
-
-/// Parse `/proc/self/mountinfo` content into `mount_point → (major, minor)`.
-fn parse_mountinfo_from_str(content: &str) -> std::collections::HashMap<String, (u32, u32)> {
-    let mut map = std::collections::HashMap::new();
-    for line in content.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 5 {
-            continue;
-        }
-        let mount_point = fields[4].to_string();
-        if let Some((maj_str, min_str)) = fields[2].split_once(':') {
-            let major: u32 = maj_str.parse().unwrap_or(0);
-            let minor: u32 = min_str.parse().unwrap_or(0);
-            map.insert(mount_point, (major, minor));
-        }
-    }
-    map
-}
-
 /// Parse `/proc/net/dev` content into `interface → (rx_drops, tx_drops)`.
 fn parse_proc_net_dev_from_str(content: &str) -> std::collections::HashMap<String, (u64, u64)> {
     let mut map = std::collections::HashMap::new();
@@ -2218,50 +2008,6 @@ fn parse_proc_net_dev_from_str(content: &str) -> std::collections::HashMap<Strin
         }
     }
     map
-}
-
-/// Collapse repeated entries for one device into a single row.
-///
-/// A bind mount, a btrfs subvolume or a `/nix/store` mount makes the kernel
-/// report the same filesystem several times, with identical size and usage. As
-/// separate rows they read as separate disks and push real devices out of the
-/// panel, so they are merged: the shortest mount path wins as the primary one
-/// (`/` rather than `/var/lib/systemd/coredump`) and the rest are recorded in
-/// `extra_mounts`.
-///
-/// Devices are matched by name and size — two distinct disks that happen to
-/// share a name would have to share their capacity too, which real devices
-/// do not. Pseudo filesystems reporting no size at all (`envfs`, `tmpfs`
-/// helpers) are left alone, since they legitimately appear many times.
-fn merge_duplicate_devices(disks: Vec<DiskSnapshot>) -> Vec<DiskSnapshot> {
-    let mut merged: Vec<DiskSnapshot> = Vec::with_capacity(disks.len());
-
-    for disk in disks {
-        let duplicate = if disk.total_bytes > 0 {
-            merged.iter_mut().find(|existing| {
-                existing.name == disk.name && existing.total_bytes == disk.total_bytes
-            })
-        } else {
-            None
-        };
-
-        match duplicate {
-            Some(existing) => {
-                // Keep the shallowest mount point as the one worth showing.
-                if disk.mount_point.matches('/').count() < existing.mount_point.matches('/').count()
-                {
-                    let demoted = std::mem::replace(&mut existing.mount_point, disk.mount_point);
-                    existing.extra_mounts.push(demoted);
-                } else {
-                    existing.extra_mounts.push(disk.mount_point);
-                }
-                existing.extra_mounts.sort();
-            }
-            None => merged.push(disk),
-        }
-    }
-
-    merged
 }
 
 /// Aggregate the lines of a `/proc/PID/maps` file into memory regions and
@@ -2544,88 +2290,6 @@ mod tests {
         assert!(json.is_ok());
     }
 
-    // ─── Disk I/O rate regression tests ──────────────────────────────
-    //
-    // These tests cover three bugs that caused read/write columns to
-    // always show "0 B":
-    //   1. Key mismatch: sysinfo returns "/dev/sda1" but /proc/diskstats
-    //      uses "sda1". Without basename normalization, the prev_disk_io
-    //      lookup always missed.
-    //   2. Missing time division: deltas were raw bytes-since-last-tick,
-    //      not bytes/sec. A 2-second refresh interval would halve the
-    //      displayed rate.
-    //   3. First-tick spike: without special-casing the first tick (no
-    //      previous data), the full cumulative counter leaked through.
-
-    #[test]
-    fn test_normalize_disk_name_strips_dev_prefix() {
-        assert_eq!(normalize_disk_name("/dev/sda1"), "sda1");
-        assert_eq!(normalize_disk_name("/dev/nvme0n1p1"), "nvme0n1p1");
-        assert_eq!(normalize_disk_name("/dev/mapper/vg0-root"), "vg0-root");
-    }
-
-    #[test]
-    fn test_normalize_disk_name_bare_name_unchanged() {
-        assert_eq!(normalize_disk_name("sda1"), "sda1");
-        assert_eq!(normalize_disk_name("dm-0"), "dm-0");
-    }
-
-    #[test]
-    fn test_normalize_disk_name_empty_string() {
-        assert_eq!(normalize_disk_name(""), "");
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_basic_delta() {
-        // 1000 sector delta over 1 second → 512000 bytes/sec
-        let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 200)), 1.0);
-        assert_eq!(r, 512_000); // (2000−1000) × 512
-        assert_eq!(w, 153_600); // (500−200) × 512
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_divides_by_elapsed_time() {
-        // Same delta as above but over 2 seconds → half the rate.
-        // This was the bug: without division, the rate was 2× too high
-        // at a 2-second refresh interval (or N× at N seconds).
-        let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 200)), 2.0);
-        assert_eq!(r, 256_000); // (1000 × 512) / 2
-        assert_eq!(w, 76_800); // (300 × 512) / 2
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_first_tick_returns_zero() {
-        // First tick (prev = None): must return (0, 0) to avoid spike
-        // from the full cumulative sector count.
-        let (r, w) = compute_disk_io_rate(999_999, 888_888, None, 1.0);
-        assert_eq!(r, 0);
-        assert_eq!(w, 0);
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_zero_elapsed_returns_raw_delta() {
-        // Edge case: zero elapsed time → return raw byte delta (no division).
-        let (r, w) = compute_disk_io_rate(200, 100, Some((100, 50)), 0.0);
-        assert_eq!(r, 51_200); // 100 × 512
-        assert_eq!(w, 25_600); // 50 × 512
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_counter_wrap_saturates() {
-        // If counter wraps (current < prev), saturating_sub gives 0.
-        let (r, w) = compute_disk_io_rate(50, 30, Some((100, 80)), 1.0);
-        assert_eq!(r, 0);
-        assert_eq!(w, 0);
-    }
-
-    #[test]
-    fn test_compute_disk_io_rate_no_activity() {
-        // No sectors changed → zero rate.
-        let (r, w) = compute_disk_io_rate(1000, 500, Some((1000, 500)), 1.0);
-        assert_eq!(r, 0);
-        assert_eq!(w, 0);
-    }
-
     // ─── CPU topology helper tests ───────────────────────────────────
 
     #[test]
@@ -2738,26 +2402,6 @@ mod tests {
         // Should not panic on empty input.
         SystemCollector::detect_core_types(&mut cores);
         assert!(cores.is_empty());
-    }
-
-    #[test]
-    fn test_prev_disk_io_uses_major_minor_key() {
-        // Simulates the scenario that caused the original bug:
-        // sysinfo reports "/dev/mapper/data-home" but /proc/diskstats has "dm-1".
-        // By using (major, minor) device numbers instead of names, the lookup
-        // succeeds regardless of name differences.
-        use std::collections::HashMap;
-
-        // dm-1 has major 254, minor 1 in /proc/diskstats
-        let dev_id: (u32, u32) = (254, 1);
-
-        // Simulate prev_disk_io keyed by (major, minor).
-        let mut prev_disk_io: HashMap<(u32, u32), (u64, u64)> = HashMap::new();
-        prev_disk_io.insert(dev_id, (1000, 500));
-
-        // The lookup by device number works regardless of device name.
-        assert!(prev_disk_io.contains_key(&dev_id));
-        assert_eq!(prev_disk_io[&dev_id], (1000, 500));
     }
 
     #[test]
@@ -2957,47 +2601,6 @@ Filename                Type        Size       Used    Priority
     }
 
     #[test]
-    fn test_parse_proc_diskstats_basic() {
-        let input = "\
-   8       0 sda 1000 0 2000 100 500 0 3000 200 0 300 300 0 0 0 0 0 0
-   8       1 sda1 800 0 1600 80 400 0 2400 160 0 240 240 0 0 0 0 0 0
-";
-        let map = parse_proc_diskstats_from_str(input);
-        assert_eq!(map.get(&(8, 0)), Some(&(2000, 3000)));
-        assert_eq!(map.get(&(8, 1)), Some(&(1600, 2400)));
-    }
-
-    #[test]
-    fn test_parse_proc_diskstats_empty() {
-        let map = parse_proc_diskstats_from_str("");
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn test_parse_proc_diskstats_short_line_skipped() {
-        let input = "   8       0 sda 1 2 3\n";
-        let map = parse_proc_diskstats_from_str(input);
-        assert!(map.is_empty());
-    }
-
-    #[test]
-    fn test_parse_mountinfo_basic() {
-        let input = "\
-22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
-30 22 0:28 / /sys rw,nosuid - sysfs sysfs rw
-";
-        let map = parse_mountinfo_from_str(input);
-        assert_eq!(map.get("/"), Some(&(8, 1)));
-        assert_eq!(map.get("/sys"), Some(&(0, 28)));
-    }
-
-    #[test]
-    fn test_parse_mountinfo_empty() {
-        let map = parse_mountinfo_from_str("");
-        assert!(map.is_empty());
-    }
-
-    #[test]
     fn test_parse_proc_net_dev_basic() {
         let input = "\
 Inter-|   Receive                                                |  Transmit
@@ -3022,60 +2625,6 @@ Inter-|   Receive                                                |  Transmit
         let (addr, port) = parse_hex_addr_from_str("0100007F:1F90", NetProtocol::Tcp);
         assert_eq!(addr, "127.0.0.1");
         assert_eq!(port, 8080);
-    }
-
-    fn disk(name: &str, mount: &str, total: u64) -> DiskSnapshot {
-        DiskSnapshot {
-            name: name.to_string(),
-            mount_point: mount.to_string(),
-            total_bytes: total,
-            available_bytes: total / 2,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn test_merge_duplicate_devices_keeps_the_shallowest_mount() {
-        let merged = merge_duplicate_devices(vec![
-            disk("/dev/mapper/data", "/nix/store", 228),
-            disk("/dev/mapper/data", "/", 228),
-            disk("/dev/mapper/data", "/var/lib/systemd/coredump", 228),
-        ]);
-
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].mount_point, "/");
-        assert_eq!(
-            merged[0].extra_mounts,
-            vec!["/nix/store", "/var/lib/systemd/coredump"]
-        );
-    }
-
-    #[test]
-    fn test_merge_duplicate_devices_leaves_distinct_devices_alone() {
-        let merged = merge_duplicate_devices(vec![
-            disk("/dev/nvme0n1p1", "/efi", 511),
-            disk("/dev/mapper/data-home", "/home", 665),
-        ]);
-        assert_eq!(merged.len(), 2);
-        assert!(merged.iter().all(|d| d.extra_mounts.is_empty()));
-    }
-
-    #[test]
-    fn test_merge_duplicate_devices_keeps_same_name_different_size_apart() {
-        // Same name but different capacity means these are not one device.
-        let merged = merge_duplicate_devices(vec![
-            disk("overlay", "/var/lib/docker/a", 100),
-            disk("overlay", "/var/lib/docker/b", 200),
-        ]);
-        assert_eq!(merged.len(), 2);
-    }
-
-    #[test]
-    fn test_merge_duplicate_devices_leaves_sizeless_pseudo_filesystems_alone() {
-        // envfs and friends report no capacity and legitimately mount twice.
-        let merged =
-            merge_duplicate_devices(vec![disk("envfs", "/usr/bin", 0), disk("envfs", "/bin", 0)]);
-        assert_eq!(merged.len(), 2);
     }
 
     #[test]
