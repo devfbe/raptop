@@ -347,12 +347,16 @@ fn build_tree_prefix(node: &TreeNode) -> String {
 }
 
 /// 🌳 Render the process tree.
+///
+/// `is_tagged` says which PIDs the user tagged; those rows get the same
+/// bullet as in the flat table, so tags are visible in both views.
 pub fn render_process_tree(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
     processes: &[ProcessSnapshot],
     state: &mut ProcessTreeState,
+    is_tagged: &dyn Fn(u32) -> bool,
 ) -> Vec<TreeNode> {
     // Auto-expand root processes on first render so the tree isn't empty
     if !state.has_been_expanded && !processes.is_empty() {
@@ -448,9 +452,21 @@ pub fn render_process_tree(
         let tree_prefix = build_tree_prefix(node);
 
         let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
+        let tagged = is_tagged(proc.pid);
 
         Row::new(vec![
-            Cell::from(proc.pid.to_string()).style(Style::default().fg(theme.fg_dim)),
+            Cell::from(if tagged {
+                format!("•{}", proc.pid)
+            } else {
+                proc.pid.to_string()
+            })
+            .style(if tagged {
+                Style::default()
+                    .fg(theme.alert_careful)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.fg_dim)
+            }),
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg)),
             Cell::from(format!("{:.1}", proc.cpu_percent))
                 .style(Style::default().fg(cpu_color).add_modifier(Modifier::BOLD)),
@@ -600,6 +616,41 @@ mod tests {
         state.select_next(&nodes);
         assert_eq!(state.table_state.selected(), Some(0));
         assert_eq!(state.selected_pid(&nodes), Some(7));
+    }
+
+    #[test]
+    fn test_tagged_processes_are_marked_in_the_tree() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let procs = vec![
+            ProcessSnapshot {
+                pid: 42,
+                name: "tagged".into(),
+                ..Default::default()
+            },
+            ProcessSnapshot {
+                pid: 43,
+                name: "plain".into(),
+                ..Default::default()
+            },
+        ];
+        let tagged: std::collections::HashSet<u32> = [42].into();
+        let mut state = ProcessTreeState::default();
+        let backend = ratatui::backend::TestBackend::new(80, 8);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &|pid| {
+                    tagged.contains(&pid)
+                });
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("•42"), "a tagged row should carry a bullet");
+        assert!(!text.contains("•43"));
     }
 
     #[test]

@@ -590,6 +590,14 @@ impl App {
 
             // Tagging: `v` marks the selected process and steps on, `V` clears.
             // htop uses Space for this, which here already means pause.
+            KeyCode::Char('v') if self.in_tree() => {
+                // Tag what the tree shows as selected — the flat table is
+                // hidden and its cursor points at some other process.
+                if let Some(pid) = self.process_tree_state.selected_pid(&self.tree_nodes) {
+                    self.process_state.toggle_tag_pid(pid);
+                    self.process_tree_state.select_next(&self.tree_nodes);
+                }
+            }
             KeyCode::Char('v') if self.is_process_view() => {
                 let procs = self.filter_and_sort_processes();
                 self.process_state.toggle_tag(&procs);
@@ -1949,6 +1957,7 @@ impl App {
                 &self.theme,
                 &sorted_procs,
                 &mut self.process_tree_state,
+                &|pid| self.process_state.is_tagged(pid),
             );
             return;
         }
@@ -3154,6 +3163,37 @@ mod tests {
             app.signal_dialog_state.targets(),
             vec![99_999_911],
             "the one tagged process, not the cursor row"
+        );
+    }
+
+    #[test]
+    fn test_tree_mode_tags_the_process_selected_in_the_tree() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.tree_mode = true;
+        // Flat CPU order: c, b, a. Tree order: c, a, └ b.
+        app.snapshot.processes = vec![
+            proc_with(99_999_901, None, "a", 1.0),
+            proc_with(99_999_911, Some(99_999_901), "b", 30.0),
+            proc_with(99_999_922, None, "c", 50.0),
+        ];
+        drawn(&mut app, 120, 24);
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_901)
+        );
+
+        app.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+        assert!(
+            app.process_state.is_tagged(99_999_901),
+            "the tree's selection is tagged, not the hidden table's"
+        );
+        assert_eq!(app.process_state.tag_count(), 1);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_911),
+            "tagging steps on to the next row of the tree"
         );
     }
 

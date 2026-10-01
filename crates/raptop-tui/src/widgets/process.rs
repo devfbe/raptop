@@ -265,10 +265,26 @@ impl ProcessTableState {
         let Some(pid) = self.selected_pid(processes) else {
             return;
         };
+        self.toggle_tag_pid(pid);
+        self.select_next();
+    }
+
+    /// Tag `pid` if it is untagged, untag it otherwise. Leaves the cursor
+    /// alone — the tree view uses this with its own selection.
+    pub fn toggle_tag_pid(&mut self, pid: u32) {
         if !self.tagged_pids.remove(&pid) {
             self.tagged_pids.insert(pid);
         }
-        self.select_next();
+    }
+
+    /// Whether `pid` is tagged.
+    pub fn is_tagged(&self, pid: u32) -> bool {
+        self.tagged_pids.contains(&pid)
+    }
+
+    /// How many processes are tagged.
+    pub fn tag_count(&self) -> usize {
+        self.tagged_pids.len()
     }
 
     /// Drop every tag.
