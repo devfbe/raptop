@@ -12,13 +12,82 @@ use crate::models::{
 };
 use crate::sanitize::{sanitize_display, sanitize_string};
 
+/// How long container metadata is trusted before the sockets are asked
+/// again — names stay, but state and status move on.
+const METADATA_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Container metadata from the runtimes' API sockets, by full container ID.
+///
+/// The sockets are asked when a container shows up that they have not been
+/// asked about yet, and otherwise only once the last answer is older than
+/// [`METADATA_MAX_AGE`] — a container no socket knows (a runtime without an
+/// API, a socket without permission) must not cost a request every tick.
+#[derive(Debug, Default)]
+struct MetadataCache {
+    entries: HashMap<String, ContainerMeta>,
+    /// Containers the sockets were asked about and did not know.
+    unknown: std::collections::HashSet<String>,
+    /// When the sockets were last asked.
+    last_query: Option<std::time::Instant>,
+}
+
+impl MetadataCache {
+    /// Make sure there is metadata for the running containers `ids`, calling
+    /// `query` (which asks the sockets) if needed. `now` is the current time.
+    /// Containers not in `ids` any more are forgotten.
+    fn update<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a String> + Clone,
+        now: std::time::Instant,
+        query: impl FnOnce() -> HashMap<String, ContainerMeta>,
+    ) {
+        let running: std::collections::HashSet<&String> = ids.collect();
+        self.entries.retain(|id, _| running.contains(id));
+        self.unknown.retain(|id| running.contains(id));
+
+        let never_asked = running
+            .iter()
+            .any(|id| !self.entries.contains_key(*id) && !self.unknown.contains(*id));
+        let stale = self
+            .last_query
+            .is_none_or(|last| now.saturating_duration_since(last) >= METADATA_MAX_AGE);
+        if running.is_empty() || !(never_asked || stale) {
+            return;
+        }
+
+        let mut fresh = query();
+        self.last_query = Some(now);
+        self.entries.clear();
+        self.unknown.clear();
+        for id in running {
+            match fresh.remove(id) {
+                Some(meta) => {
+                    self.entries.insert(id.clone(), meta);
+                }
+                None => {
+                    self.unknown.insert(id.clone());
+                }
+            }
+        }
+    }
+
+    /// The metadata of container `id`, if a socket knew it.
+    fn get(&self, id: &str) -> Option<&ContainerMeta> {
+        self.entries.get(id)
+    }
+
+    /// Forget everything, e.g. because the socket changed.
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Keeps what container detection learns across refreshes.
 pub(super) struct ContainerTracker {
     /// Docker API socket, tried before the Podman sockets.
     docker_socket: PathBuf,
-    /// Cached container metadata (image, name) from Docker/Podman socket API.
-    /// Key is the full 64-char container ID.
-    meta_cache: HashMap<String, ContainerMeta>,
+    /// Container names and images from the runtimes' API sockets.
+    meta_cache: MetadataCache,
 }
 
 /// Cached metadata for a container obtained from the Docker/Podman socket API.
@@ -33,7 +102,7 @@ impl ContainerTracker {
     pub(super) fn new() -> Self {
         Self {
             docker_socket: PathBuf::from(DEFAULT_DOCKER_SOCKET),
-            meta_cache: HashMap::new(),
+            meta_cache: MetadataCache::default(),
         }
     }
 
@@ -58,18 +127,17 @@ impl ContainerTracker {
         });
 
         // Enrich with metadata from Docker/Podman socket API.
-        // Only query the socket if we have containers that are missing from the cache.
         if !container_map.is_empty() {
-            let needs_refresh = container_map
-                .keys()
-                .any(|id| !self.meta_cache.contains_key(id));
-            if needs_refresh {
-                let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR");
-                let sockets =
-                    container_socket_candidates(&self.docker_socket, runtime_dir.as_deref());
-                let fresh = query_container_metadata_from_socket(&sockets);
-                self.meta_cache.extend(fresh);
-            }
+            let docker_socket = &self.docker_socket;
+            self.meta_cache
+                .update(container_map.keys(), std::time::Instant::now(), || {
+                    let sockets = container_socket_candidates(
+                        docker_socket,
+                        std::env::var_os("DOCKER_HOST").as_deref(),
+                        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+                    );
+                    query_container_metadata_from_socket(&sockets)
+                });
 
             for container in container_map.values_mut() {
                 if let Some(meta) = self.meta_cache.get(&container.id) {
@@ -358,37 +426,57 @@ fn read_cgroup_pids(cgroup_path: &str) -> (u64, u64) {
 /// Docker API socket used unless the config names another one.
 pub const DEFAULT_DOCKER_SOCKET: &str = "/var/run/docker.sock";
 
-/// Sockets to ask for container metadata, in order: the Docker socket,
-/// then rootless Podman (`$XDG_RUNTIME_DIR/podman/podman.sock`, only when
-/// `XDG_RUNTIME_DIR` is set), then root Podman.
+/// Sockets to ask for container metadata, in order: the configured Docker
+/// socket, `$DOCKER_HOST` if it names a Unix socket, rootless Docker and
+/// rootless Podman under `$XDG_RUNTIME_DIR`, then root Podman. Each socket
+/// is listed once.
 fn container_socket_candidates(
     docker_socket: &Path,
+    docker_host: Option<&std::ffi::OsStr>,
     xdg_runtime_dir: Option<&std::ffi::OsStr>,
 ) -> Vec<PathBuf> {
     let mut sockets = vec![docker_socket.to_path_buf()];
+    if let Some(path) = docker_host
+        .and_then(|host| host.to_str())
+        .and_then(|host| host.strip_prefix("unix://"))
+        .filter(|path| !path.is_empty())
+    {
+        sockets.push(PathBuf::from(path));
+    }
     if let Some(dir) = xdg_runtime_dir.filter(|dir| !dir.is_empty()) {
+        sockets.push(Path::new(dir).join("docker.sock"));
         sockets.push(Path::new(dir).join("podman/podman.sock"));
     }
     sockets.push(PathBuf::from("/run/podman/podman.sock"));
+
+    // `/var/run` is a link to `/run` almost everywhere; compare both spellings.
+    let canonical = |path: &Path| {
+        path.strip_prefix("/var/run")
+            .map(|rest| Path::new("/run").join(rest))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut seen = std::collections::HashSet::new();
+    sockets.retain(|socket| seen.insert(canonical(socket)));
     sockets
 }
 
-/// Query the Docker or Podman socket API for container metadata.
-///
-/// Tries `sockets` in order and returns the first non-empty map of full
-/// container ID → metadata.
+/// Ask every socket in `sockets` for its containers and merge the answers
+/// into one map of full container ID → metadata. Docker and Podman can run
+/// side by side, each knowing only its own containers.
 fn query_container_metadata_from_socket(sockets: &[PathBuf]) -> HashMap<String, ContainerMeta> {
+    let mut metadata = HashMap::new();
     for sock_path in sockets {
         if !sock_path.exists() {
             continue;
         }
-        if let Ok(result) = query_containers_via_socket(sock_path) {
-            if !result.is_empty() {
-                return result;
+        match query_containers_via_socket(sock_path) {
+            Ok(result) => metadata.extend(result),
+            Err(error) => {
+                tracing::debug!("container API {}: {error}", sock_path.display());
             }
         }
     }
-    HashMap::new()
+    metadata
 }
 
 /// Perform a raw HTTP GET over a Unix socket and parse the JSON response.
@@ -532,12 +620,14 @@ mod tests {
     fn test_container_sockets_try_configured_docker_socket_first() {
         let sockets = container_socket_candidates(
             Path::new("/srv/docker.sock"),
+            None,
             Some(std::ffi::OsStr::new("/run/user/1000")),
         );
         assert_eq!(
             sockets,
             vec![
                 PathBuf::from("/srv/docker.sock"),
+                PathBuf::from("/run/user/1000/docker.sock"),
                 PathBuf::from("/run/user/1000/podman/podman.sock"),
                 PathBuf::from("/run/podman/podman.sock"),
             ]
@@ -545,8 +635,158 @@ mod tests {
     }
 
     #[test]
+    fn test_container_sockets_include_docker_host() {
+        let sockets = container_socket_candidates(
+            Path::new(DEFAULT_DOCKER_SOCKET),
+            Some(std::ffi::OsStr::new(
+                "unix:///home/me/.docker/run/docker.sock",
+            )),
+            None,
+        );
+        assert_eq!(
+            sockets[1],
+            PathBuf::from("/home/me/.docker/run/docker.sock")
+        );
+
+        // A TCP DOCKER_HOST is no socket; a repeated socket is asked once.
+        let sockets = container_socket_candidates(
+            Path::new(DEFAULT_DOCKER_SOCKET),
+            Some(std::ffi::OsStr::new("tcp://10.0.0.1:2375")),
+            None,
+        );
+        assert_eq!(sockets.len(), 2);
+        let sockets = container_socket_candidates(
+            Path::new(DEFAULT_DOCKER_SOCKET),
+            Some(std::ffi::OsStr::new("unix:///var/run/docker.sock")),
+            None,
+        );
+        assert_eq!(sockets.len(), 2);
+    }
+
+    /// Answer one API request on a new socket `name` in `dir` with `body`.
+    fn serve_once(
+        dir: &Path,
+        name: &str,
+        body: &'static str,
+    ) -> (PathBuf, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let path = dir.join(name);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // Give up after a while, so a socket nobody asks fails the test
+        // instead of hanging it.
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let handle = std::thread::spawn(move || {
+            let accepted = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break Some(stream),
+                    Err(_) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break None,
+                }
+            };
+            if let Some(mut stream) = accepted {
+                stream.set_nonblocking(false).unwrap();
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let response =
+                    format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (path, handle)
+    }
+
+    #[test]
+    fn test_query_container_metadata_asks_every_socket() {
+        // Docker and Podman side by side: each knows only its own containers.
+        let dir = tempfile::tempdir().unwrap();
+        let (docker, docker_server) = serve_once(
+            dir.path(),
+            "docker.sock",
+            r#"[{"Id": "aaaa", "Image": "nginx", "Names": ["/web"]}]"#,
+        );
+        let (podman, podman_server) = serve_once(
+            dir.path(),
+            "podman.sock",
+            r#"[{"Id": "bbbb", "Image": "redis", "Names": ["cache"]}]"#,
+        );
+
+        let metadata = query_container_metadata_from_socket(&[
+            docker,
+            dir.path().join("missing.sock"),
+            podman,
+        ]);
+        docker_server.join().unwrap();
+        podman_server.join().unwrap();
+
+        assert_eq!(metadata["aaaa"].name, "web");
+        assert_eq!(metadata["bbbb"].name, "cache");
+    }
+
+    fn meta(name: &str) -> ContainerMeta {
+        ContainerMeta {
+            name: name.to_string(),
+            image: String::new(),
+        }
+    }
+
+    #[test]
+    fn test_metadata_cache_does_not_ask_again_for_an_unknown_container() {
+        let mut cache = MetadataCache::default();
+        let ids = ["a".repeat(64)];
+        let start = std::time::Instant::now();
+        let mut queries = 0;
+        for tick in 0..5 {
+            let now = start + std::time::Duration::from_secs(tick);
+            cache.update(ids.iter(), now, || {
+                queries += 1;
+                HashMap::new()
+            });
+        }
+        assert_eq!(
+            queries, 1,
+            "a container no socket knows must not cost a query every tick"
+        );
+
+        // …but it is asked about again once the answer is old.
+        cache.update(ids.iter(), start + METADATA_MAX_AGE, || {
+            queries += 1;
+            HashMap::new()
+        });
+        assert_eq!(queries, 2);
+    }
+
+    #[test]
+    fn test_metadata_cache_asks_about_a_new_container_and_forgets_gone_ones() {
+        let mut cache = MetadataCache::default();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let now = std::time::Instant::now();
+        cache.update([a.clone()].iter(), now, || {
+            HashMap::from([(a.clone(), meta("one"))])
+        });
+        assert_eq!(cache.get(&a).map(|m| m.name.as_str()), Some("one"));
+
+        let mut asked = false;
+        cache.update([b.clone()].iter(), now, || {
+            asked = true;
+            HashMap::from([(b.clone(), meta("two"))])
+        });
+        assert!(
+            asked,
+            "a container not seen before is asked about right away"
+        );
+        assert!(
+            cache.get(&a).is_none(),
+            "a container that is gone is forgotten"
+        );
+        assert_eq!(cache.get(&b).map(|m| m.name.as_str()), Some("two"));
+    }
+
+    #[test]
     fn test_container_sockets_skip_rootless_podman_without_runtime_dir() {
-        let sockets = container_socket_candidates(Path::new("/var/run/docker.sock"), None);
+        let sockets = container_socket_candidates(Path::new("/var/run/docker.sock"), None, None);
         assert!(!sockets.iter().any(|p| p.as_os_str().is_empty()));
         assert_eq!(sockets.len(), 2);
     }
