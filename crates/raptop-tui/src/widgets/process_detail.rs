@@ -27,6 +27,7 @@
 //! Rendered by the main TUI app when `AppState::mode == ViewMode::ProcessDetail`.
 //! The outer frame draws a double-bordered box with the PID in the title bar.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use ratatui::{
@@ -346,7 +347,7 @@ pub fn render_process_detail(
     let usable_w = inner.width.saturating_sub(2) as usize; // inner minus border chars
     let label_overhead = 15; // "{:>12} │ " = 12 + 3
     let value_width = usable_w.saturating_sub(label_overhead).max(1);
-    let cmdline_lines = wrapped_line_count(&detail.cmdline, value_width);
+    let cmdline_lines = wrapped_line_count_up_to(&detail.cmdline, value_width, MAX_CMDLINE_LINES);
     let identity_height = (cmdline_lines + 5 + 2) as u16; // +5 other fields, +2 borders
 
     // Main vertical layout: identity, body, environ
@@ -462,8 +463,8 @@ fn render_identity_section(frame: &mut Frame, area: Rect, theme: &Theme, detail:
 
     // Cmdline wraps across multiple lines instead of truncating
     let cmdline = &detail.cmdline;
-    let cmdline_chunks = wrap_str(cmdline, value_width);
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let cmdline_chunks = cmdline_display_lines(cmdline, value_width);
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(cmdline_chunks.len() + 5);
     if cmdline.is_empty() {
         lines.push(make_kv_line("Cmdline", "", theme));
     } else {
@@ -1201,17 +1202,21 @@ fn make_kv_line<'a>(label: &'a str, value: &'a str, theme: &'a Theme) -> Line<'a
 }
 
 /// Cut `s` into lines at most `width` display cells wide, handing each to
-/// `emit` as a slice of `s` — nothing is copied. Stops early once `emit`
-/// returns `false`.
+/// `emit` with its byte offset, as a slice of `s` — nothing is copied.
+/// Stops early once `emit` returns `false`.
 ///
 /// Splits between characters, never inside one, and measures in terminal
 /// cells (a CJK character takes two). A character wider than `width` still
 /// gets a line of its own. An empty `s` or zero `width` is one empty line.
-fn for_each_wrapped_line<'a>(s: &'a str, width: usize, mut emit: impl FnMut(&'a str) -> bool) {
+fn for_each_wrapped_line<'a>(
+    s: &'a str,
+    width: usize,
+    mut emit: impl FnMut(usize, &'a str) -> bool,
+) {
     use unicode_width::UnicodeWidthChar;
 
     if s.is_empty() || width == 0 {
-        emit("");
+        emit(0, "");
         return;
     }
     let mut start = 0;
@@ -1219,7 +1224,7 @@ fn for_each_wrapped_line<'a>(s: &'a str, width: usize, mut emit: impl FnMut(&'a 
     for (index, ch) in s.char_indices() {
         let ch_width = ch.width().unwrap_or(0);
         if used + ch_width > width && index > start {
-            if !emit(&s[start..index]) {
+            if !emit(start, &s[start..index]) {
                 return;
             }
             start = index;
@@ -1227,27 +1232,41 @@ fn for_each_wrapped_line<'a>(s: &'a str, width: usize, mut emit: impl FnMut(&'a 
         }
         used += ch_width;
     }
-    emit(&s[start..]);
+    emit(start, &s[start..]);
 }
 
-/// Wrap a string into lines of at most `width` display cells.
-///
-/// Returns at least one element (empty string for empty input).
-fn wrap_str(s: &str, width: usize) -> Vec<&str> {
-    let mut lines = Vec::new();
-    for_each_wrapped_line(s, width, |line| {
-        lines.push(line);
-        true
+/// Most lines the command line may take in the identity section. A JVM's
+/// classpath can run to tens of kilobytes; wrapped in full it would push
+/// every other panel off the screen.
+const MAX_CMDLINE_LINES: usize = 6;
+
+/// The command line as shown: wrapped to `width` cells, at most
+/// [`MAX_CMDLINE_LINES`] lines, the last one ending in `…` when cut short.
+/// Only the part that is shown is looked at.
+fn cmdline_display_lines(cmdline: &str, width: usize) -> Vec<Cow<'_, str>> {
+    let mut lines: Vec<(usize, &str)> = Vec::with_capacity(MAX_CMDLINE_LINES + 1);
+    for_each_wrapped_line(cmdline, width, |start, line| {
+        lines.push((start, line));
+        lines.len() <= MAX_CMDLINE_LINES
     });
-    lines
+    let cut = lines.len() > MAX_CMDLINE_LINES;
+    lines.truncate(MAX_CMDLINE_LINES);
+    let mut shown: Vec<Cow<'_, str>> = lines.iter().map(|&(_, line)| Cow::Borrowed(line)).collect();
+    if cut {
+        if let (Some(&(start, _)), Some(last)) = (lines.last(), shown.last_mut()) {
+            // The rest no longer fits, so this cuts it with an ellipsis.
+            *last = Cow::Owned(truncate_with_ellipsis(&cmdline[start..], width));
+        }
+    }
+    shown
 }
 
-/// Count how many wrapped lines a string requires at the given width.
-fn wrapped_line_count(s: &str, width: usize) -> usize {
+/// Count the wrapped lines of `s` at `width`, but stop counting at `max`.
+fn wrapped_line_count_up_to(s: &str, width: usize, max: usize) -> usize {
     let mut count = 0;
-    for_each_wrapped_line(s, width, |_| {
+    for_each_wrapped_line(s, width, |_, _| {
         count += 1;
-        true
+        count < max
     });
     count
 }
@@ -1363,6 +1382,30 @@ mod tests {
 
     use super::*;
 
+    // ─── Whole-string wrapping, to check for_each_wrapped_line ───
+
+    /// Wrap a string into lines of at most `width` display cells.
+    ///
+    /// Returns at least one element (empty string for empty input).
+    fn wrap_str(s: &str, width: usize) -> Vec<&str> {
+        let mut lines = Vec::new();
+        for_each_wrapped_line(s, width, |_, line| {
+            lines.push(line);
+            true
+        });
+        lines
+    }
+
+    /// Count how many wrapped lines a string requires at the given width.
+    fn wrapped_line_count(s: &str, width: usize) -> usize {
+        let mut count = 0;
+        for_each_wrapped_line(s, width, |_, _| {
+            count += 1;
+            true
+        });
+        count
+    }
+
     #[test]
     fn test_wrap_str_wraps_by_display_width() {
         let text = "日本語のコマンドライン引数がとても長い";
@@ -1397,6 +1440,54 @@ mod tests {
                 })
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn test_huge_cmdline_takes_a_bounded_number_of_lines() {
+        // A JVM with a 50 KB classpath.
+        let cmdline = format!("java -cp {} Main", "/opt/lib/x.jar:".repeat(3_500));
+        let lines = cmdline_display_lines(&cmdline, 40);
+        assert_eq!(lines.len(), MAX_CMDLINE_LINES);
+        let last = lines.last().expect("lines");
+        assert!(last.ends_with('…'), "the cut is marked: {last:?}");
+        for line in &lines {
+            assert!(crate::widgets::table_layout::display_width(line) <= 40);
+        }
+    }
+
+    #[test]
+    fn test_short_cmdline_is_shown_whole() {
+        let lines = cmdline_display_lines("/usr/bin/test --arg1 --arg2", 10);
+        assert_eq!(lines.concat(), "/usr/bin/test --arg1 --arg2");
+        assert!(lines.len() <= MAX_CMDLINE_LINES);
+    }
+
+    #[test]
+    fn test_huge_cmdline_leaves_room_for_the_other_panels() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let detail = ProcessDetail {
+            pid: 42,
+            cmdline: "x".repeat(200_000),
+            ..Default::default()
+        };
+        let backend = ratatui::backend::TestBackend::new(100, 60);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let mut state = ProcessDetailState::default();
+                render_process_detail(frame, frame.area(), &theme, &detail, &mut state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(
+            text.contains("Login UID"),
+            "the identity fields are not pushed out"
+        );
+        assert!(text.contains("Memory Maps"), "the body still gets its rows");
     }
 
     #[test]
