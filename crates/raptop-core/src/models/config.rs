@@ -362,6 +362,29 @@ impl ConfigLocation {
 }
 
 impl AppConfig {
+    /// Whether the network interface `name` is listed in
+    /// `hidden_interfaces`. An entry ending in `*` hides every interface
+    /// starting with the rest (`"veth*"`).
+    pub fn hides_interface(&self, name: &str) -> bool {
+        self.hidden_interfaces
+            .iter()
+            .any(|hidden| match hidden.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => name == hidden,
+            })
+    }
+
+    /// Whether the mount point `mount` is listed in `hidden_mounts`, or
+    /// lies below one that is (`"/snap"` hides `/snap/core/123`).
+    pub fn hides_mount(&self, mount: &str) -> bool {
+        let mount = Path::new(mount);
+        self.hidden_mounts.iter().any(|hidden| {
+            // Path::starts_with compares whole components and ignores a
+            // trailing slash, so "/snap" does not hide "/snapshots".
+            !hidden.is_empty() && mount.starts_with(hidden)
+        })
+    }
+
     /// Load the config from its default location (see [`ConfigLocation`]).
     ///
     /// A missing file is not an error: the defaults are returned.
@@ -617,6 +640,34 @@ mod tests {
         assert!(toml::from_str::<AppConfig>("sort_direction = \"sideways\"").is_err());
         assert!(toml::from_str::<AppConfig>("export_format = \"xml\"").is_err());
         assert!(toml::from_str::<AppConfig>("process_sort_field = \"bogus\"").is_err());
+    }
+
+    #[test]
+    fn test_hides_interface_matches_names_and_prefix_globs() {
+        let cfg = AppConfig {
+            hidden_interfaces: vec!["lo".to_string(), "veth*".to_string()],
+            ..AppConfig::default()
+        };
+        assert!(cfg.hides_interface("lo"));
+        assert!(cfg.hides_interface("veth12ab"));
+        assert!(
+            !cfg.hides_interface("lo0"),
+            "exact names only match exactly"
+        );
+        assert!(!cfg.hides_interface("eth0"));
+    }
+
+    #[test]
+    fn test_hides_mount_matches_mount_point_and_below() {
+        let cfg = AppConfig {
+            hidden_mounts: vec!["/snap".to_string(), "/boot/efi/".to_string()],
+            ..AppConfig::default()
+        };
+        assert!(cfg.hides_mount("/snap"));
+        assert!(cfg.hides_mount("/snap/core/123"));
+        assert!(cfg.hides_mount("/boot/efi"), "trailing slash is ignored");
+        assert!(!cfg.hides_mount("/snapshots"), "only whole path components");
+        assert!(!cfg.hides_mount("/"));
     }
 
     #[test]

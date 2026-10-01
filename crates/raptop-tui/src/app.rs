@@ -337,6 +337,7 @@ impl App {
         self.process_state.sort_field = config.process_sort_field;
         self.process_state.sort_direction = config.sort_direction;
         self.set_view(View::from_config_number(config.default_view).unwrap_or_default());
+        self.hide_configured_devices();
     }
 
     /// The settings as they are in effect right now.
@@ -511,10 +512,23 @@ impl App {
     /// Take over a freshly collected snapshot.
     fn apply_snapshot(&mut self, snapshot: SystemSnapshot) {
         self.snapshot = snapshot;
+        self.hide_configured_devices();
         self.alert_engine.evaluate(&self.snapshot);
         // A tagged process that exited must not pass its tag on to the
         // next process that happens to get the same PID.
         self.process_state.prune_tags(&self.snapshot.processes);
+    }
+
+    /// Drop the network interfaces and mounts the config hides from the
+    /// current snapshot, so every view (and the totals) leaves them out.
+    fn hide_configured_devices(&mut self) {
+        let config = &self.config;
+        self.snapshot
+            .networks
+            .retain(|net| !config.hides_interface(&net.interface_name));
+        self.snapshot
+            .disks
+            .retain(|disk| !config.hides_mount(&disk.mount_point));
     }
 
     /// Handle a key press event.
@@ -1475,11 +1489,16 @@ impl App {
             F::ExportDir => self.config.export_dir.clone_from(&config.export_dir),
             F::DockerSocket => self.config.docker_socket.clone_from(&config.docker_socket),
             F::DockerGrouping => self.config.docker_grouping = config.docker_grouping,
-            F::HiddenInterfaces => self
-                .config
-                .hidden_interfaces
-                .clone_from(&config.hidden_interfaces),
-            F::HiddenMounts => self.config.hidden_mounts.clone_from(&config.hidden_mounts),
+            F::HiddenInterfaces => {
+                self.config
+                    .hidden_interfaces
+                    .clone_from(&config.hidden_interfaces);
+                self.hide_configured_devices();
+            }
+            F::HiddenMounts => {
+                self.config.hidden_mounts.clone_from(&config.hidden_mounts);
+                self.hide_configured_devices();
+            }
         }
     }
 
@@ -3647,6 +3666,45 @@ mod tests {
             ..AppConfig::default()
         });
         assert_eq!(app.view, View::Dashboard);
+    }
+
+    #[test]
+    fn test_hidden_interfaces_and_mounts_are_filtered_from_snapshots() {
+        use raptop_core::models::{DiskSnapshot, NetworkSnapshot};
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.apply_config(&AppConfig {
+            hidden_interfaces: vec!["lo".to_string()],
+            hidden_mounts: vec!["/snap".to_string()],
+            ..AppConfig::default()
+        });
+        let net = |name: &str| NetworkSnapshot {
+            interface_name: name.to_string(),
+            ..Default::default()
+        };
+        let disk = |mount: &str| DiskSnapshot {
+            mount_point: mount.to_string(),
+            ..Default::default()
+        };
+        let snapshot = SystemSnapshot {
+            networks: vec![net("lo"), net("eth0")],
+            disks: vec![disk("/"), disk("/snap/core/1")],
+            ..SystemSnapshot::default()
+        };
+        app.apply_snapshot(snapshot);
+        let names: Vec<_> = app
+            .snapshot
+            .networks
+            .iter()
+            .map(|n| n.interface_name.as_str())
+            .collect();
+        assert_eq!(names, ["eth0"]);
+        let mounts: Vec<_> = app
+            .snapshot
+            .disks
+            .iter()
+            .map(|d| d.mount_point.as_str())
+            .collect();
+        assert_eq!(mounts, ["/"]);
     }
 
     #[test]
