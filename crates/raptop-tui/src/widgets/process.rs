@@ -695,7 +695,10 @@ pub fn render_processes(
     let header = Row::new(header_cells).height(1);
 
     let rows = processes.iter().map(|proc| {
-        let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
+        // Colour and weight follow the number shown, so with Irix mode off a
+        // process busy on two of sixteen cores does not glow red.
+        let shown_cpu = proc.cpu_percent / cpu_divisor;
+        let cpu_color = theme.cpu_color_for_percent(shown_cpu);
 
         // Kernel threads get dimmed styling and a [K] prefix
         let dim = if proc.is_kernel_thread {
@@ -755,14 +758,14 @@ pub fn render_processes(
                     .add_modifier(dim),
             ),
             // CPU%
-            Cell::from(format!("{:.1}", proc.cpu_percent / cpu_divisor)).style(
+            Cell::from(format!("{shown_cpu:.1}")).style(
                 Style::default()
                     .fg(if proc.is_kernel_thread {
                         theme.fg_dim
                     } else {
                         cpu_color
                     })
-                    .add_modifier(if proc.cpu_percent > 50.0 && !proc.is_kernel_thread {
+                    .add_modifier(if shown_cpu > 50.0 && !proc.is_kernel_thread {
                         Modifier::BOLD
                     } else {
                         dim
@@ -1051,6 +1054,36 @@ mod tests {
         assert!(
             text.contains("CPU%: all cores"),
             "the title should say the reading is normalised"
+        );
+    }
+
+    #[test]
+    fn test_cpu_colour_follows_the_value_shown() {
+        // 160% of one core is 20% of an 8-core machine: a calm reading.
+        let theme = Theme::cyberpunk();
+        let procs = vec![ProcessSnapshot {
+            cpu_percent: 160.0,
+            ..busy_process()
+        }];
+        let mut state = ProcessTableState {
+            cpu_divisor: 8.0,
+            ..Default::default()
+        };
+        let backend = ratatui::backend::TestBackend::new(120, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_processes(f, f.area(), &theme, &procs, &mut state, false))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let (x, y) = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width.saturating_sub(4)).map(move |x| (x, y)))
+            .find(|&(x, y)| (0..4).map(|i| buf[(x + i, y)].symbol()).collect::<String>() == "20.0")
+            .expect("the normalised reading is drawn");
+        let cell = &buf[(x, y)];
+        assert_eq!(cell.fg, theme.cpu_color_for_percent(20.0));
+        assert!(
+            !cell.modifier.contains(Modifier::BOLD),
+            "20% is not worth shouting about"
         );
     }
 

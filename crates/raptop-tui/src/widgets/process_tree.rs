@@ -496,13 +496,21 @@ pub fn render_process_tree(
 
     let header = Row::new(header_cells).height(1);
 
+    // A zero divisor would turn every reading into infinity.
+    let cpu_divisor = if table.cpu_divisor > 0.0 {
+        table.cpu_divisor
+    } else {
+        1.0
+    };
     let rows = nodes.iter().enumerate().map(|(index, node)| {
         let proc = &node.process;
 
         // Build proper tree-drawing prefix
         let tree_prefix = build_tree_prefix(node, &ancestor_is_last(&nodes, index));
 
-        let cpu_color = theme.cpu_color_for_percent(proc.cpu_percent);
+        // The same per-core / whole-machine reading (`I`) as the table.
+        let shown_cpu = proc.cpu_percent / cpu_divisor;
+        let cpu_color = theme.cpu_color_for_percent(shown_cpu);
         let tagged = table.is_tagged(proc.pid);
 
         Row::new(vec![
@@ -519,7 +527,7 @@ pub fn render_process_tree(
                 Style::default().fg(theme.fg_dim)
             }),
             Cell::from(proc.user.as_str()).style(Style::default().fg(theme.fg)),
-            Cell::from(format!("{:.1}", proc.cpu_percent))
+            Cell::from(format!("{shown_cpu:.1}"))
                 .style(Style::default().fg(cpu_color).add_modifier(Modifier::BOLD)),
             Cell::from(format!("{:.1}", proc.mem_percent)).style(Style::default().fg(
                 if proc.mem_percent > 10.0 {
@@ -701,6 +709,33 @@ mod tests {
             .collect();
         let nodes = build_tree(&procs, &all_pids(&procs), false);
         assert_eq!(nodes.len(), 200);
+    }
+
+    #[test]
+    fn test_tree_follows_the_irix_setting() {
+        let theme = crate::theme::Theme::cyberpunk();
+        let procs = vec![ProcessSnapshot {
+            cpu_percent: 800.0,
+            ..proc(1, None)
+        }];
+        let mut state = ProcessTreeState::default();
+        let table = ProcessTableState {
+            cpu_divisor: 8.0,
+            ..Default::default()
+        };
+        let backend = ratatui::backend::TestBackend::new(80, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_process_tree(frame, frame.area(), &theme, &procs, &mut state, &table);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let text: String = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .map(|pos| buf[pos].symbol().to_string())
+            .collect();
+        assert!(text.contains("100.0"), "800% over 8 cores: {text}");
     }
 
     #[test]
