@@ -206,6 +206,16 @@ fn sort_networks(nets: &mut [NetworkSnapshot], field: NetworkSortField, ascendin
     });
 }
 
+/// The newest `width` samples of `history`, oldest first.
+///
+/// A sparkline draws its data from the left and stops at its width, so
+/// handing it the whole history would show the oldest samples and never the
+/// current traffic — and scale the bars to peaks that are not on screen.
+fn recent_samples(history: &VecDeque<u64>, width: u16) -> Vec<u64> {
+    let skip = history.len().saturating_sub(usize::from(width));
+    history.range(skip..).copied().collect()
+}
+
 /// 🌐 Render the network traffic panel.
 ///
 /// Shows a selectable, sortable table of interfaces with RX/TX rates,
@@ -473,7 +483,7 @@ pub fn render_network(
             let rx_data: Vec<u64> = rx_histories
                 .iter()
                 .find(|(name, _)| name == iface)
-                .map(|(_, h)| h.iter().copied().collect())
+                .map(|(_, h)| recent_samples(h, halves[0].width))
                 .unwrap_or_default();
 
             let rx_spark = Sparkline::default()
@@ -490,7 +500,7 @@ pub fn render_network(
             let tx_data: Vec<u64> = tx_histories
                 .iter()
                 .find(|(name, _)| name == iface)
-                .map(|(_, h)| h.iter().copied().collect())
+                .map(|(_, h)| recent_samples(h, halves[1].width))
                 .unwrap_or_default();
 
             let tx_spark = Sparkline::default()
@@ -517,6 +527,41 @@ mod tests {
         let tx: Vec<(String, VecDeque<u64>)> = vec![];
         let theme = Theme::cyberpunk();
         let _ = (&nets, &rx, &tx, &theme);
+    }
+
+    #[test]
+    fn test_sparklines_show_the_most_recent_traffic() {
+        // A long quiet history, then a burst of traffic just now.
+        let history: VecDeque<u64> = std::iter::repeat_n(0, 250)
+            .chain(std::iter::repeat_n(1_000, 50))
+            .collect();
+        let nets = vec![NetworkSnapshot {
+            interface_name: "eth0".into(),
+            ..Default::default()
+        }];
+        let rx = vec![("eth0".to_string(), history.clone())];
+        let tx = vec![("eth0".to_string(), history)];
+        let theme = Theme::cyberpunk();
+        let mut state = NetworkTableState::default();
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_network(f, f.area(), &theme, &nets, &rx, &tx, &mut state, true))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let bars = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .filter(|&pos| buf[pos].symbol() == "█")
+            .count();
+        assert!(bars > 0, "the current burst must be visible");
+    }
+
+    #[test]
+    fn test_recent_samples_keeps_the_newest_that_fit() {
+        let history: VecDeque<u64> = (1..=10).collect();
+        assert_eq!(recent_samples(&history, 3), vec![8, 9, 10]);
+        assert_eq!(recent_samples(&history, 20).len(), 10);
+        assert!(recent_samples(&history, 0).is_empty());
     }
 
     #[test]
