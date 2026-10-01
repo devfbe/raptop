@@ -54,6 +54,7 @@ use ratatui::{
 use raptop_core::models::MemorySnapshot;
 
 use crate::theme::{format_bytes, Theme};
+use crate::widgets::bar::split_cells;
 
 /// Total panel height (including the 2-row border) needed to render every
 /// section of [`render_memory`] for the given snapshot without clipping.
@@ -242,14 +243,13 @@ fn build_multi_segment_bar<'a>(memory: &MemorySnapshot, bar_width: u16, theme: &
     let cached_frac = memory.cached_bytes as f64 / total;
     let buffers_frac = memory.buffers_bytes as f64 / total;
 
-    // Convert fractions to character widths (rounding down, assign
-    // remainders to "free" so total always sums to bar_width).
-    let used_blocks = (used_frac * w as f64).round() as usize;
-    let zram_blocks = (zram_frac * w as f64).round() as usize;
-    let cached_blocks = (cached_frac * w as f64).round() as usize;
-    let buffers_blocks = (buffers_frac * w as f64).round() as usize;
-    let filled = (used_blocks + zram_blocks + cached_blocks + buffers_blocks).min(w);
-    let free_blocks = w.saturating_sub(filled);
+    // Hand out whole cells so the segments never add up to more than the
+    // bar (rounding each one on its own could overshoot by two); whatever
+    // is left over is free.
+    let cells = split_cells(&[used_frac, zram_frac, cached_frac, buffers_frac], w);
+    let (used_blocks, zram_blocks, cached_blocks, buffers_blocks) =
+        (cells[0], cells[1], cells[2], cells[3]);
+    let free_blocks = w.saturating_sub(cells.iter().sum());
 
     Line::from(vec![
         Span::styled("█".repeat(used_blocks), Style::default().fg(theme.mem_used)),
@@ -492,6 +492,24 @@ mod tests {
         assert_eq!(total_graphemes, 60);
         // Should have exactly 5 spans: used, zram, cached, buffers, free
         assert_eq!(line.spans.len(), 5);
+    }
+
+    #[test]
+    fn test_multi_segment_bar_never_exceeds_its_width() {
+        // Four segments of 2.5 cells each used to round to 3 cells apiece.
+        let gib = 1024 * 1024 * 1024;
+        let mem = MemorySnapshot {
+            total_bytes: 8 * gib,
+            free_bytes: 0,
+            cached_bytes: 2 * gib,
+            buffers_bytes: 2 * gib,
+            zram_mem_bytes: 2 * gib,
+            ..Default::default()
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_multi_segment_bar(&mem, 10, &theme);
+        let cells: usize = line.spans.iter().map(|s| s.content.chars().count()).sum();
+        assert_eq!(cells, 10, "{line:?}");
     }
 
     #[test]

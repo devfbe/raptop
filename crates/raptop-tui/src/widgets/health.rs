@@ -532,7 +532,9 @@ fn render_ascii_battery(
     }
 
     let inner_width = (area.width as usize).min(18).saturating_sub(4); // chars for fill bar
-    let filled = ((bat.charge_percent as f64 / 100.0) * inner_width as f64).round() as usize;
+                                                                       // Batteries topping off can report a little over 100%; the art cannot.
+    let charge = f64::from(bat.charge_percent).clamp(0.0, 100.0);
+    let filled = ((charge / 100.0) * inner_width as f64).round() as usize;
     let empty = inner_width.saturating_sub(filled);
 
     let fill_char = '▓';
@@ -1017,23 +1019,42 @@ mod tests {
         assert_eq!(high.speed_category(), "high");
     }
 
+    /// Render the ASCII battery for `charge` percent into an 18×6 area.
+    fn ascii_battery_rows(charge: f32) -> Vec<String> {
+        let theme = Theme::cyberpunk();
+        let bat = BatterySnapshot {
+            charge_percent: charge,
+            ..Default::default()
+        };
+        let backend = ratatui::backend::TestBackend::new(18, 6);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_ascii_battery(f, f.area(), &theme, &bat, theme.alert_ok))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
     #[test]
-    fn test_ascii_battery_fill_calculation() {
-        // 100% → all filled
-        let inner_width = 14usize;
-        let pct = 100.0f64;
-        let filled = ((pct / 100.0) * inner_width as f64).round() as usize;
-        assert_eq!(filled, inner_width);
+    fn test_ascii_battery_fill_follows_the_charge() {
+        let filled = |charge| ascii_battery_rows(charge)[1].matches('▓').count();
+        assert_eq!(filled(0.0), 0);
+        assert_eq!(filled(50.0), 7, "half of the 14 cells");
+        assert_eq!(filled(100.0), 14);
+    }
 
-        // 50% → half filled
-        let pct = 50.0f64;
-        let filled = ((pct / 100.0) * inner_width as f64).round() as usize;
-        assert_eq!(filled, 7);
-
-        // 0% → none filled
-        let pct = 0.0f64;
-        let filled = ((pct / 100.0) * inner_width as f64).round() as usize;
-        assert_eq!(filled, 0);
+    #[test]
+    fn test_ascii_battery_overcharge_stays_inside_the_art() {
+        // Some batteries report more than 100% while topping off.
+        let rows = ascii_battery_rows(150.0);
+        assert!(
+            rows[1].contains("├╮"),
+            "the cap is still drawn: {:?}",
+            rows[1]
+        );
+        assert_eq!(rows[1].matches('▓').count(), 14);
     }
 
     #[test]

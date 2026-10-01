@@ -52,6 +52,7 @@
 //! 4. Add keybindings in `App::handle_key()` if the widget is interactive
 //! 5. Add snapshot tests in `tests/widget_snapshots.rs`
 
+pub mod bar;
 pub mod battery;
 pub mod cgroup_explorer;
 pub mod connections;

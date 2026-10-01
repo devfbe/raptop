@@ -56,6 +56,7 @@ use ratatui::{
 use raptop_core::models::{CoreTopology, CoreType, CpuSnapshot, CpuTopology};
 
 use crate::theme::Theme;
+use crate::widgets::bar::split_cells;
 
 /// 🎨 Semantic colors for the 5-way CPU breakdown.
 ///
@@ -951,61 +952,28 @@ fn build_braille_bar_line(
         ]);
     }
 
-    // Convert percentages to fractional positions within bar_width.
-    // We use 4 sub-positions per character for the fractional edge.
-    let slots = bar_width * 4; // total sub-slots
-    let usr_slots = ((core.usr_percent as f64 / 100.0) * slots as f64).round() as usize;
-    let sys_slots = ((core.sys_percent as f64 / 100.0) * slots as f64).round() as usize;
-    let iow_slots = ((core.iowait_percent as f64 / 100.0) * slots as f64).round() as usize;
-    let stl_slots = ((core.steal_percent as f64 / 100.0) * slots as f64).round() as usize;
-
-    // Clamp total slots so rounding never exceeds the bar width.
-    let total_slots = (usr_slots + sys_slots + iow_slots + stl_slots).min(slots);
-    let scale = if (usr_slots + sys_slots + iow_slots + stl_slots) > slots {
-        total_slots as f64 / (usr_slots + sys_slots + iow_slots + stl_slots) as f64
-    } else {
-        1.0
-    };
-    let usr_slots = (usr_slots as f64 * scale).round() as usize;
-    let sys_slots = (sys_slots as f64 * scale).round() as usize;
-    let iow_slots = (iow_slots as f64 * scale).round() as usize;
-    // Give steal whatever remains to avoid further rounding drift.
-    let stl_slots = total_slots.saturating_sub(usr_slots + sys_slots + iow_slots);
-
-    // Segments: (slots, color)
-    let segments: &[(usize, ratatui::style::Color)] = &[
-        (usr_slots, USR_COLOR),
-        (sys_slots, SYS_COLOR),
-        (iow_slots, IOWAIT_COLOR),
-        (stl_slots, STEAL_COLOR),
-    ];
+    // Hand out the bar's cells so the segments add up to the total usage,
+    // each within a cell of its exact share — rounding every segment up on
+    // its own turned four 1% slivers into four whole cells.
+    let cells = split_cells(
+        &[
+            f64::from(core.usr_percent) / 100.0,
+            f64::from(core.sys_percent) / 100.0,
+            f64::from(core.iowait_percent) / 100.0,
+            f64::from(core.steal_percent) / 100.0,
+        ],
+        bar_width,
+    );
+    let colors = [USR_COLOR, SYS_COLOR, IOWAIT_COLOR, STEAL_COLOR];
 
     let mut spans = Vec::with_capacity(8);
     spans.push(Span::styled(label, Style::default().fg(label_color)));
 
     let mut chars_used = 0usize;
-
-    for &(slot_count, color) in segments {
-        if slot_count == 0 {
-            spans.push(Span::styled(String::new(), Style::default().fg(color)));
-            continue;
-        }
-
-        let full_chars = slot_count / 4;
-        let remainder = slot_count % 4;
-
-        let mut s = String::with_capacity(full_chars + 1);
-        for _ in 0..full_chars.min(bar_width.saturating_sub(chars_used)) {
-            s.push(BRAILLE_FULL);
-            chars_used += 1;
-        }
-        // Round up any fractional remainder to a full braille character.
-        if remainder > 0 && chars_used < bar_width {
-            s.push(BRAILLE_FULL);
-            chars_used += 1;
-        }
-
-        spans.push(Span::styled(s, Style::default().fg(color)));
+    for (&count, &color) in cells.iter().zip(&colors) {
+        let segment: String = std::iter::repeat_n(BRAILLE_FULL, count).collect();
+        chars_used += count;
+        spans.push(Span::styled(segment, Style::default().fg(color)));
     }
 
     // Fill remaining with empty braille
@@ -1502,6 +1470,46 @@ mod tests {
         // usr segment (span[1]) should be all BRAILLE_FULL chars
         let usr_content = &line.spans[1].content;
         assert!(usr_content.chars().all(|c| c == BRAILLE_FULL));
+    }
+
+    #[test]
+    fn test_braille_bar_does_not_inflate_small_segments() {
+        // Four 1% segments are 4% of the bar, not four whole cells.
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usr_percent: 1.0,
+            sys_percent: 1.0,
+            iowait_percent: 1.0,
+            steal_percent: 1.0,
+            ..Default::default()
+        };
+        let theme = Theme::cyberpunk();
+        let line = build_braille_bar_line(&core, 60, 4, &theme, None, None, 0);
+        let filled: usize = line.spans[1..=4]
+            .iter()
+            .map(|s| s.content.chars().filter(|&c| c == BRAILLE_FULL).count())
+            .sum();
+        assert!(
+            filled <= 3,
+            "4% of a ~50-cell bar is two cells, got {filled}"
+        );
+    }
+
+    #[test]
+    fn test_braille_bar_keeps_its_width() {
+        let core = CpuCoreSnapshot {
+            name: "cpu0".to_string(),
+            usr_percent: 37.5,
+            sys_percent: 37.5,
+            iowait_percent: 12.5,
+            steal_percent: 12.5,
+            ..Default::default()
+        };
+        let theme = Theme::cyberpunk();
+        for width in 12..80u16 {
+            let line = build_braille_bar_line(&core, width, 4, &theme, None, None, 0);
+            assert_eq!(line.width(), usize::from(width), "width {width}");
+        }
     }
 
     #[test]
