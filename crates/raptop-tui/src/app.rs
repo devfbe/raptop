@@ -3,6 +3,7 @@
 //! The main application struct, event loop, keyboard handling, view switching,
 //! and UI layout orchestration. This is the heart of the TUI frontend.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -21,7 +22,8 @@ use raptop_core::{
     collector::SystemCollector,
     models::{
         clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
-        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SystemSnapshot,
+        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection,
+        SystemSnapshot,
     },
 };
 
@@ -258,6 +260,12 @@ pub struct App {
     /// match `config.mouse_enabled`.
     mouse_captured: bool,
 
+    /// Bumped whenever a new snapshot is taken over, so caches built from
+    /// the old one know to rebuild.
+    snapshot_generation: u64,
+    /// The process list as last filtered and sorted.
+    process_list: ProcessListCache,
+
     /// Monotonically increasing tick counter for animations (fan spin, etc.).
     tick: u64,
 
@@ -322,6 +330,8 @@ impl App {
             status_area: ratatui::layout::Rect::default(),
             tab_hits: Vec::new(),
             mouse_captured: true,
+            snapshot_generation: 0,
+            process_list: ProcessListCache::default(),
             tick: 0,
             last_frame_width: 80,
         }
@@ -420,7 +430,7 @@ impl App {
     /// Takes ownership of the terminal, draws the UI, and handles events
     /// until the user quits.
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
-        let mut last_refresh = Instant::now();
+        let mut last_tick = Instant::now();
 
         if let Some(enabled) = self.take_mouse_capture_change() {
             crate::terminal::set_mouse_capture(enabled)?;
@@ -430,31 +440,13 @@ impl App {
         terminal.draw(|frame| self.draw(frame))?;
 
         loop {
-            // Calculate time until next refresh
-            let elapsed = last_refresh.elapsed();
-            let timeout = if self.paused {
-                Duration::from_millis(100) // Still poll events when paused
-            } else if elapsed >= self.refresh_interval {
-                Duration::ZERO
-            } else {
-                self.refresh_interval - elapsed
-            };
-
-            // Poll for events. Wake up at least every SIGNAL_CHECK_INTERVAL
-            // so SIGTERM & co. are noticed even with a long refresh interval.
-            let mut needs_redraw = event::poll(timeout.min(SIGNAL_CHECK_INTERVAL))?;
-            if needs_redraw {
-                match event::read()? {
-                    Event::Key(key) => {
-                        if key.kind == KeyEventKind::Press {
-                            self.handle_key(key.code, key.modifiers);
-                        }
-                    }
-                    Event::Mouse(mouse) => {
-                        self.handle_mouse(mouse.kind, mouse.column, mouse.row);
-                    }
-                    _ => {}
-                }
+            // Sleep until the next tick or event. Wake up at least every
+            // SIGNAL_CHECK_INTERVAL so SIGTERM & co. are noticed even with a
+            // long refresh interval.
+            let timeout = self.refresh_interval.saturating_sub(last_tick.elapsed());
+            let mut changed = false;
+            if event::poll(timeout.min(SIGNAL_CHECK_INTERVAL))? {
+                changed = self.handle_event(event::read()?);
             }
 
             if crate::terminal::quit_requested() {
@@ -471,51 +463,60 @@ impl App {
             if crate::terminal::take_suspend_request() || self.suspend_requested {
                 self.suspend_requested = false;
                 crate::terminal::suspend(&mut terminal)?;
-                needs_redraw = true;
+                changed = true;
             }
 
-            // Refresh data if interval elapsed.
-            // The refresh can be expensive (sysinfo + /proc parsing), so we
-            // drain any pending events immediately afterwards to keep Ctrl+C
-            // responsive even when the refresh takes hundreds of milliseconds.
-            let refresh_due = !self.paused && last_refresh.elapsed() >= self.refresh_interval;
-            if !refresh_due && !needs_redraw && !self.paused {
-                // Woke up only to check for signals: nothing changed.
-                continue;
+            let tick_due = last_tick.elapsed() >= self.refresh_interval;
+            if tick_due {
+                last_tick = Instant::now();
             }
-            if refresh_due {
+            let wake = Wake::plan(self.paused, tick_due, changed);
+            if wake.collect {
+                // The refresh can be expensive (sysinfo + /proc parsing), so
+                // drain the events that arrived meanwhile right away to keep
+                // Ctrl+C responsive even when it takes hundreds of milliseconds.
                 let snapshot = self.collector.refresh();
                 self.apply_snapshot(snapshot);
                 self.tick = self.tick.wrapping_add(1);
-                last_refresh = Instant::now();
-
-                // Drain events that arrived during the blocking refresh
                 while event::poll(Duration::ZERO)? {
-                    match event::read()? {
-                        Event::Key(key) if key.kind == KeyEventKind::Press => {
-                            self.handle_key(key.code, key.modifiers);
-                        }
-                        Event::Mouse(mouse) => {
-                            self.handle_mouse(mouse.kind, mouse.column, mouse.row);
-                        }
-                        _ => {}
-                    }
+                    self.handle_event(event::read()?);
                 }
                 if self.should_quit {
                     break;
                 }
             }
-
-            // Redraw
-            terminal.draw(|frame| self.draw(frame))?;
+            if wake.draw {
+                terminal.draw(|frame| self.draw(frame))?;
+            }
         }
 
         Ok(())
     }
 
+    /// Handle one terminal event. Returns whether it may have changed what
+    /// is on screen — bare pointer motion, for one, does not.
+    fn handle_event(&mut self, event: Event) -> bool {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                self.handle_key(key.code, key.modifiers);
+                true
+            }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::Moved => false,
+                kind => {
+                    self.handle_mouse(kind, mouse.column, mouse.row);
+                    true
+                }
+            },
+            Event::Resize(..) => true,
+            _ => false,
+        }
+    }
+
     /// Take over a freshly collected snapshot.
     fn apply_snapshot(&mut self, snapshot: SystemSnapshot) {
         self.snapshot = snapshot;
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
         self.hide_configured_devices();
         self.alert_engine.evaluate(&self.snapshot);
         // A tagged process that exited must not pass its tag on to the
@@ -2428,24 +2429,44 @@ impl App {
             && (self.show_kernel_threads || !proc.is_kernel_thread)
     }
 
-    /// Filter and sort the process list based on current state.
+    /// The process list as the tables show it: filtered, sorted and (with
+    /// `docker_grouping`) grouped by container.
     ///
-    /// After sorting, restores the table selection to the row matching
-    /// the previously tracked PID so the selection doesn't jump.
-    fn filter_and_sort_processes(&mut self) -> Vec<ProcessSnapshot> {
-        let filter_lower = self.process_state.filter.to_lowercase();
+    /// Built once per snapshot and kept until the sort order, the filter or
+    /// a visibility toggle changes, so redraws and key presses in between
+    /// cost nothing. Also puts the table selection back on the tracked PID,
+    /// so the selection doesn't jump when the list is re-sorted.
+    fn filter_and_sort_processes(&mut self) -> Arc<Vec<ProcessSnapshot>> {
+        let key = ProcessListKey {
+            generation: self.snapshot_generation,
+            sort_field: self.process_state.sort_field,
+            sort_direction: self.process_state.sort_direction,
+            filter: self.process_state.filter.clone(),
+            show_threads: self.show_threads,
+            show_kernel_threads: self.show_kernel_threads,
+            docker_grouping: self.config.docker_grouping,
+        };
+        if self.process_list.key.as_ref() != Some(&key) {
+            let procs = self.build_process_list(&key.filter);
+            self.process_list.processes = Arc::new(procs);
+            self.process_list.key = Some(key);
+            self.process_list.builds += 1;
+        }
+
+        let procs = Arc::clone(&self.process_list.processes);
+        self.process_state.restore_selection_by_pid(&procs);
+        procs
+    }
+
+    /// Filter, sort and group the snapshot's processes from scratch.
+    fn build_process_list(&self, filter: &str) -> Vec<ProcessSnapshot> {
+        let filter_lower = filter.to_lowercase();
         let mut procs: Vec<ProcessSnapshot> = self
             .snapshot
             .processes
             .iter()
             .filter(|p| self.shows_process(p))
-            .filter(|p| {
-                filter_lower.is_empty()
-                    || p.name.to_lowercase().contains(&filter_lower)
-                    || p.command.to_lowercase().contains(&filter_lower)
-                    || p.user.to_lowercase().contains(&filter_lower)
-                    || p.pid.to_string().contains(&filter_lower)
-            })
+            .filter(|p| filter_lower.is_empty() || process_matches(p, &filter_lower))
             .cloned()
             .collect();
 
@@ -2457,11 +2478,55 @@ impl App {
         if self.config.docker_grouping {
             procs = group_container_processes(procs, &self.snapshot.containers);
         }
-
-        // Restore selection to the tracked PID's new position
-        self.process_state.restore_selection_by_pid(&procs);
-
         procs
+    }
+}
+
+/// Everything the shown process list depends on. While it stays the same,
+/// the cached list is still valid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProcessListKey {
+    generation: u64,
+    sort_field: ProcessSortField,
+    sort_direction: SortDirection,
+    filter: String,
+    show_threads: bool,
+    show_kernel_threads: bool,
+    docker_grouping: bool,
+}
+
+/// The filtered and sorted process list from the last build.
+#[derive(Debug, Default)]
+struct ProcessListCache {
+    /// What the list was built from; `None` before the first build.
+    key: Option<ProcessListKey>,
+    /// The list itself, shared with the callers that need it.
+    processes: Arc<Vec<ProcessSnapshot>>,
+    /// How often the list was rebuilt (lets tests see the cache work).
+    builds: u64,
+}
+
+/// Whether `proc` matches the text filter `filter_lower` (already lowercase)
+/// by name, command, user or PID.
+fn process_matches(proc: &ProcessSnapshot, filter_lower: &str) -> bool {
+    contains_ignore_case(&proc.name, filter_lower)
+        || contains_ignore_case(&proc.command, filter_lower)
+        || contains_ignore_case(&proc.user, filter_lower)
+        || proc.pid.to_string().contains(filter_lower)
+}
+
+/// Case-insensitive substring test; `needle_lower` must be lowercase.
+/// Avoids allocating a lowercased copy of `haystack` when it is plain ASCII.
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        needle.is_empty()
+            || haystack
+                .as_bytes()
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
     }
 }
 
@@ -2520,6 +2585,29 @@ fn group_container_processes(
         }
     }
     grouped
+}
+
+/// What one pass through the event loop has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wake {
+    /// Collect a new snapshot.
+    collect: bool,
+    /// Redraw the screen.
+    draw: bool,
+}
+
+impl Wake {
+    /// Plan a pass: `tick_due` when the refresh interval elapsed, `changed`
+    /// when an event may have changed the screen.
+    ///
+    /// Paused, a tick collects nothing but still redraws (the clock moves
+    /// on); a wake-up that only checked for signals draws nothing at all.
+    fn plan(paused: bool, tick_due: bool, changed: bool) -> Self {
+        Self {
+            collect: tick_due && !paused,
+            draw: tick_due || changed,
+        }
+    }
 }
 
 /// Display width of `spans` in terminal cells.
@@ -2913,6 +3001,7 @@ mod tests {
     fn test_process_list_hides_threads_by_default() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
+        app.snapshot_generation += 1;
 
         let shown = app.filter_and_sort_processes();
         let names: Vec<&str> = shown.iter().map(|p| p.name.as_str()).collect();
@@ -2923,6 +3012,7 @@ mod tests {
     fn test_h_key_reveals_threads() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
+        app.snapshot_generation += 1;
 
         app.handle_key(KeyCode::Char('H'), KeyModifiers::NONE);
         assert_eq!(app.filter_and_sort_processes().len(), 4);
@@ -2935,6 +3025,7 @@ mod tests {
     fn test_kernel_threads_follow_their_setting() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
+        app.snapshot_generation += 1;
 
         assert!(!app
             .filter_and_sort_processes()
@@ -2956,6 +3047,7 @@ mod tests {
     fn test_text_filter_still_applies_with_threads_hidden() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = threaded_snapshot();
+        app.snapshot_generation += 1;
         app.process_state.filter = "nothing-matches".to_string();
 
         assert!(app.filter_and_sort_processes().is_empty());
@@ -3202,6 +3294,7 @@ mod tests {
                 ..Default::default()
             },
         ];
+        app.snapshot_generation += 1;
         app.process_state.visible_count = 3;
         app.process_state.table_state.select(Some(0));
 
@@ -3239,6 +3332,7 @@ mod tests {
             name: "only".into(),
             ..Default::default()
         }];
+        app.snapshot_generation += 1;
         app.process_state.visible_count = 1;
         app.process_state.table_state.select(Some(0));
 
@@ -3284,6 +3378,7 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![proc_with(99_999_911, None, "a", 0.0)];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.process_state.table_state.select(Some(0));
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
@@ -3323,6 +3418,7 @@ mod tests {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.set_view(View::Process);
         app.snapshot.processes = vec![proc_with(std::process::id(), None, "raptop", 0.0)];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.process_state.table_state.select(Some(0));
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
@@ -3339,6 +3435,7 @@ mod tests {
         // Start time 1001 is not init's real one, so even the second Enter
         // is refused by the identity check and nothing is signalled.
         app.snapshot.processes = vec![proc_with(1, None, "init", 0.0)];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.process_state.table_state.select(Some(0));
         app.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
@@ -3375,6 +3472,7 @@ mod tests {
             proc_with(99_999_911, None, "tagged", 30.0),
             proc_with(99_999_922, None, "cursor", 20.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.process_state.table_state.select(Some(0));
 
@@ -3399,6 +3497,7 @@ mod tests {
             proc_with(99_999_911, Some(99_999_901), "b", 30.0),
             proc_with(99_999_922, None, "c", 50.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         assert_eq!(
@@ -3428,6 +3527,7 @@ mod tests {
             proc_with(99_999_911, None, "a", 30.0),
             proc_with(99_999_922, None, "b", 20.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 50);
         app.process_state.table_state.select(Some(0));
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
@@ -3437,6 +3537,7 @@ mod tests {
 
         // b now uses more CPU and moves to the top.
         app.snapshot.processes[1].cpu_percent = 90.0;
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 50);
         let procs = app.filter_and_sort_processes();
         assert_eq!(
@@ -3455,6 +3556,7 @@ mod tests {
             proc_with(99_999_911, None, "a", 30.0),
             proc_with(99_999_922, None, "b", 20.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         drawn(&mut app, 120, 24);
@@ -3464,6 +3566,7 @@ mod tests {
         );
 
         app.snapshot.processes[1].cpu_percent = 90.0;
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         assert_eq!(
             app.process_tree_state.selected_pid(&app.tree_nodes),
@@ -3482,6 +3585,7 @@ mod tests {
             proc_with(99_999_911, Some(99_999_901), "a", 30.0),
             proc_with(99_999_922, Some(99_999_901), "b", 20.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         app.handle_key(KeyCode::End, KeyModifiers::NONE);
         drawn(&mut app, 120, 24);
@@ -4441,6 +4545,7 @@ mod tests {
             let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.snapshot.processes =
                 vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
+            app.snapshot_generation += 1;
             app.process_state.visible_count = 2;
             app.set_view(view);
             for key in [KeyCode::Down, KeyCode::Up, KeyCode::End, KeyCode::Home] {
@@ -4482,6 +4587,7 @@ mod tests {
     fn test_mouse_wheel_in_cpu_view_does_not_scroll_the_hidden_process_table() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
         app.snapshot.processes = vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
+        app.snapshot_generation += 1;
         app.set_view(View::Process);
         drawn(&mut app, 120, 30);
         let selected = app.process_state.table_state.selected();
@@ -4548,6 +4654,7 @@ mod tests {
             proc_with(99_999_911, None, "b", 2.0),
             proc_with(99_999_922, None, "c", 1.0),
         ];
+        app.snapshot_generation += 1;
         drawn(&mut app, 120, 24);
         let area = app.process_area;
         left_click(&mut app, area.x + 3, area.y + 4);
@@ -4590,6 +4697,96 @@ mod tests {
             app.theme_name, theme,
             "a tab click does not change the theme"
         );
+    }
+
+    #[test]
+    fn test_pointer_motion_does_not_cause_a_redraw() {
+        use crossterm::event::{KeyEvent, MouseEvent};
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let mouse = |kind| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 3,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert!(!app.handle_event(mouse(MouseEventKind::Moved)));
+        assert!(app.handle_event(mouse(MouseEventKind::ScrollDown)));
+        assert!(app.handle_event(Event::Resize(80, 24)));
+        assert!(app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::NONE
+        ))));
+    }
+
+    #[test]
+    fn test_process_list_is_cached_until_something_it_depends_on_changes() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.apply_snapshot(SystemSnapshot {
+            processes: vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)],
+            ..SystemSnapshot::default()
+        });
+        assert_eq!(app.filter_and_sort_processes()[0].pid, 22);
+        let builds = app.process_list.builds;
+        drawn(&mut app, 120, 24);
+        drawn(&mut app, 120, 24);
+        assert_eq!(
+            app.process_list.builds, builds,
+            "redraws reuse the sorted list"
+        );
+
+        app.handle_key(KeyCode::Char('p'), KeyModifiers::NONE);
+        assert_eq!(
+            app.filter_and_sort_processes()[0].pid,
+            22,
+            "PID, descending"
+        );
+        app.handle_key(KeyCode::Char('p'), KeyModifiers::NONE);
+        assert_eq!(
+            app.filter_and_sort_processes()[0].pid,
+            11,
+            "sort change rebuilds"
+        );
+
+        app.process_state.filter = "b".into();
+        assert_eq!(
+            app.filter_and_sort_processes().len(),
+            1,
+            "filter change rebuilds"
+        );
+
+        app.process_state.filter.clear();
+        app.apply_snapshot(SystemSnapshot {
+            processes: vec![proc_with(33, None, "c", 1.0)],
+            ..SystemSnapshot::default()
+        });
+        assert_eq!(
+            app.filter_and_sort_processes()[0].pid,
+            33,
+            "new data rebuilds"
+        );
+    }
+
+    #[test]
+    fn test_paused_loop_only_redraws_when_something_changed() {
+        let paused_idle = Wake::plan(true, false, false);
+        assert!(!paused_idle.draw, "a paused, idle wake-up draws nothing");
+        assert!(!paused_idle.collect);
+
+        let paused_tick = Wake::plan(true, true, false);
+        assert!(paused_tick.draw, "the clock still moves on while paused");
+        assert!(!paused_tick.collect, "but no data is collected");
+
+        let paused_key = Wake::plan(true, false, true);
+        assert!(paused_key.draw && !paused_key.collect);
+
+        let running_tick = Wake::plan(false, true, false);
+        assert!(running_tick.draw && running_tick.collect);
+
+        let running_idle = Wake::plan(false, false, false);
+        assert!(!running_idle.draw && !running_idle.collect);
     }
 
     #[test]
