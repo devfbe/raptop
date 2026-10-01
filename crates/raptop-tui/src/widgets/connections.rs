@@ -50,7 +50,14 @@ use raptop_core::models::{NetConnection, NetState};
 
 use crate::{
     theme::Theme,
-    widgets::{key_hints::hint_line, process::filter_spans},
+    widgets::{
+        key_hints::hint_line,
+        process::filter_spans,
+        table_layout::{
+            contains_ignore_case, display_width, fit_columns, fit_columns_from, grow_columns,
+            row_window, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        },
+    },
 };
 
 /// Total number of columns in the connections table.
@@ -199,17 +206,31 @@ impl ConnectionsState {
 }
 
 /// Sort connections according to the current sort configuration.
-fn sort_connections(conns: &mut [NetConnection], field: ConnectionsSortField, ascending: bool) {
+///
+/// Works on owned connections or references alike, so the view can sort
+/// references instead of cloning every connection on every frame.
+fn sort_connections<C: std::borrow::Borrow<NetConnection>>(
+    conns: &mut [C],
+    field: ConnectionsSortField,
+    ascending: bool,
+) {
     conns.sort_by(|a, b| {
+        let (a, b) = (a.borrow(), b.borrow());
         let ord = match field {
-            ConnectionsSortField::Proto => a.protocol.to_string().cmp(&b.protocol.to_string()),
+            // Declaration order is also the alphabetical one: TCP, TCP6, UDP, UDP6.
+            ConnectionsSortField::Proto => (a.protocol as u8).cmp(&(b.protocol as u8)),
             // Rank by usefulness (listeners, then live sockets), not alphabet —
             // otherwise TIME_WAIT churn sits at the top of the list.
-            ConnectionsSortField::State => a
-                .state
-                .sort_rank()
-                .cmp(&b.state.sort_rank())
-                .then_with(|| a.state.to_string().cmp(&b.state.to_string())),
+            ConnectionsSortField::State => {
+                a.state.sort_rank().cmp(&b.state.sort_rank()).then_with(|| {
+                    // Alphabetical within a rank; only formats when it decides.
+                    if a.state == b.state {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        a.state.to_string().cmp(&b.state.to_string())
+                    }
+                })
+            }
             ConnectionsSortField::LocalPort => a.local_port.cmp(&b.local_port),
             ConnectionsSortField::RemotePort => a.remote_port.cmp(&b.remote_port),
             ConnectionsSortField::RxQueue => a.rx_queue.cmp(&b.rx_queue),
@@ -222,6 +243,19 @@ fn sort_connections(conns: &mut [NetConnection], field: ConnectionsSortField, as
             ord.reverse()
         }
     });
+}
+
+/// Whether `conn` matches the text filter `filter_lower` (lowercase) by
+/// address, port or process name.
+fn connection_matches(conn: &NetConnection, filter_lower: &str) -> bool {
+    contains_ignore_case(&conn.local_addr, filter_lower)
+        || contains_ignore_case(&conn.remote_addr, filter_lower)
+        || conn
+            .process_name
+            .as_deref()
+            .is_some_and(|name| contains_ignore_case(name, filter_lower))
+        || conn.local_port.to_string().contains(filter_lower)
+        || conn.remote_port.to_string().contains(filter_lower)
 }
 
 /// Format a queue size for display — show raw bytes, highlight when > 0.
@@ -245,34 +279,12 @@ pub fn render_connections(
     connections: &[NetConnection],
     state: &mut ConnectionsState,
 ) {
-    // Filter connections
-    let filtered: Vec<&NetConnection> = connections
+    let filter_lower = state.filter.to_lowercase();
+    let mut sorted: Vec<&NetConnection> = connections
         .iter()
-        .filter(|c| {
-            if state.filter_listen_only && c.state != NetState::Listen {
-                return false;
-            }
-            if !state.filter.is_empty() {
-                let f = state.filter.to_lowercase();
-                let matches = c.local_addr.to_lowercase().contains(&f)
-                    || c.remote_addr.to_lowercase().contains(&f)
-                    || c.process_name
-                        .as_deref()
-                        .unwrap_or("")
-                        .to_lowercase()
-                        .contains(&f)
-                    || c.local_port.to_string().contains(&f)
-                    || c.remote_port.to_string().contains(&f);
-                if !matches {
-                    return false;
-                }
-            }
-            true
-        })
+        .filter(|c| !state.filter_listen_only || c.state == NetState::Listen)
+        .filter(|c| filter_lower.is_empty() || connection_matches(c, &filter_lower))
         .collect();
-
-    // Sort filtered connections: clone into owned vec for sorting
-    let mut sorted: Vec<NetConnection> = filtered.into_iter().cloned().collect();
     sort_connections(&mut sorted, state.sort_field, state.sort_ascending);
 
     state.visible_count = sorted.len();
@@ -344,26 +356,64 @@ pub fn render_connections(
         "Process",
     ];
 
-    let all_widths: [Constraint; CONNECTIONS_COLUMN_COUNT] = [
-        Constraint::Length(5),  // Proto
-        Constraint::Min(12),    // Local Addr
-        Constraint::Length(6),  // Local Port
-        Constraint::Min(12),    // Remote Addr
-        Constraint::Length(6),  // Remote Port
-        Constraint::Length(12), // State
-        Constraint::Length(6),  // RxQ
-        Constraint::Length(6),  // TxQ
-        Constraint::Length(7),  // PID
-        Constraint::Min(10),    // Process
+    // Who is talking to whom comes first; queue sizes are detail a narrow
+    // terminal can do without.
+    const COLUMN_FITS: [ColumnFit; CONNECTIONS_COLUMN_COUNT] = [
+        ColumnFit::new(5, 0),  // Proto
+        ColumnFit::new(15, 1), // Local Address (grows)
+        ColumnFit::new(5, 2),  // Local Port
+        ColumnFit::new(15, 3), // Remote Address (grows)
+        ColumnFit::new(5, 4),  // Remote Port
+        ColumnFit::new(11, 5), // State — "ESTABLISHED"
+        ColumnFit::new(6, 8),  // RxQ
+        ColumnFit::new(6, 9),  // TxQ
+        ColumnFit::new(7, 7),  // PID
+        ColumnFit::new(10, 6), // Process (grows)
     ];
 
-    // Apply horizontal scrolling: pin first column (Proto)
-    let offset = state
-        .column_offset
-        .min(CONNECTIONS_COLUMN_COUNT.saturating_sub(2));
-    let visible_columns: Vec<usize> = std::iter::once(0)
-        .chain((1 + offset)..CONNECTIONS_COLUMN_COUNT)
-        .collect();
+    // Inside the block, minus its two borders.
+    let inner_width = area.width.saturating_sub(2);
+
+    // Without horizontal scrolling show what fits by priority; once scrolled,
+    // a consecutive run from the offset, still without clipping anything.
+    let visible_columns: Vec<usize> = if state.column_offset == 0 {
+        fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
+    } else {
+        let offset = state
+            .column_offset
+            .min(CONNECTIONS_COLUMN_COUNT.saturating_sub(2));
+        let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
+        fit_columns_from(
+            inner_width,
+            TABLE_COLUMN_SPACING,
+            &min_widths,
+            &[0],
+            1 + offset,
+        )
+    };
+
+    // Addresses (IPv6 ones easily run to 39 characters) and process names get
+    // the leftover space, up to the longest one in the list; anything still
+    // too long is cut with an ellipsis rather than clipped silently.
+    let widest = |text: fn(&NetConnection) -> &str| -> u16 {
+        sorted
+            .iter()
+            .map(|c| display_width(text(c)))
+            .max()
+            .unwrap_or(0)
+            .min(u16::MAX as usize) as u16
+    };
+    let column_widths = grow_columns(
+        inner_width,
+        TABLE_COLUMN_SPACING,
+        &COLUMN_FITS,
+        &visible_columns,
+        &[
+            (1, widest(|c| c.local_addr.as_str())),
+            (3, widest(|c| c.remote_addr.as_str())),
+            (9, widest(|c| c.process_name.as_deref().unwrap_or("-"))),
+        ],
+    );
 
     let header_cells: Vec<Cell> = visible_columns
         .iter()
@@ -378,9 +428,66 @@ pub fn render_connections(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows: Vec<Row> = sorted
+    // Only the rows on screen are built: border, header and border take 3.
+    let window = row_window(
+        &mut state.table_state,
+        sorted.len(),
+        usize::from(area.height.saturating_sub(3)),
+    );
+
+    let rows: Vec<Row> = sorted[window.range()]
         .iter()
         .map(|conn| {
+            let cells = visible_columns
+                .iter()
+                .zip(&column_widths)
+                .map(|(&i, &width)| connection_cell(conn, i, width, theme));
+            Row::new(cells)
+        })
+        .collect();
+
+    let widths: Vec<Constraint> = column_widths
+        .iter()
+        .map(|&w| Constraint::Length(w))
+        .collect();
+
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(block)
+        .row_highlight_style(theme.selection_style());
+
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, area, &mut window_state);
+}
+
+/// Cell `column` of `conn`'s row, cut to `width` cells where it is text.
+fn connection_cell(
+    conn: &NetConnection,
+    column: usize,
+    width: u16,
+    theme: &Theme,
+) -> Cell<'static> {
+    let fit = |text: &str| truncate_with_ellipsis(text, usize::from(width));
+    let queue = |value: u64| {
+        let color = if value > 0 {
+            theme.alert_critical
+        } else {
+            theme.fg_dim
+        };
+        let modifier = if value > 0 {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        };
+        Cell::from(format_queue(value)).style(Style::default().fg(color).add_modifier(modifier))
+    };
+    match column {
+        0 => Cell::from(conn.protocol.to_string()).style(Style::default().fg(theme.fg_highlight)),
+        1 => Cell::from(fit(&conn.local_addr)).style(Style::default().fg(theme.fg)),
+        2 => Cell::from(conn.local_port.to_string()).style(Style::default().fg(theme.net_rx)),
+        3 => Cell::from(fit(&conn.remote_addr)).style(Style::default().fg(theme.fg)),
+        4 => Cell::from(conn.remote_port.to_string()).style(Style::default().fg(theme.net_tx)),
+        5 => {
             let state_color = match conn.state {
                 NetState::Established => theme.alert_ok,
                 NetState::Listen => theme.net_rx,
@@ -390,79 +497,99 @@ pub fn render_connections(
                 NetState::Stateless => theme.fg_dim,
                 _ => theme.fg,
             };
-
-            let pid_str = conn.pid.map_or("-".to_string(), |p| p.to_string());
-            let name_str = conn.process_name.as_deref().unwrap_or("-");
-
-            // Queue colors: red when > 0
-            let rxq_color = if conn.rx_queue > 0 {
-                theme.alert_critical
-            } else {
-                theme.fg_dim
-            };
-            let txq_color = if conn.tx_queue > 0 {
-                theme.alert_critical
-            } else {
-                theme.fg_dim
-            };
-
-            let all_cells: Vec<Cell> = vec![
-                Cell::from(conn.protocol.to_string())
-                    .style(Style::default().fg(theme.fg_highlight)),
-                Cell::from(conn.local_addr.as_str()).style(Style::default().fg(theme.fg)),
-                Cell::from(conn.local_port.to_string()).style(Style::default().fg(theme.net_rx)),
-                Cell::from(conn.remote_addr.as_str()).style(Style::default().fg(theme.fg)),
-                Cell::from(conn.remote_port.to_string()).style(Style::default().fg(theme.net_tx)),
-                Cell::from(conn.state.to_string()).style(
-                    Style::default()
-                        .fg(state_color)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Cell::from(format_queue(conn.rx_queue)).style(
-                    Style::default()
-                        .fg(rxq_color)
-                        .add_modifier(if conn.rx_queue > 0 {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                ),
-                Cell::from(format_queue(conn.tx_queue)).style(
-                    Style::default()
-                        .fg(txq_color)
-                        .add_modifier(if conn.tx_queue > 0 {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                ),
-                Cell::from(pid_str).style(Style::default().fg(theme.fg_dim)),
-                Cell::from(name_str).style(Style::default().fg(theme.fg)),
-            ];
-
-            let visible_cells: Vec<Cell> = visible_columns
-                .iter()
-                .map(|&i| all_cells[i].clone())
-                .collect();
-
-            Row::new(visible_cells)
-        })
-        .collect();
-
-    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
-
-    let table = Table::new(rows, widths)
-        .header(header)
-        .block(block)
-        .row_highlight_style(theme.selection_style());
-
-    frame.render_stateful_widget(table, area, &mut state.table_state);
+            Cell::from(conn.state.to_string()).style(
+                Style::default()
+                    .fg(state_color)
+                    .add_modifier(Modifier::BOLD),
+            )
+        }
+        6 => queue(conn.rx_queue),
+        7 => queue(conn.tx_queue),
+        8 => Cell::from(conn.pid.map_or_else(|| "-".to_string(), |p| p.to_string()))
+            .style(Style::default().fg(theme.fg_dim)),
+        _ => Cell::from(fit(conn.process_name.as_deref().unwrap_or("-")))
+            .style(Style::default().fg(theme.fg)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use raptop_core::models::NetProtocol;
+
+    /// Render with `render` into a `width` × `height` screen, one string per row.
+    fn screen(width: u16, height: u16, render: impl FnOnce(&mut Frame)) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(render).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    const IPV6: &str = "2001:db8:85a3:1234:5678:8a2e:370:7334";
+
+    fn ipv6_connection() -> NetConnection {
+        NetConnection {
+            protocol: NetProtocol::Tcp6,
+            local_addr: IPV6.into(),
+            local_port: 443,
+            remote_addr: "2a00:1450:4001:82b::200e".into(),
+            remote_port: 51234,
+            state: NetState::Established,
+            pid: Some(4242),
+            process_name: Some("nginx".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_long_ipv6_addresses_are_shown_whole_or_cut_visibly() {
+        let theme = Theme::cyberpunk();
+        let conns = vec![ipv6_connection()];
+        for width in [70u16, 100, 200] {
+            let mut state = ConnectionsState::default();
+            let rows = screen(width, 6, |f| {
+                render_connections(f, f.area(), &theme, &conns, &mut state)
+            });
+            let row = rows.iter().find(|r| r.contains("TCP6")).expect("data row");
+            assert!(
+                row.contains(IPV6) || row.contains('…'),
+                "width {width}: address clipped without a mark: {row:?}"
+            );
+            if width == 200 {
+                assert!(
+                    row.contains(IPV6),
+                    "room enough for the whole address: {row:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_only_the_rows_on_screen_are_drawn_and_the_selection_scrolls_into_view() {
+        let theme = Theme::cyberpunk();
+        let conns: Vec<NetConnection> = (0..5_000u16)
+            .map(|port| NetConnection {
+                local_port: port,
+                state: NetState::Listen,
+                ..Default::default()
+            })
+            .collect();
+        let mut state = ConnectionsState {
+            sort_field: ConnectionsSortField::LocalPort,
+            ..Default::default()
+        };
+        state.table_state.select(Some(4_321));
+        let rows = screen(120, 12, |f| {
+            render_connections(f, f.area(), &theme, &conns, &mut state)
+        });
+        assert!(rows.iter().any(|r| r.contains("4321")), "{rows:#?}");
+        assert_eq!(state.visible_count, 5_000);
+        assert!(state.table_state.offset() <= 4_321);
+        assert!(state.table_state.offset() + 12 > 4_321);
+    }
 
     #[test]
     fn test_connections_state_default() {

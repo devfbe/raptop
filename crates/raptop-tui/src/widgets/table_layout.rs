@@ -10,7 +10,7 @@
 //! width below which it stops being readable and how important it is; the
 //! layout keeps the important ones at full width and drops the rest.
 //!
-//! Used by the process, disk, and network tables.
+//! Used by the process, disk, network, connections and container tables.
 
 /// Gap ratatui leaves between two table columns by default.
 ///
@@ -176,6 +176,124 @@ pub(crate) fn zone_at<T: Copy>(zones: &[(u16, u16, T)], x: u16) -> Option<T> {
         .map(|&(_, _, payload)| payload)
 }
 
+/// The slice of a table's rows that is on screen.
+///
+/// ratatui's `Table` happily takes every row and scrolls through them itself,
+/// but then every row has to be built — every cell formatted — on every
+/// frame, even though only a screenful is drawn. Tables here build just the
+/// rows in `start..end` and render them with [`RowWindow::state`], whose
+/// selection is relative to `start`.
+#[derive(Debug, Clone)]
+pub(crate) struct RowWindow {
+    /// Index of the first row on screen.
+    pub start: usize,
+    /// One past the last row on screen.
+    pub end: usize,
+    /// Table state for rendering the rows `start..end`.
+    pub state: ratatui::widgets::TableState,
+}
+
+impl RowWindow {
+    /// The row indices on screen.
+    pub(crate) fn range(&self) -> std::ops::Range<usize> {
+        self.start..self.end
+    }
+}
+
+/// Work out which of `total` rows fit into `height` lines, scrolling the
+/// way ratatui does: as little as needed to keep the selection in view.
+///
+/// Updates `state` itself — selection clamped to the rows that exist,
+/// offset set to the first row shown — so it keeps describing the full
+/// table (click handling reads the offset back).
+pub(crate) fn row_window(
+    state: &mut ratatui::widgets::TableState,
+    total: usize,
+    height: usize,
+) -> RowWindow {
+    let selected = state.selected().map(|i| i.min(total.saturating_sub(1)));
+    if total == 0 {
+        state.select(None);
+    } else {
+        state.select(selected);
+    }
+    let selected = state.selected();
+
+    let height = height.max(1);
+    let mut start = state.offset().min(total.saturating_sub(height));
+    if let Some(sel) = selected {
+        if sel < start {
+            start = sel;
+        } else if sel >= start + height {
+            start = sel + 1 - height;
+        }
+    }
+    *state.offset_mut() = start;
+
+    let end = (start + height).min(total);
+    let window_state =
+        ratatui::widgets::TableState::default().with_selected(selected.map(|s| s - start));
+    RowWindow {
+        start,
+        end,
+        state: window_state,
+    }
+}
+
+/// Final widths for the columns in `visible` (indices into `columns`).
+///
+/// Every column gets its minimum width. The columns listed in `growing`
+/// as `(column index, widest value it holds)` then share whatever space is
+/// left, each up to that widest value — so long values are shown whole when
+/// there is room, and a wide terminal does not stretch short ones.
+pub(crate) fn grow_columns(
+    available_width: u16,
+    spacing: u16,
+    columns: &[ColumnFit],
+    visible: &[usize],
+    growing: &[(usize, u16)],
+) -> Vec<u16> {
+    let mut widths: Vec<u16> = visible.iter().map(|&i| columns[i].min_width).collect();
+    let used: u16 = widths.iter().fold(0u16, |sum, &w| sum.saturating_add(w));
+    let gaps = spacing.saturating_mul(visible.len().saturating_sub(1) as u16);
+    let mut remaining = available_width.saturating_sub(used.saturating_add(gaps));
+
+    // The visible growing columns with how much more each would like,
+    // smallest wish first: whatever they leave over goes to the others.
+    let mut wishes: Vec<(usize, u16)> = growing
+        .iter()
+        .filter_map(|&(column, widest)| {
+            let slot = visible.iter().position(|&v| v == column)?;
+            Some((slot, widest.saturating_sub(widths[slot])))
+        })
+        .collect();
+    wishes.sort_by_key(|&(_, wish)| wish);
+    let mut left = wishes.len() as u16;
+    for (slot, wish) in wishes {
+        let share = remaining / left.max(1);
+        let grant = wish.min(share);
+        widths[slot] += grant;
+        remaining -= grant;
+        left -= 1;
+    }
+    widths
+}
+
+/// Case-insensitive substring test; `needle_lower` must be lowercase.
+/// Avoids allocating a lowercased copy of `haystack` when it is plain ASCII.
+pub(crate) fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        needle.is_empty()
+            || haystack
+                .as_bytes()
+                .windows(needle.len())
+                .any(|window| window.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
 /// Width of `text` in terminal cells, the way ratatui lays it out: CJK
 /// characters and most emoji take two cells, combining marks none.
 pub(crate) fn display_width(text: &str) -> usize {
@@ -275,6 +393,69 @@ mod tests {
     }
 
     #[test]
+    fn test_row_window_keeps_the_selection_in_view() {
+        use ratatui::widgets::TableState;
+        let mut state = TableState::default().with_selected(Some(50));
+        let window = row_window(&mut state, 100, 10);
+        assert_eq!(window.range(), 41..51, "scrolled just enough");
+        assert_eq!(window.state.selected(), Some(9), "relative to the window");
+        assert_eq!(state.offset(), 41, "the full table's offset is kept up");
+
+        // Moving up within the window does not scroll.
+        state.select(Some(45));
+        assert_eq!(row_window(&mut state, 100, 10).range(), 41..51);
+        // Moving above it scrolls up to the selection.
+        state.select(Some(3));
+        assert_eq!(row_window(&mut state, 100, 10).range(), 3..13);
+    }
+
+    #[test]
+    fn test_row_window_clamps_to_the_rows_that_exist() {
+        use ratatui::widgets::TableState;
+        let mut state = TableState::default().with_selected(Some(500));
+        let window = row_window(&mut state, 20, 10);
+        assert_eq!(state.selected(), Some(19));
+        assert_eq!(window.range(), 10..20);
+
+        let mut state = TableState::default().with_selected(Some(3));
+        let window = row_window(&mut state, 0, 10);
+        assert_eq!(window.range(), 0..0);
+        assert_eq!(state.selected(), None);
+
+        // Fewer rows than lines: everything, from the top.
+        let mut state = TableState::default();
+        *state.offset_mut() = 7;
+        assert_eq!(row_window(&mut state, 5, 10).range(), 0..5);
+    }
+
+    #[test]
+    fn test_grow_columns_shares_the_leftover_up_to_the_widest_value() {
+        let columns = [
+            ColumnFit::new(5, 0),
+            ColumnFit::new(10, 1),
+            ColumnFit::new(10, 2),
+        ];
+        // 5 + 10 + 10 + 2 gaps = 27; 53 cells leave 26 to share.
+        let widths = grow_columns(53, 1, &columns, &[0, 1, 2], &[(1, 14), (2, 60)]);
+        assert_eq!(
+            widths,
+            vec![5, 14, 32],
+            "the short one takes 4, the long one the rest"
+        );
+    }
+
+    #[test]
+    fn test_grow_columns_without_room_keeps_the_minimums() {
+        let columns = [ColumnFit::new(5, 0), ColumnFit::new(10, 1)];
+        assert_eq!(
+            grow_columns(10, 1, &columns, &[0, 1], &[(1, 40)]),
+            vec![5, 10]
+        );
+        // A growing column that is not visible is ignored.
+        assert_eq!(grow_columns(30, 1, &columns, &[0], &[(1, 40)]), vec![5]);
+    }
+
+    #[test]
     fn test_header_hit_zones_follow_the_columns() {
         use ratatui::layout::{Constraint, Rect};
 
@@ -349,6 +530,17 @@ mod tests {
             let cut = truncate_with_ellipsis("日本語のプロセス名🦖", max);
             assert!(display_width(&cut) <= max, "{cut:?} wider than {max}");
         }
+    }
+
+    #[test]
+    fn test_contains_ignore_case() {
+        assert!(contains_ignore_case("NetworkManager", "manager"));
+        assert!(contains_ignore_case("anything", ""));
+        assert!(!contains_ignore_case("sshd", "nginx"));
+        assert!(
+            contains_ignore_case("Größe", "größe"),
+            "non-ASCII falls back"
+        );
     }
 
     #[test]

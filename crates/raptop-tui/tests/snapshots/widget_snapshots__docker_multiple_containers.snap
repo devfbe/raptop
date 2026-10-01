@@ -3,10 +3,10 @@ source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: output
 ---
 ╭ 📦  Containers (2 Docker, 1 Podman) ──────────────────────────────────────────────────────────────────────────────────╮
-│State          Runtime     ID            Name                    Image                  CPU%    Memory    Mem%   PIDs │
-│🟢  Running     🐳  Docker   aaaa1111bbbb  web-frontend            nginx:1.25-alpine      2.5     122.1 MiB 25.0%  4    │
-│🟢  Running     🐳  Docker   111122223333  api-backend             rust:1.77-slim         15.3    333.8 MiB 35.0%  8    │
-│🔴  Exited      🦭  Podman   deadbeef1234  db-postgres             postgres:16            0.0     0 B       0.0%   0    │
+│State          Runtime     ID            Name         Image             CPU%    Memory    Mem%   PIDs                 │
+│🟢  Running     🐳  Docker   aaaa1111bbbb  web-frontend nginx:1.25-alpine 2.5     122.1 MiB 25.0%  4                    │
+│🟢  Running     🐳  Docker   111122223333  api-backend  rust:1.77-slim    15.3    333.8 MiB 35.0%  8                    │
+│🔴  Exited      🦭  Podman   deadbeef1234  db-postgres  postgres:16       0.0     0 B       0.0%   0                    │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

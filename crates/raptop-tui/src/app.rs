@@ -28,6 +28,7 @@ use raptop_core::{
 };
 
 use crate::theme::{Theme, ThemeName};
+use crate::widgets::table_layout::contains_ignore_case;
 use crate::widgets::{
     cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
     memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
@@ -2513,21 +2514,6 @@ fn process_matches(proc: &ProcessSnapshot, filter_lower: &str) -> bool {
         || contains_ignore_case(&proc.command, filter_lower)
         || contains_ignore_case(&proc.user, filter_lower)
         || proc.pid.to_string().contains(filter_lower)
-}
-
-/// Case-insensitive substring test; `needle_lower` must be lowercase.
-/// Avoids allocating a lowercased copy of `haystack` when it is plain ASCII.
-fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        needle.is_empty()
-            || haystack
-                .as_bytes()
-                .windows(needle.len())
-                .any(|window| window.eq_ignore_ascii_case(needle))
-    } else {
-        haystack.to_lowercase().contains(needle_lower)
-    }
 }
 
 /// Pull each container's processes together (`docker_grouping`).

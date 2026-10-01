@@ -16,7 +16,13 @@ use raptop_core::models::Container;
 
 use crate::{
     theme::{format_bytes, Theme},
-    widgets::key_hints::hint_line,
+    widgets::{
+        key_hints::hint_line,
+        table_layout::{
+            display_width, fit_columns, fit_columns_from, grow_columns, row_window,
+            truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        },
+    },
 };
 
 /// Total number of columns in the containers table.
@@ -144,25 +150,60 @@ pub fn render_docker(
         "State", "Runtime", "ID", "Name", "Image", "CPU%", "Memory", "Mem%", "PIDs",
     ];
 
-    let all_widths: [Constraint; DOCKER_COLUMN_COUNT] = [
-        Constraint::Length(14), // State (icon + text)
-        Constraint::Length(11), // Runtime (icon + text)
-        Constraint::Length(13), // ID
-        Constraint::Min(12),    // Name
-        Constraint::Min(15),    // Image
-        Constraint::Length(7),  // CPU%
-        Constraint::Length(9),  // Memory
-        Constraint::Length(6),  // Mem%
-        Constraint::Length(5),  // PIDs
+    // What runs and what it costs come first; IDs and the runtime are detail
+    // a narrow terminal can do without.
+    const COLUMN_FITS: [ColumnFit; DOCKER_COLUMN_COUNT] = [
+        ColumnFit::new(14, 0), // State (icon + text)
+        ColumnFit::new(11, 8), // Runtime (icon + text)
+        ColumnFit::new(13, 7), // ID
+        ColumnFit::new(12, 1), // Name (grows)
+        ColumnFit::new(15, 4), // Image (grows)
+        ColumnFit::new(7, 2),  // CPU%
+        ColumnFit::new(9, 3),  // Memory
+        ColumnFit::new(6, 5),  // Mem%
+        ColumnFit::new(5, 6),  // PIDs
     ];
 
-    // Apply horizontal scrolling: pin first column (State)
-    let offset = state
-        .column_offset
-        .min(DOCKER_COLUMN_COUNT.saturating_sub(2));
-    let visible_columns: Vec<usize> = std::iter::once(0)
-        .chain((1 + offset)..DOCKER_COLUMN_COUNT)
-        .collect();
+    // Inside the block, minus its two borders.
+    let inner_width = area.width.saturating_sub(2);
+
+    let visible_columns: Vec<usize> = if state.column_offset == 0 {
+        fit_columns(inner_width, TABLE_COLUMN_SPACING, &COLUMN_FITS)
+    } else {
+        let offset = state
+            .column_offset
+            .min(DOCKER_COLUMN_COUNT.saturating_sub(2));
+        let min_widths: Vec<u16> = COLUMN_FITS.iter().map(|c| c.min_width).collect();
+        fit_columns_from(
+            inner_width,
+            TABLE_COLUMN_SPACING,
+            &min_widths,
+            &[0],
+            1 + offset,
+        )
+    };
+
+    // Names and image references get the leftover space, up to the longest
+    // one; registry paths with tags run long, so anything still too long is
+    // cut with an ellipsis rather than clipped silently.
+    let widest = |text: fn(&Container) -> &str| -> u16 {
+        containers
+            .iter()
+            .map(|c| display_width(text(c)))
+            .max()
+            .unwrap_or(0)
+            .min(u16::MAX as usize) as u16
+    };
+    let column_widths = grow_columns(
+        inner_width,
+        TABLE_COLUMN_SPACING,
+        &COLUMN_FITS,
+        &visible_columns,
+        &[
+            (3, widest(|c| c.name.as_str())),
+            (4, widest(|c| c.image.as_str())),
+        ],
+    );
 
     let header_cells: Vec<Cell> = visible_columns
         .iter()
@@ -177,69 +218,131 @@ pub fn render_docker(
 
     let header = Row::new(header_cells).height(1);
 
-    let rows = containers.iter().map(|c| {
-        let state_color = match c.state {
-            raptop_core::models::ContainerState::Running => theme.alert_ok,
-            raptop_core::models::ContainerState::Exited => theme.alert_critical,
-            raptop_core::models::ContainerState::Paused => theme.alert_warning,
-            raptop_core::models::ContainerState::Restarting => theme.alert_careful,
-            _ => theme.fg_dim,
-        };
+    // Only the rows on screen are built: border, header and border take 3.
+    let window = row_window(
+        &mut state.table_state,
+        containers.len(),
+        usize::from(area.height.saturating_sub(3)),
+    );
 
-        let runtime_color = match c.runtime {
-            raptop_core::models::ContainerRuntime::Docker => theme.net_rx,
-            raptop_core::models::ContainerRuntime::Podman => theme.net_tx,
-            raptop_core::models::ContainerRuntime::Unknown => theme.fg_dim,
-        };
+    let rows: Vec<Row> = containers[window.range()]
+        .iter()
+        .map(|c| {
+            let cells = visible_columns
+                .iter()
+                .zip(&column_widths)
+                .map(|(&i, &width)| container_cell(c, i, width, theme));
+            Row::new(cells)
+        })
+        .collect();
 
-        let cpu_color = theme.cpu_color_for_percent(c.cpu_percent);
-        let mem_pct = c.memory_percent();
-
-        let all_cells: Vec<Cell> = vec![
-            Cell::from(format!("{} {}", c.state.icon(), c.state))
-                .style(Style::default().fg(state_color)),
-            Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
-                .style(Style::default().fg(runtime_color)),
-            Cell::from(c.short_id.as_str()).style(Style::default().fg(theme.fg_dim)),
-            Cell::from(c.name.as_str()).style(
-                Style::default()
-                    .fg(theme.fg_highlight)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Cell::from(c.image.as_str()).style(Style::default().fg(theme.fg)),
-            Cell::from(format!("{:.1}", c.cpu_percent))
-                .style(Style::default().fg(cpu_color).add_modifier(Modifier::BOLD)),
-            Cell::from(format_bytes(c.memory_bytes)).style(Style::default().fg(theme.mem_used)),
-            Cell::from(if c.memory_limit_bytes > 0 {
-                format!("{:.1}%", mem_pct)
-            } else {
-                "\u{2014}".to_string()
-            })
-            .style(Style::default().fg(theme.fg_dim)),
-            Cell::from(c.pids.to_string()).style(Style::default().fg(theme.fg)),
-        ];
-
-        let visible_cells: Vec<Cell> = visible_columns
-            .iter()
-            .map(|&i| all_cells[i].clone())
-            .collect();
-
-        Row::new(visible_cells)
-    });
-
-    let widths: Vec<Constraint> = visible_columns.iter().map(|&i| all_widths[i]).collect();
+    let widths: Vec<Constraint> = column_widths
+        .iter()
+        .map(|&w| Constraint::Length(w))
+        .collect();
 
     let table = Table::new(rows, widths)
         .header(header)
         .block(block)
         .row_highlight_style(theme.selection_style());
 
-    frame.render_stateful_widget(table, area, &mut state.table_state);
+    let mut window_state = window.state;
+    frame.render_stateful_widget(table, area, &mut window_state);
+}
+
+/// Cell `column` of container `c`'s row, cut to `width` cells where it is text.
+fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Cell<'static> {
+    use raptop_core::models::{ContainerRuntime, ContainerState};
+
+    let fit = |text: &str| truncate_with_ellipsis(text, usize::from(width));
+    match column {
+        0 => {
+            let color = match c.state {
+                ContainerState::Running => theme.alert_ok,
+                ContainerState::Exited => theme.alert_critical,
+                ContainerState::Paused => theme.alert_warning,
+                ContainerState::Restarting => theme.alert_careful,
+                _ => theme.fg_dim,
+            };
+            Cell::from(format!("{} {}", c.state.icon(), c.state)).style(Style::default().fg(color))
+        }
+        1 => {
+            let color = match c.runtime {
+                ContainerRuntime::Docker => theme.net_rx,
+                ContainerRuntime::Podman => theme.net_tx,
+                ContainerRuntime::Unknown => theme.fg_dim,
+            };
+            Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
+                .style(Style::default().fg(color))
+        }
+        2 => Cell::from(fit(&c.short_id)).style(Style::default().fg(theme.fg_dim)),
+        3 => Cell::from(fit(&c.name)).style(
+            Style::default()
+                .fg(theme.fg_highlight)
+                .add_modifier(Modifier::BOLD),
+        ),
+        4 => Cell::from(fit(&c.image)).style(Style::default().fg(theme.fg)),
+        5 => Cell::from(format!("{:.1}", c.cpu_percent)).style(
+            Style::default()
+                .fg(theme.cpu_color_for_percent(c.cpu_percent))
+                .add_modifier(Modifier::BOLD),
+        ),
+        6 => Cell::from(format_bytes(c.memory_bytes)).style(Style::default().fg(theme.mem_used)),
+        7 => Cell::from(if c.memory_limit_bytes > 0 {
+            format!("{:.1}%", c.memory_percent())
+        } else {
+            "\u{2014}".to_string()
+        })
+        .style(Style::default().fg(theme.fg_dim)),
+        _ => Cell::from(c.pids.to_string()).style(Style::default().fg(theme.fg)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Render with `render` into a `width` × `height` screen, one string per row.
+    fn screen(width: u16, height: u16, render: impl FnOnce(&mut Frame)) -> Vec<String> {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(render).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    const IMAGE: &str = "registry.example.com/platform/very-long-image-name:2024.10.01-build.12345";
+
+    #[test]
+    fn test_long_image_names_are_shown_whole_or_cut_visibly() {
+        let theme = Theme::cyberpunk();
+        let containers = vec![Container {
+            id: "abc".into(),
+            short_id: "abc".into(),
+            name: "web".into(),
+            image: IMAGE.into(),
+            ..Default::default()
+        }];
+        for width in [80u16, 120, 220] {
+            let mut state = DockerState::default();
+            let rows = screen(width, 6, |f| {
+                render_docker(f, f.area(), &theme, &containers, &mut state)
+            });
+            let row = rows.iter().find(|r| r.contains("web")).expect("data row");
+            assert!(
+                row.contains(IMAGE) || row.contains('…'),
+                "width {width}: image clipped without a mark: {row:?}"
+            );
+            if width == 220 {
+                assert!(
+                    row.contains(IMAGE),
+                    "room enough for the whole image: {row:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_docker_state_default() {
