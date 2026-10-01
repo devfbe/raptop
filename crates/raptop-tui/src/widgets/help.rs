@@ -25,11 +25,11 @@
 //! Visible from every view.
 
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
-    Frame,
 };
 
 use crate::theme::Theme;
@@ -246,11 +246,7 @@ pub fn render_help(frame: &mut Frame, theme: &Theme, scroll_offset: u16) {
 /// One column needs about 50 cells to show a key and its description; below
 /// twice that, a second column would just squeeze both.
 fn column_count_for_width(width: u16) -> usize {
-    if width >= 100 {
-        2
-    } else {
-        1
-    }
+    if width >= 100 { 2 } else { 1 }
 }
 
 /// Render one column's worth of entries.

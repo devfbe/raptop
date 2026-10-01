@@ -239,10 +239,10 @@ fn io_devices(
                 .find(|(_, stat)| stat.name == name)
                 .map(|(dev, _)| *dev)
         };
-        if let Some(dev) = by_number.or_else(by_name) {
-            if !devices.contains(&dev) {
-                devices.push(dev);
-            }
+        if let Some(dev) = by_number.or_else(by_name)
+            && !devices.contains(&dev)
+        {
+            devices.push(dev);
         }
     }
     devices

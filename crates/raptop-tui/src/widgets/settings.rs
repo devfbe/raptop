@@ -22,16 +22,16 @@
 //! Every change takes effect immediately; discarding reverts it.
 
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::{
-    backup_config_file, AppConfig, ConfigError, ConfigLocation, ExportFormat, ProcessSortField,
-    SortDirection, REFRESH_MS_MAX, REFRESH_MS_MIN,
+    AppConfig, ConfigError, ConfigLocation, ExportFormat, ProcessSortField, REFRESH_MS_MAX,
+    REFRESH_MS_MIN, SortDirection, backup_config_file,
 };
 
 use crate::theme::{Theme, ThemeName};
@@ -225,10 +225,10 @@ impl SettingsState {
     /// Remember that loading the config failed, so the broken file is
     /// backed up before a save would overwrite it.
     pub(crate) fn note_load_error(&mut self, error: &ConfigError) {
-        if let (Some(location), Some(path)) = (&self.location, error.path()) {
-            if path == location.path() {
-                self.backup_before_save = true;
-            }
+        if let (Some(location), Some(path)) = (&self.location, error.path())
+            && path == location.path()
+        {
+            self.backup_before_save = true;
         }
         self.load_error = Some(error.to_string());
     }

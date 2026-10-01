@@ -8,11 +8,11 @@
 //! [`crate::widgets::health`] panel lists every sensor and stays alphabetical.
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Table},
-    Frame,
 };
 
 use raptop_core::models::{CpuSnapshot, CpuTopology, SensorSnapshot};

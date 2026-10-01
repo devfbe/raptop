@@ -34,17 +34,17 @@
 //! `View::System`. The entry point is [`render_system_detail`].
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::SystemInfo;
 
 use crate::{
-    theme::{format_bytes, Theme},
+    theme::{Theme, format_bytes},
     widgets::table_layout::display_width,
 };
 

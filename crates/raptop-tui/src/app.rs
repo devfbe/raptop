@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{
+    DefaultTerminal, Frame,
     layout::{Constraint, Layout},
     style::{Modifier, Style},
     text::Span,
-    DefaultTerminal, Frame,
 };
 
 use chrono::Local;
@@ -22,13 +22,13 @@ use raptop_core::{
     collector::SystemCollector,
     history::History,
     models::{
-        clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
-        ContainerDetail, CpuTopology, ProcessDetail, ProcessSnapshot, ProcessSortField,
-        SortDirection, SystemSnapshot,
+        AppConfig, ConfigError, ConfigLocation, ContainerDetail, CpuTopology, ProcessDetail,
+        ProcessSnapshot, ProcessSortField, SortDirection, SystemSnapshot, clamp_refresh_ms,
+        send_signal_to, sort_processes,
     },
 };
 
-use crate::collector_thread::{run_job, CollectorThread, Done, Job};
+use crate::collector_thread::{CollectorThread, Done, Job, run_job};
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::table_layout::contains_ignore_case;
 use crate::widgets::{
@@ -1412,40 +1412,37 @@ impl App {
             area.width > 0 && row == area.y + 1 && column >= area.x && column < area.x + area.width
         };
 
-        if on_header(self.process_area) {
-            if let Some(field) =
+        if on_header(self.process_area)
+            && let Some(field) =
                 crate::widgets::table_layout::zone_at(&self.process_state.header_hits, column)
-            {
-                self.process_state.set_sort_field(field);
-                if matches!(self.view, View::Dashboard | View::Dashboard2) {
-                    self.focused_panel = DashboardPanel::Process;
-                }
-                return true;
+        {
+            self.process_state.set_sort_field(field);
+            if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                self.focused_panel = DashboardPanel::Process;
             }
+            return true;
         }
 
-        if on_header(self.disk_area) {
-            if let Some(field) =
+        if on_header(self.disk_area)
+            && let Some(field) =
                 crate::widgets::table_layout::zone_at(&self.disk_state.header_hits, column)
-            {
-                self.disk_state.set_sort_field(field);
-                if matches!(self.view, View::Dashboard | View::Dashboard2) {
-                    self.focused_panel = DashboardPanel::Disk;
-                }
-                return true;
+        {
+            self.disk_state.set_sort_field(field);
+            if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                self.focused_panel = DashboardPanel::Disk;
             }
+            return true;
         }
 
-        if on_header(self.network_area) {
-            if let Some(field) =
+        if on_header(self.network_area)
+            && let Some(field) =
                 crate::widgets::table_layout::zone_at(&self.network_state.header_hits, column)
-            {
-                self.network_state.set_sort_field(field);
-                if matches!(self.view, View::Dashboard | View::Dashboard2) {
-                    self.focused_panel = DashboardPanel::Network;
-                }
-                return true;
+        {
+            self.network_state.set_sort_field(field);
+            if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                self.focused_panel = DashboardPanel::Network;
             }
+            return true;
         }
 
         false
@@ -2407,19 +2404,19 @@ impl App {
         }
 
         // Show transient export message if present and not expired
-        if let Some((ref msg, is_success, expiry)) = self.export_message {
-            if Instant::now() < expiry {
-                let color = if is_success {
-                    self.theme.alert_ok
-                } else {
-                    self.theme.alert_critical
-                };
-                let icon = if is_success { "📤" } else { "❌" };
-                spans.push(Span::styled(
-                    format!(" {icon}{msg}"),
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                ));
-            }
+        if let Some((ref msg, is_success, expiry)) = self.export_message
+            && Instant::now() < expiry
+        {
+            let color = if is_success {
+                self.theme.alert_ok
+            } else {
+                self.theme.alert_critical
+            };
+            let icon = if is_success { "📤" } else { "❌" };
+            spans.push(Span::styled(
+                format!(" {icon}{msg}"),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ));
         }
 
         // Show panel focus indicator for the current view
@@ -3127,20 +3124,22 @@ mod tests {
         app.snapshot.processes = threaded_snapshot();
         app.snapshot_generation += 1;
 
-        assert!(!app
-            .filter_and_sort_processes()
-            .iter()
-            .any(|p| p.is_kernel_thread));
+        assert!(
+            !app.filter_and_sort_processes()
+                .iter()
+                .any(|p| p.is_kernel_thread)
+        );
 
         let config = AppConfig {
             show_kernel_threads: true,
             ..AppConfig::default()
         };
         app.apply_config(&config);
-        assert!(app
-            .filter_and_sort_processes()
-            .iter()
-            .any(|p| p.is_kernel_thread));
+        assert!(
+            app.filter_and_sort_processes()
+                .iter()
+                .any(|p| p.is_kernel_thread)
+        );
     }
 
     #[test]
@@ -3503,11 +3502,12 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert!(app.signal_dialog_state.visible, "the result stays visible");
         assert!(app.signal_dialog_state.targets.is_empty());
-        assert!(app
-            .signal_dialog_state
-            .result_message
-            .as_ref()
-            .is_some_and(|(ok, _)| !ok));
+        assert!(
+            app.signal_dialog_state
+                .result_message
+                .as_ref()
+                .is_some_and(|(ok, _)| !ok)
+        );
 
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert!(!app.signal_dialog_state.visible);
@@ -3546,22 +3546,24 @@ mod tests {
             vec![1],
             "not sent yet"
         );
-        assert!(app
-            .signal_dialog_state
-            .result_message
-            .as_ref()
-            .is_some_and(|(_, msg)| msg.contains("Enter again")));
+        assert!(
+            app.signal_dialog_state
+                .result_message
+                .as_ref()
+                .is_some_and(|(_, msg)| msg.contains("Enter again"))
+        );
 
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
         assert!(
             app.signal_dialog_state.targets.is_empty(),
             "sent (and refused)"
         );
-        assert!(app
-            .signal_dialog_state
-            .result_message
-            .as_ref()
-            .is_some_and(|(ok, msg)| !ok && msg.contains("different process")));
+        assert!(
+            app.signal_dialog_state
+                .result_message
+                .as_ref()
+                .is_some_and(|(ok, msg)| !ok && msg.contains("different process"))
+        );
     }
 
     #[test]

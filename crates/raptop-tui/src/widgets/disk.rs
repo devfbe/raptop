@@ -38,6 +38,7 @@
 use std::collections::VecDeque;
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     symbols,
@@ -45,17 +46,16 @@ use ratatui::{
     widgets::{
         Axis, Block, BorderType, Borders, Cell, Chart, Dataset, GraphType, Row, Table, TableState,
     },
-    Frame,
 };
 
 use raptop_core::models::DiskSnapshot;
 
 use crate::{
-    theme::{format_bytes, format_bytes_rate, Theme},
+    theme::{Theme, format_bytes, format_bytes_rate},
     widgets::key_hints::hint_line,
     widgets::table_layout::{
-        display_width, fit_columns, fit_columns_from, header_hit_zones, row_window,
-        truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        ColumnFit, TABLE_COLUMN_SPACING, display_width, fit_columns, fit_columns_from,
+        header_hit_zones, row_window, truncate_with_ellipsis,
     },
 };
 
@@ -226,11 +226,7 @@ fn sort_disks<D: std::borrow::Borrow<DiskSnapshot>>(
             DiskSortField::ReadRate => a.read_bytes_per_sec.cmp(&b.read_bytes_per_sec),
             DiskSortField::WriteRate => a.write_bytes_per_sec.cmp(&b.write_bytes_per_sec),
         };
-        if ascending {
-            ord
-        } else {
-            ord.reverse()
-        }
+        if ascending { ord } else { ord.reverse() }
     });
 }
 

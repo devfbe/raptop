@@ -275,7 +275,9 @@ mod sort_direction_key {
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// Neither `XDG_CONFIG_HOME` nor `HOME` names an absolute directory.
-    #[error("cannot determine the config directory (neither XDG_CONFIG_HOME nor HOME is set to an absolute path)")]
+    #[error(
+        "cannot determine the config directory (neither XDG_CONFIG_HOME nor HOME is set to an absolute path)"
+    )]
     NoConfigDir,
     /// The file exists but could not be read.
     #[error("cannot read {}: {source}", path.display())]
@@ -444,7 +446,7 @@ impl AppConfig {
                     return Err(ConfigError::Read {
                         path: path.to_path_buf(),
                         source,
-                    })
+                    });
                 }
             }
         }
@@ -821,9 +823,11 @@ mod tests {
 
         let meta = std::fs::symlink_metadata(location.path()).expect("meta");
         assert!(meta.file_type().is_symlink(), "link must survive");
-        assert!(std::fs::read_to_string(&real)
-            .expect("read")
-            .contains("matrix"));
+        assert!(
+            std::fs::read_to_string(&real)
+                .expect("read")
+                .contains("matrix")
+        );
     }
 
     #[test]
@@ -854,9 +858,11 @@ mod tests {
     #[test]
     fn test_backup_config_file_without_file_is_none() {
         let (_dir, location) = temp_location();
-        assert!(backup_config_file(location.path())
-            .expect("no error")
-            .is_none());
+        assert!(
+            backup_config_file(location.path())
+                .expect("no error")
+                .is_none()
+        );
     }
 
     #[test]

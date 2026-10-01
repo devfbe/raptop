@@ -46,19 +46,19 @@
 //! - **Tree** view — full-screen process tree
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::ProcessSnapshot;
 
 use crate::{
-    theme::{format_bytes, Theme},
+    theme::{Theme, format_bytes},
     widgets::{
-        process::{filter_spans, ProcessTableState},
+        process::{ProcessTableState, filter_spans},
         table_layout::row_window,
     },
 };
@@ -160,15 +160,15 @@ impl ProcessTreeState {
 
     /// Toggle expand/collapse of the selected node.
     pub fn toggle_expand(&mut self, nodes: &[TreeNode]) {
-        if let Some(idx) = self.table_state.selected() {
-            if idx < nodes.len() {
-                let pid = nodes[idx].process.pid;
-                if nodes[idx].has_children {
-                    if !self.expanded_pids.remove(&pid) {
-                        self.expanded_pids.insert(pid);
-                    }
-                    self.expansion_revision += 1;
+        if let Some(idx) = self.table_state.selected()
+            && idx < nodes.len()
+        {
+            let pid = nodes[idx].process.pid;
+            if nodes[idx].has_children {
+                if !self.expanded_pids.remove(&pid) {
+                    self.expanded_pids.insert(pid);
                 }
+                self.expansion_revision += 1;
             }
         }
     }
@@ -249,10 +249,10 @@ impl<'a> Forest<'a> {
         let mut stack: Vec<u32> = roots.iter().map(|p| p.pid).collect();
         let mark = |stack: &mut Vec<u32>, reached: &mut HashSet<u32>| {
             while let Some(pid) = stack.pop() {
-                if reached.insert(pid) {
-                    if let Some(kids) = children.get(&pid) {
-                        stack.extend(kids.iter().map(|k| k.pid));
-                    }
+                if reached.insert(pid)
+                    && let Some(kids) = children.get(&pid)
+                {
+                    stack.extend(kids.iter().map(|k| k.pid));
                 }
             }
         };

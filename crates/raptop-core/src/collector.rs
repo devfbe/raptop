@@ -427,10 +427,10 @@ impl SystemCollector {
             };
             // mm_stat fields (space-separated):
             // orig_data_size compr_data_size mem_used_total ...
-            if let Some(mem_used_total) = content.split_whitespace().nth(2) {
-                if let Ok(bytes) = mem_used_total.parse::<u64>() {
-                    total += bytes;
-                }
+            if let Some(mem_used_total) = content.split_whitespace().nth(2)
+                && let Ok(bytes) = mem_used_total.parse::<u64>()
+            {
+                total += bytes;
             }
         }
         total
@@ -740,12 +740,11 @@ impl SystemCollector {
             for fd in fds.flatten() {
                 if let Ok(link) = std::fs::read_link(fd.path()) {
                     let link_str = link.to_string_lossy();
-                    if let Some(rest) = link_str.strip_prefix("socket:[") {
-                        if let Some(inode_str) = rest.strip_suffix(']') {
-                            if let Ok(inode) = inode_str.parse::<u64>() {
-                                map.insert(inode, (pid, name.clone()));
-                            }
-                        }
+                    if let Some(rest) = link_str.strip_prefix("socket:[")
+                        && let Some(inode_str) = rest.strip_suffix(']')
+                        && let Ok(inode) = inode_str.parse::<u64>()
+                    {
+                        map.insert(inode, (pid, name.clone()));
                     }
                 }
             }
@@ -851,15 +850,15 @@ impl SystemCollector {
         }
 
         // Fallback: read /proc/driver/nvidia/gpus/*/information
-        if gpus.is_empty() {
-            if let Ok(entries) = std::fs::read_dir("/proc/driver/nvidia/gpus") {
-                for entry in entries.flatten() {
-                    let info_path = entry.path().join("information");
-                    if let Ok(contents) = std::fs::read_to_string(info_path) {
-                        for line in contents.lines() {
-                            if let Some(model) = line.strip_prefix("Model:") {
-                                gpus.push(model.trim().to_string());
-                            }
+        if gpus.is_empty()
+            && let Ok(entries) = std::fs::read_dir("/proc/driver/nvidia/gpus")
+        {
+            for entry in entries.flatten() {
+                let info_path = entry.path().join("information");
+                if let Ok(contents) = std::fs::read_to_string(info_path) {
+                    for line in contents.lines() {
+                        if let Some(model) = line.strip_prefix("Model:") {
+                            gpus.push(model.trim().to_string());
                         }
                     }
                 }

@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use raptop_core::{collector::SystemCollector, models::SystemSnapshot};
 
-use crate::widgets::cgroup_explorer::{read_cgroup_tree, CgroupNode};
+use crate::widgets::cgroup_explorer::{CgroupNode, read_cgroup_tree};
 
 /// Work for the collector.
 #[derive(Debug, Clone, PartialEq, Eq)]

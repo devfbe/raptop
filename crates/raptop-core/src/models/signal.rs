@@ -298,7 +298,7 @@ fn kill_identified(target: ProcessIdentity, signal: ProcessSignal) -> Result<(),
     let pidfd = match pidfd_open(raw_pid) {
         Ok(fd) => Some(fd),
         Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
-            return Err(SignalError::Exited(target.pid))
+            return Err(SignalError::Exited(target.pid));
         }
         // Kernels before 5.3 (or seccomp filters) lack pidfds: fall back
         // to check-then-kill, which leaves only a tiny race window.
@@ -490,9 +490,11 @@ mod tests {
         let stale = ProcessIdentity::new(current.pid, current.start_time_secs - 1000);
         let result = send_signal_to(stale, ProcessSignal::Kill);
         assert!(!result.success);
-        assert!(result
-            .error
-            .is_some_and(|e| e.contains("different process")));
+        assert!(
+            result
+                .error
+                .is_some_and(|e| e.contains("different process"))
+        );
         assert!(
             child.try_wait().expect("try_wait").is_none(),
             "the new owner of the PID must not be signalled"

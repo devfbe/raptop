@@ -16,17 +16,17 @@ use std::time::{Duration, Instant};
 
 use raptop_core::sanitize::sanitize_display;
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{
         Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
     },
-    Frame,
 };
 
 use crate::{
-    theme::{format_bytes, Theme},
+    theme::{Theme, format_bytes},
     widgets::key_hints::hint_line,
 };
 
@@ -502,11 +502,7 @@ pub fn render_cgroup_explorer(
         // Build tree line prefix
         let indent = "  ".repeat(*depth);
         let arrow = if has_children {
-            if is_expanded {
-                "▼ "
-            } else {
-                "▶ "
-            }
+            if is_expanded { "▼ " } else { "▶ " }
         } else {
             "  "
         };

@@ -31,16 +31,16 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::ProcessDetail;
 
-use crate::theme::{format_bytes, Theme};
+use crate::theme::{Theme, format_bytes};
 use crate::widgets::table_layout::truncate_with_ellipsis;
 
 /// Focusable panel within the Process Detail view.
@@ -1252,11 +1252,9 @@ fn cmdline_display_lines(cmdline: &str, width: usize) -> Vec<Cow<'_, str>> {
     let cut = lines.len() > MAX_CMDLINE_LINES;
     lines.truncate(MAX_CMDLINE_LINES);
     let mut shown: Vec<Cow<'_, str>> = lines.iter().map(|&(_, line)| Cow::Borrowed(line)).collect();
-    if cut {
-        if let (Some(&(start, _)), Some(last)) = (lines.last(), shown.last_mut()) {
-            // The rest no longer fits, so this cuts it with an ellipsis.
-            *last = Cow::Owned(truncate_with_ellipsis(&cmdline[start..], width));
-        }
+    if cut && let (Some(&(start, _)), Some(last)) = (lines.last(), shown.last_mut()) {
+        // The rest no longer fits, so this cuts it with an ellipsis.
+        *last = Cow::Owned(truncate_with_ellipsis(&cmdline[start..], width));
     }
     shown
 }

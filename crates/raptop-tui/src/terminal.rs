@@ -19,9 +19,9 @@ use crossterm::{
     cursor::Show,
     event::DisableMouseCapture,
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{backend::CrosstermBackend, DefaultTerminal, Terminal};
+use ratatui::{DefaultTerminal, Terminal, backend::CrosstermBackend};
 
 /// Set from the signal handler on SIGTERM, SIGHUP or SIGINT.
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);

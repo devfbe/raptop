@@ -39,11 +39,11 @@
 //! - **Connections** view — full-screen
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::{NetConnection, NetState};
@@ -54,8 +54,8 @@ use crate::{
         key_hints::hint_line,
         process::filter_spans,
         table_layout::{
-            contains_ignore_case, display_width, fit_columns, fit_columns_from, grow_columns,
-            row_window, truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+            ColumnFit, TABLE_COLUMN_SPACING, contains_ignore_case, display_width, fit_columns,
+            fit_columns_from, grow_columns, row_window, truncate_with_ellipsis,
         },
     },
 };
@@ -237,11 +237,7 @@ fn sort_connections<C: std::borrow::Borrow<NetConnection>>(
             ConnectionsSortField::TxQueue => a.tx_queue.cmp(&b.tx_queue),
             ConnectionsSortField::Pid => a.pid.cmp(&b.pid),
         };
-        if ascending {
-            ord
-        } else {
-            ord.reverse()
-        }
+        if ascending { ord } else { ord.reverse() }
     });
 }
 

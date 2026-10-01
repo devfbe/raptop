@@ -39,11 +39,11 @@
 //!   for its condensed left-column sensor panel.
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Gauge, Paragraph, Row, Table},
-    Frame,
 };
 
 use raptop_core::models::{
@@ -506,7 +506,7 @@ fn render_ascii_battery(
     }
 
     let inner_width = (area.width as usize).min(18).saturating_sub(4); // chars for fill bar
-                                                                       // Batteries topping off can report a little over 100%; the art cannot.
+    // Batteries topping off can report a little over 100%; the art cannot.
     let charge = f64::from(bat.charge_percent).clamp(0.0, 100.0);
     let filled = ((charge / 100.0) * inner_width as f64).round() as usize;
     let empty = inner_width.saturating_sub(filled);

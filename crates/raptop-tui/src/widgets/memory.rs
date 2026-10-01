@@ -44,16 +44,16 @@
 //! - **System Detail** view — top-right memory summary
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::MemorySnapshot;
 
-use crate::theme::{format_bytes, Theme};
+use crate::theme::{Theme, format_bytes};
 use crate::widgets::bar::split_cells;
 
 /// Total panel height (including the 2-row border) needed to render every

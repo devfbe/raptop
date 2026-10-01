@@ -4,11 +4,11 @@
 //! Shows a list of signals with descriptions and a confirmation prompt.
 
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Flex, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Clear, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::{ProcessIdentity, ProcessSignal, ProcessSnapshot};
@@ -96,18 +96,18 @@ impl SignalDialogState {
             self.close();
             return None;
         }
-        if let Some(caution) = &self.caution {
-            if !self.confirm_armed {
-                self.confirm_armed = true;
-                self.result_message = Some((
-                    false,
-                    format!(
-                        "{caution} — press Enter again to send {}",
-                        self.selected_signal()
-                    ),
-                ));
-                return None;
-            }
+        if let Some(caution) = &self.caution
+            && !self.confirm_armed
+        {
+            self.confirm_armed = true;
+            self.result_message = Some((
+                false,
+                format!(
+                    "{caution} — press Enter again to send {}",
+                    self.selected_signal()
+                ),
+            ));
+            return None;
         }
         self.confirm_armed = false;
         self.caution = None;
@@ -386,10 +386,12 @@ mod tests {
         let mut state = SignalDialogState::default();
         state.open(vec![target(own, "raptop"), target(1234, "nginx")]);
         assert_eq!(state.target_pids(), vec![1234]);
-        assert!(state
-            .result_message
-            .as_ref()
-            .is_some_and(|(ok, msg)| !ok && msg.contains("itself")));
+        assert!(
+            state
+                .result_message
+                .as_ref()
+                .is_some_and(|(ok, msg)| !ok && msg.contains("itself"))
+        );
     }
 
     #[test]
@@ -399,10 +401,12 @@ mod tests {
         assert!(state.caution.is_some());
 
         assert!(state.confirm().is_none(), "the first Enter only arms");
-        assert!(state
-            .result_message
-            .as_ref()
-            .is_some_and(|(_, msg)| msg.contains("Enter again")));
+        assert!(
+            state
+                .result_message
+                .as_ref()
+                .is_some_and(|(_, msg)| msg.contains("Enter again"))
+        );
         assert_eq!(state.target_pids(), vec![1]);
 
         assert!(state.confirm().is_some(), "the second Enter sends");

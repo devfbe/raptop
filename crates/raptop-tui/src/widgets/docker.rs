@@ -5,22 +5,22 @@
 //! Auto-detects Docker and Podman runtimes via cgroup path analysis.
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::{Container, ContainerRuntime};
 
 use crate::{
-    theme::{format_bytes, Theme},
+    theme::{Theme, format_bytes},
     widgets::{
         key_hints::hint_line,
         table_layout::{
-            display_width, fit_columns, fit_columns_from, grow_columns, row_window,
-            truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+            ColumnFit, TABLE_COLUMN_SPACING, display_width, fit_columns, fit_columns_from,
+            grow_columns, row_window, truncate_with_ellipsis,
         },
     },
 };

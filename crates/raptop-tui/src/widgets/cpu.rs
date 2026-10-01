@@ -45,12 +45,12 @@
 use std::collections::VecDeque;
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     symbols,
     text::{Line, Span},
     widgets::{Axis, Block, BorderType, Borders, Chart, Dataset, GraphType, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::{CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot, CpuTopology};
@@ -570,11 +570,13 @@ fn render_single_chart(
         Span::styled(format!("{current:.0}% "), Style::default().fg(color)),
     ]);
 
-    let datasets = vec![Dataset::default()
-        .marker(symbols::Marker::Braille)
-        .graph_type(GraphType::Line)
-        .style(Style::default().fg(color))
-        .data(&data)];
+    let datasets = vec![
+        Dataset::default()
+            .marker(symbols::Marker::Braille)
+            .graph_type(GraphType::Line)
+            .style(Style::default().fg(color))
+            .data(&data),
+    ];
 
     let chart = Chart::new(datasets)
         .block(

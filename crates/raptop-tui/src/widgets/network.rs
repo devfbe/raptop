@@ -40,20 +40,20 @@
 use std::collections::VecDeque;
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Sparkline, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::NetworkSnapshot;
 
 use crate::{
-    theme::{format_bytes, format_bytes_rate, Theme},
+    theme::{Theme, format_bytes, format_bytes_rate},
     widgets::table_layout::{
-        display_width, fit_columns, fit_columns_from, header_hit_zones, row_window,
-        truncate_with_ellipsis, ColumnFit, TABLE_COLUMN_SPACING,
+        ColumnFit, TABLE_COLUMN_SPACING, display_width, fit_columns, fit_columns_from,
+        header_hit_zones, row_window, truncate_with_ellipsis,
     },
 };
 
@@ -236,11 +236,7 @@ fn sort_networks<N: std::borrow::Borrow<NetworkSnapshot>>(
             NetworkSortField::Errors => total_errors(a).cmp(&total_errors(b)),
             NetworkSortField::Drops => total_drops(a).cmp(&total_drops(b)),
         };
-        if ascending {
-            ord
-        } else {
-            ord.reverse()
-        }
+        if ascending { ord } else { ord.reverse() }
     });
 }
 

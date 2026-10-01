@@ -35,17 +35,17 @@
 use std::collections::VecDeque;
 
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Paragraph},
-    Frame,
 };
 
 use raptop_core::models::{LoadAverage, MemorySnapshot, SystemInfo};
 
 use crate::{
-    theme::{format_uptime, Theme},
+    theme::{Theme, format_uptime},
     widgets::table_layout::display_width,
 };
 

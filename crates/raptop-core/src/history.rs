@@ -277,9 +277,11 @@ mod tests {
         history.record(&snapshot);
         history.record(&snapshot);
         assert_eq!(names(history.disk_read()), vec!["/a", "/b"]);
-        assert!(history
-            .disk_read()
-            .iter()
-            .all(|(_, values)| values.len() == 2));
+        assert!(
+            history
+                .disk_read()
+                .iter()
+                .all(|(_, values)| values.len() == 2)
+        );
     }
 }

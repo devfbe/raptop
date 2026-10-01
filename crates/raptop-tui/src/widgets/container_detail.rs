@@ -43,16 +43,16 @@
 //! when a limit is configured (otherwise there is nothing to gauge against).
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table},
-    Frame,
 };
 
 use raptop_core::models::ContainerDetail;
 
-use crate::theme::{format_bytes, Theme};
+use crate::theme::{Theme, format_bytes};
 use crate::widgets::table_layout::truncate_with_ellipsis;
 
 /// 🐳 Render the full container detail view.

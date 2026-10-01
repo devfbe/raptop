@@ -37,20 +37,20 @@
 //! - **Overview** view — right column
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders, Cell, Row, Table, TableState},
-    Frame,
 };
 
 use raptop_core::models::{ProcessIdentity, ProcessSnapshot, ProcessSortField, SortDirection};
 
 use crate::{
-    theme::{format_bytes, format_bytes_short, format_cpu_time, Theme},
+    theme::{Theme, format_bytes, format_bytes_short, format_cpu_time},
     widgets::table_layout::{
-        fit_columns, fit_columns_from, header_hit_zones, row_window, truncate_with_ellipsis,
-        ColumnFit, TABLE_COLUMN_SPACING,
+        ColumnFit, TABLE_COLUMN_SPACING, fit_columns, fit_columns_from, header_hit_zones,
+        row_window, truncate_with_ellipsis,
     },
 };
 
