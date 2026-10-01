@@ -176,9 +176,9 @@ pub struct CpuTimes {
     pub system: u64,
     /// Pure idle ticks (iowait tracked separately).
     pub idle: u64,
-    /// iowait ticks (subset of idle, now tracked separately).
+    /// iowait ticks — a counter of its own in `/proc/stat`, not part of idle.
     pub iowait: u64,
-    /// steal ticks (subset of system, now tracked separately).
+    /// steal ticks — a counter of its own in `/proc/stat`, not part of system.
     pub steal: u64,
     /// Total ticks (sum of all fields).
     pub total: u64,

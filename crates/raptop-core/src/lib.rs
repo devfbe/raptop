@@ -4,29 +4,32 @@
 //!
 //! This crate provides:
 //! - **Data models** (`models`) — Pure data structures representing system state snapshots
-//! - **Collectors** (`collector`) — System data collection powered by `sysinfo`
+//! - **Collector** (`collector`) — System data collection powered by `sysinfo` and `/proc`/`/sys`
+//! - **History** (`history`) — Ring buffers of recent values for graphs, fed with snapshots
 //! - **Alerts** (`alert`) — Threshold-based alert system inspired by glances
-//! - **Provider trait** (`DataProvider`) — The contract any frontend implements against
 //!
 //! ## 🏗️ Architecture
 //!
 //! ```text
 //! ┌─────────────────────────────────────────┐
-//! │           Any Frontend (TUI/Qt/GL/Web)   │
+//! │         Any Frontend (TUI/Qt/GL/Web)    │
 //! │                                         │
-//! │  impl DataProvider ◄── SystemSnapshot   │
+//! │  renders SystemSnapshot + History       │
 //! └──────────────┬──────────────────────────┘
-//!                │  borrows / polls
+//!                │  calls refresh(), gets snapshots
 //! ┌──────────────▼──────────────────────────┐
-//! │           raptop-core                    │
+//! │           raptop-core                   │
 //! │                                         │
-//! │  SystemCollector ──► SystemSnapshot      │
-//! │  AlertEngine     ──► Vec<Alert>          │
+//! │  SystemCollector ──► SystemSnapshot     │
+//! │  History         ◄── SystemSnapshot     │
+//! │  AlertEngine     ──► AlertState         │
 //! └─────────────────────────────────────────┘
 //! ```
 //!
 //! Frontends only depend on this crate. They call [`collector::SystemCollector::refresh`]
-//! to obtain a [`models::SystemSnapshot`] and render it however they like.
+//! to obtain a [`models::SystemSnapshot`] and render it however they like. A
+//! refresh reads a few hundred files and can block on a stuck file system, so
+//! interactive frontends run the collector on a thread of its own.
 
 pub mod alert;
 pub mod collector;

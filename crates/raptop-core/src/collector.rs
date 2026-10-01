@@ -776,7 +776,8 @@ impl SystemCollector {
         "TTY".into()
     }
 
-    /// Detect GPUs by parsing /proc/driver/nvidia or lspci output.
+    /// Detect GPUs from the DRM devices in `/sys/class/drm`, falling back to
+    /// `/proc/driver/nvidia/gpus`.
     fn detect_gpus() -> Vec<String> {
         let mut gpus = Vec::new();
 
