@@ -680,6 +680,25 @@ fn render_fan_section(
     }
 }
 
+/// Which of the four animation frames a fan shows at `tick`, or `None` when
+/// it is stopped.
+///
+/// Every fan steps forward one frame at a time; slower fans just step less
+/// often. (Multiplying the tick instead made a fast fan jump three frames
+/// per tick — the same as one step backwards — and a medium one flip
+/// between two frames.)
+fn fan_frame(fan: &FanSnapshot, tick: u64) -> Option<usize> {
+    if fan.is_stopped() {
+        return None;
+    }
+    let ticks_per_step = match fan.speed_category() {
+        "low" => 4,
+        "medium" => 2,
+        _ => 1, // high
+    };
+    Some(((tick / ticks_per_step) % 4) as usize)
+}
+
 /// Render a single fan with animated ASCII art icon + RPM readout.
 fn render_single_fan(frame: &mut Frame, area: Rect, theme: &Theme, fan: &FanSnapshot, tick: u64) {
     if area.height < 4 || area.width < 10 {
@@ -693,18 +712,7 @@ fn render_single_fan(frame: &mut Frame, area: Rect, theme: &Theme, fan: &FanSnap
     .split(area);
 
     // Select animation frame based on tick and fan speed
-    let frame_lines = if fan.is_stopped() {
-        FAN_STOPPED
-    } else {
-        // Faster fans animate faster
-        let speed_mult = match fan.speed_category() {
-            "low" => 1,
-            "medium" => 2,
-            _ => 3, // high
-        };
-        let frame_idx = ((tick * speed_mult) % 4) as usize;
-        FAN_FRAMES[frame_idx]
-    };
+    let frame_lines = fan_frame(fan, tick).map_or(FAN_STOPPED, |i| FAN_FRAMES[i]);
 
     // Fan color based on speed
     let fan_color = if fan.is_stopped() {
@@ -759,16 +767,7 @@ fn render_single_fan(frame: &mut Frame, area: Rect, theme: &Theme, fan: &FanSnap
 /// Compact single-line fan rendering for tight vertical layouts.
 fn render_fan_compact(frame: &mut Frame, area: Rect, theme: &Theme, fan: &FanSnapshot, tick: u64) {
     let spin_chars = ['|', '/', '-', '\\'];
-    let spin = if fan.is_stopped() {
-        '○'
-    } else {
-        let speed_mult = match fan.speed_category() {
-            "low" => 1u64,
-            "medium" => 2,
-            _ => 3,
-        };
-        spin_chars[((tick * speed_mult) % 4) as usize]
-    };
+    let spin = fan_frame(fan, tick).map_or('○', |i| spin_chars[i]);
 
     let fan_color = if fan.is_stopped() {
         theme.fg_dim
@@ -947,22 +946,48 @@ mod tests {
         assert_eq!(truncate_label("温度ファン", 3), "温…");
     }
 
-    #[test]
-    fn test_fan_animation_frame_selection() {
-        // Stopped fan
-        let stopped = FanSnapshot {
-            rpm: 0,
+    fn fan(rpm: u32) -> FanSnapshot {
+        FanSnapshot {
+            rpm,
             ..Default::default()
-        };
-        assert!(stopped.is_stopped());
+        }
+    }
 
-        // Running fan — animation frame varies with tick
-        let running = FanSnapshot {
-            rpm: 1200,
-            ..Default::default()
+    #[test]
+    fn test_stopped_fan_has_no_animation_frame() {
+        assert_eq!(fan_frame(&fan(0), 7), None);
+    }
+
+    #[test]
+    fn test_fans_always_spin_forward_one_step_at_a_time() {
+        for rpm in [500, 1200, 3000] {
+            let frames: Vec<usize> = (0..16)
+                .map(|tick| fan_frame(&fan(rpm), tick).expect("running"))
+                .collect();
+            for pair in frames.windows(2) {
+                let step = (pair[1] + 4 - pair[0]) % 4;
+                assert!(step <= 1, "{rpm} rpm jumps from {} to {}", pair[0], pair[1]);
+            }
+            assert!(
+                frames
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == 4,
+                "{rpm} rpm goes through all four frames: {frames:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_faster_fans_spin_faster() {
+        let steps = |rpm| {
+            (1..16u64)
+                .filter(|&tick| fan_frame(&fan(rpm), tick) != fan_frame(&fan(rpm), tick - 1))
+                .count()
         };
-        assert!(!running.is_stopped());
-        assert_eq!(running.speed_category(), "medium");
+        assert!(steps(3000) > steps(1200), "high beats medium");
+        assert!(steps(1200) > steps(500), "medium beats low");
     }
 
     #[test]
@@ -1024,20 +1049,6 @@ mod tests {
         assert!(mid < 60.0);
         // Low < 30%
         assert!(low < 30.0);
-    }
-
-    #[test]
-    fn test_compact_fan_spin_chars() {
-        let spin_chars = ['|', '/', '-', '\\'];
-        // tick=0, speed_mult=1 → index 0
-        let tick0: u64 = 0;
-        let tick1: u64 = 1;
-        let tick3: u64 = 3;
-        assert_eq!(spin_chars[((tick0.wrapping_mul(1)) % 4) as usize], '|');
-        // tick=1, speed_mult=2 → index 2
-        assert_eq!(spin_chars[((tick1.wrapping_mul(2)) % 4) as usize], '-');
-        // tick=3, speed_mult=3 → index 1
-        assert_eq!(spin_chars[((tick3.wrapping_mul(3)) % 4) as usize], '/');
     }
 
     #[test]

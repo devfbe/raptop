@@ -1,0 +1,30 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+assertion_line: 1574
+expression: output
+---
+╭ 🏥  Hardware Health ──────────────────────────────────────────────────────────────────────────────╮
+│ 🌡️  Temperature Sensors (2)                       🔋  Battery (1)                                  │
+│Sensor              Temp   MHz   Max   Crit       ╭──────────────╮     🔋  BAT0 — Discharging      │
+│CPU Core 0          52.0°  4200  65°   100°  OK   │▓▓▓▓▓▓▓▓▓▓░░░░├╮    ████████████72% ███        │
+│GPU                 78.0°  —     85°   95°   WARN │▓▓▓▓▓▓▓▓▓▓░░░░├╯     ⚡  12.5W  11.40V ~3h28m   │
+│                                                  ╰──────────────╯      HP:97%  Li-ion  cyc:200   │
+│                                                    🔋  72%              ⏱ 3h 28m remaining        │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                  🌀  Fans (2)                                     │
+│                                                    ╲ ╱              ──┼──                        │
+│                                                     ┼                 │                          │
+│                                                    ╱ ╲              ──┼──                        │
+│                                                 cpu_fan 1200rpm [msys_fan1 800rpm [low]          │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│ ⏱️  Pressure Stall Information (PSI)                                                              │
+│       some avg10  60s: avg   5m: avg   │ full avg10                                              │
+│ CPU   some   2.5%  60s:  1.8%  5m:  0.9%                                                         │
+│ Memorysome   0.3%  60s:  0.1%  5m:  0.0%  │ full   0.0%                                          │
+│ I/O   some   5.2%  60s:  3.1%  5m:  1.5%  │ full   1.0%                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
