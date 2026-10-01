@@ -44,50 +44,202 @@ impl std::fmt::Display for AlertLevel {
     }
 }
 
-/// 📏 A configurable threshold rule for a specific metric.
+/// 📐 The value of a snapshot an [`AlertRule`] watches.
 ///
 /// # Examples
 ///
 /// ```
-/// use raptop_core::alert::AlertRule;
+/// use raptop_core::alert::Metric;
+/// use raptop_core::models::SystemSnapshot;
 ///
-/// let rule = AlertRule::new("CPU Usage", 50.0, 75.0, 90.0);
-/// assert_eq!(rule.name, "CPU Usage");
+/// let mut snapshot = SystemSnapshot::default();
+/// snapshot.cpu.global_usage_percent = 42.0;
+/// assert_eq!(Metric::CpuUsage.value(&snapshot), 42.0);
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Metric {
+    /// Overall CPU usage in percent.
+    CpuUsage,
+    /// RAM in use, in percent of the total.
+    MemoryUsage,
+    /// Swap in use, in percent of the total.
+    SwapUsage,
+    /// The fullest mounted file system, in percent used.
+    DiskUsage,
+    /// The hottest temperature sensor, in °C.
+    Temperature,
+    /// The 1-minute load average per logical CPU, in percent.
+    LoadPerCpu,
+}
+
+impl Metric {
+    /// The current value of this metric in `snapshot`. `NaN` when the
+    /// snapshot holds nothing to measure (no disks, no sensors, no CPUs).
+    pub fn value(self, snapshot: &SystemSnapshot) -> f32 {
+        match self {
+            Self::CpuUsage => snapshot.cpu.global_usage_percent,
+            Self::MemoryUsage => snapshot.memory.used_percent(),
+            Self::SwapUsage => snapshot.memory.swap_used_percent(),
+            Self::DiskUsage => max_or_nan(snapshot.disks.iter().map(|d| d.used_percent())),
+            Self::Temperature => max_or_nan(snapshot.sensors.iter().map(|s| s.temperature_celsius)),
+            Self::LoadPerCpu => match snapshot.cpu.cores.len() {
+                0 => f32::NAN,
+                cpus => (snapshot.load_average.one / cpus as f64 * 100.0) as f32,
+            },
+        }
+    }
+}
+
+/// The largest of `values`, ignoring NaNs; `NaN` if there is none.
+fn max_or_nan(values: impl Iterator<Item = f32>) -> f32 {
+    values.filter(|v| !v.is_nan()).fold(f32::NAN, f32::max)
+}
+
+/// ❌ Why an [`AlertRule`] could not be created.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum AlertRuleError {
+    /// A threshold is NaN or infinite.
+    #[error("alert rule {name:?}: thresholds must be finite numbers")]
+    NotFinite {
+        /// The rule's name.
+        name: String,
+    },
+    /// The thresholds are not in rising order.
+    #[error(
+        "alert rule {name:?}: thresholds must rise from careful to warning to critical \
+         (got {careful}, {warning}, {critical})"
+    )]
+    NotAscending {
+        /// The rule's name.
+        name: String,
+        /// The careful threshold given.
+        careful: f32,
+        /// The warning threshold given.
+        warning: f32,
+        /// The critical threshold given.
+        critical: f32,
+    },
+}
+
+/// 📏 A threshold rule for one [`Metric`].
+///
+/// Thresholds are checked on creation: finite, and
+/// `careful <= warning <= critical`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::alert::{AlertLevel, AlertRule, Metric};
+///
+/// let rule = AlertRule::new("CPU Usage", Metric::CpuUsage, 50.0, 75.0, 90.0)?;
+/// assert_eq!(rule.name(), "CPU Usage");
+/// assert_eq!(rule.evaluate(80.0), Some(AlertLevel::Warning));
+/// assert_eq!(rule.evaluate(f32::NAN), None);
+/// assert!(AlertRule::new("bad", Metric::CpuUsage, 90.0, 75.0, 50.0).is_err());
+/// # Ok::<(), raptop_core::alert::AlertRuleError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "AlertRuleSpec")]
 pub struct AlertRule {
-    /// Human-readable name for this rule (e.g., "CPU Usage", "Memory").
-    pub name: String,
-    /// Threshold for the "careful" level.
-    pub careful_threshold: f32,
-    /// Threshold for the "warning" level.
-    pub warning_threshold: f32,
-    /// Threshold for the "critical" level.
-    pub critical_threshold: f32,
+    name: String,
+    metric: Metric,
+    careful_threshold: f32,
+    warning_threshold: f32,
+    critical_threshold: f32,
+}
+
+/// An [`AlertRule`] as stored, before its thresholds are checked.
+#[derive(Deserialize)]
+struct AlertRuleSpec {
+    name: String,
+    metric: Metric,
+    careful_threshold: f32,
+    warning_threshold: f32,
+    critical_threshold: f32,
+}
+
+impl TryFrom<AlertRuleSpec> for AlertRule {
+    type Error = AlertRuleError;
+
+    fn try_from(spec: AlertRuleSpec) -> Result<Self, Self::Error> {
+        Self::new(
+            &spec.name,
+            spec.metric,
+            spec.careful_threshold,
+            spec.warning_threshold,
+            spec.critical_threshold,
+        )
+    }
 }
 
 impl AlertRule {
-    /// Create a new alert rule with the given thresholds.
-    pub fn new(name: &str, careful: f32, warning: f32, critical: f32) -> Self {
-        Self {
+    /// A rule named `name` that watches `metric` with the given thresholds.
+    ///
+    /// # Errors
+    ///
+    /// When a threshold is not finite or they do not rise from `careful`
+    /// to `warning` to `critical`.
+    pub fn new(
+        name: &str,
+        metric: Metric,
+        careful: f32,
+        warning: f32,
+        critical: f32,
+    ) -> Result<Self, AlertRuleError> {
+        if ![careful, warning, critical].iter().all(|t| t.is_finite()) {
+            return Err(AlertRuleError::NotFinite {
+                name: name.to_string(),
+            });
+        }
+        if careful > warning || warning > critical {
+            return Err(AlertRuleError::NotAscending {
+                name: name.to_string(),
+                careful,
+                warning,
+                critical,
+            });
+        }
+        Ok(Self {
             name: name.to_string(),
+            metric,
             careful_threshold: careful,
             warning_threshold: warning,
             critical_threshold: critical,
-        }
+        })
     }
 
-    /// Evaluate a metric value against this rule's thresholds.
-    pub fn evaluate(&self, value: f32) -> AlertLevel {
-        if value >= self.critical_threshold {
-            AlertLevel::Critical
-        } else if value >= self.warning_threshold {
-            AlertLevel::Warning
-        } else if value >= self.careful_threshold {
-            AlertLevel::Careful
-        } else {
-            AlertLevel::Ok
+    /// The rule's human-readable name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The metric the rule watches.
+    pub fn metric(&self) -> Metric {
+        self.metric
+    }
+
+    /// The `(careful, warning, critical)` thresholds.
+    pub fn thresholds(&self) -> (f32, f32, f32) {
+        (
+            self.careful_threshold,
+            self.warning_threshold,
+            self.critical_threshold,
+        )
+    }
+
+    /// The level `value` reaches, or `None` for `NaN` — no reading is no
+    /// reason to raise or to clear an alert.
+    pub fn evaluate(&self, value: f32) -> Option<AlertLevel> {
+        if value.is_nan() {
+            return None;
         }
+        Some(AlertEngine::evaluate_value(
+            value,
+            self.careful_threshold,
+            self.warning_threshold,
+            self.critical_threshold,
+        ))
     }
 }
 
@@ -98,10 +250,22 @@ pub struct AlertState {
     pub rule_name: String,
     /// Current severity level.
     pub level: AlertLevel,
-    /// The metric value that triggered this level.
+    /// The metric value that triggered this level (`NaN` if there has
+    /// been no reading yet).
     pub current_value: f32,
     /// When this alert state began (UTC).
     pub since: chrono::DateTime<chrono::Utc>,
+}
+
+impl AlertState {
+    fn new(rule: &AlertRule) -> Self {
+        Self {
+            rule_name: rule.name.clone(),
+            level: AlertLevel::Ok,
+            current_value: f32::NAN,
+            since: chrono::Utc::now(),
+        }
+    }
 }
 
 /// 🚨 The main alert engine that evaluates system snapshots.
@@ -111,13 +275,14 @@ pub struct AlertState {
 /// # Examples
 ///
 /// ```
-/// use raptop_core::alert::{AlertEngine, AlertRule};
+/// use raptop_core::alert::{AlertEngine, AlertLevel};
 /// use raptop_core::models::SystemSnapshot;
 ///
-/// let mut engine = AlertEngine::with_defaults();
-/// let snapshot = SystemSnapshot::default();
-/// let alerts = engine.evaluate(&snapshot);
-/// assert!(!alerts.is_empty());
+/// let mut engine = AlertEngine::new();
+/// let mut snapshot = SystemSnapshot::default();
+/// snapshot.cpu.global_usage_percent = 95.0;
+/// engine.evaluate(&snapshot);
+/// assert_eq!(engine.worst_level(), AlertLevel::Critical);
 /// ```
 #[derive(Debug, Clone)]
 pub struct AlertEngine {
@@ -128,8 +293,15 @@ pub struct AlertEngine {
 }
 
 impl AlertEngine {
-    /// Create an alert engine with no rules.
+    /// An alert engine with the default rules — the same as
+    /// [`AlertEngine::default`] and [`AlertEngine::with_defaults`].
     pub fn new() -> Self {
+        Self::with_defaults()
+    }
+
+    /// An alert engine without any rules; add them with
+    /// [`AlertEngine::add_rule`].
+    pub fn without_rules() -> Self {
         Self {
             rules: Vec::new(),
             states: Vec::new(),
@@ -143,49 +315,41 @@ impl AlertEngine {
     /// - Memory: careful=60%, warning=80%, critical=95%
     /// - Swap: careful=25%, warning=50%, critical=80%
     pub fn with_defaults() -> Self {
-        let rules = vec![
-            AlertRule::new("CPU Usage", 50.0, 75.0, 90.0),
-            AlertRule::new("Memory Usage", 60.0, 80.0, 95.0),
-            AlertRule::new("Swap Usage", 25.0, 50.0, 80.0),
+        let mut engine = Self::without_rules();
+        let defaults = [
+            ("CPU Usage", Metric::CpuUsage, 50.0, 75.0, 90.0),
+            ("Memory Usage", Metric::MemoryUsage, 60.0, 80.0, 95.0),
+            ("Swap Usage", Metric::SwapUsage, 25.0, 50.0, 80.0),
         ];
-        let states = rules
-            .iter()
-            .map(|rule| AlertState {
-                rule_name: rule.name.clone(),
-                level: AlertLevel::Ok,
-                current_value: 0.0,
-                since: chrono::Utc::now(),
-            })
-            .collect();
-        Self { rules, states }
+        for (name, metric, careful, warning, critical) in defaults {
+            let rule = AlertRule::new(name, metric, careful, warning, critical)
+                .expect("default thresholds are finite and ascending");
+            engine.add_rule(rule);
+        }
+        engine
     }
 
-    /// Add a custom alert rule.
+    /// Add an alert rule.
     pub fn add_rule(&mut self, rule: AlertRule) {
-        let state = AlertState {
-            rule_name: rule.name.clone(),
-            level: AlertLevel::Ok,
-            current_value: 0.0,
-            since: chrono::Utc::now(),
-        };
+        self.states.push(AlertState::new(&rule));
         self.rules.push(rule);
-        self.states.push(state);
+    }
+
+    /// The configured rules.
+    pub fn rules(&self) -> &[AlertRule] {
+        &self.rules
     }
 
     /// Evaluate a system snapshot and return updated alert states.
     ///
     /// Updates internal state and returns a reference to all current alerts.
+    /// A rule whose metric has no reading (`NaN`) keeps its previous state.
     pub fn evaluate(&mut self, snapshot: &SystemSnapshot) -> &[AlertState] {
-        for (i, rule) in self.rules.iter().enumerate() {
-            let value = match rule.name.as_str() {
-                "CPU Usage" => snapshot.cpu.global_usage_percent,
-                "Memory Usage" => snapshot.memory.used_percent(),
-                "Swap Usage" => snapshot.memory.swap_used_percent(),
-                _ => 0.0, // custom rules need explicit metric extraction
+        for (rule, state) in self.rules.iter().zip(&mut self.states) {
+            let value = rule.metric.value(snapshot);
+            let Some(new_level) = rule.evaluate(value) else {
+                continue;
             };
-
-            let new_level = rule.evaluate(value);
-            let state = &mut self.states[i];
 
             // Reset timestamp if level changed
             if state.level != new_level {
@@ -249,22 +413,98 @@ mod tests {
         assert_eq!(AlertLevel::Critical.to_string(), "CRITICAL");
     }
 
+    fn rule(name: &str, metric: Metric, careful: f32, warning: f32, critical: f32) -> AlertRule {
+        AlertRule::new(name, metric, careful, warning, critical).expect("valid rule")
+    }
+
     #[test]
     fn test_alert_rule_evaluate() {
-        let rule = AlertRule::new("test", 50.0, 75.0, 90.0);
-        assert_eq!(rule.evaluate(10.0), AlertLevel::Ok);
-        assert_eq!(rule.evaluate(55.0), AlertLevel::Careful);
-        assert_eq!(rule.evaluate(80.0), AlertLevel::Warning);
-        assert_eq!(rule.evaluate(95.0), AlertLevel::Critical);
+        let rule = rule("test", Metric::CpuUsage, 50.0, 75.0, 90.0);
+        assert_eq!(rule.evaluate(10.0), Some(AlertLevel::Ok));
+        assert_eq!(rule.evaluate(55.0), Some(AlertLevel::Careful));
+        assert_eq!(rule.evaluate(80.0), Some(AlertLevel::Warning));
+        assert_eq!(rule.evaluate(95.0), Some(AlertLevel::Critical));
     }
 
     #[test]
     fn test_alert_rule_evaluate_boundary_values() {
-        let rule = AlertRule::new("test", 50.0, 75.0, 90.0);
-        assert_eq!(rule.evaluate(49.9), AlertLevel::Ok);
-        assert_eq!(rule.evaluate(50.0), AlertLevel::Careful);
-        assert_eq!(rule.evaluate(75.0), AlertLevel::Warning);
-        assert_eq!(rule.evaluate(90.0), AlertLevel::Critical);
+        let rule = rule("test", Metric::CpuUsage, 50.0, 75.0, 90.0);
+        assert_eq!(rule.evaluate(49.9), Some(AlertLevel::Ok));
+        assert_eq!(rule.evaluate(50.0), Some(AlertLevel::Careful));
+        assert_eq!(rule.evaluate(75.0), Some(AlertLevel::Warning));
+        assert_eq!(rule.evaluate(90.0), Some(AlertLevel::Critical));
+    }
+
+    #[test]
+    fn test_alert_rule_nan_is_no_reading_not_ok() {
+        let rule = rule("test", Metric::CpuUsage, 50.0, 75.0, 90.0);
+        assert_eq!(rule.evaluate(f32::NAN), None);
+    }
+
+    #[test]
+    fn test_alert_rule_rejects_bad_thresholds() {
+        assert!(matches!(
+            AlertRule::new("x", Metric::CpuUsage, 90.0, 75.0, 50.0),
+            Err(AlertRuleError::NotAscending { .. })
+        ));
+        assert!(matches!(
+            AlertRule::new("x", Metric::CpuUsage, f32::NAN, 75.0, 90.0),
+            Err(AlertRuleError::NotFinite { .. })
+        ));
+        assert!(AlertRule::new("x", Metric::CpuUsage, 50.0, 50.0, 50.0).is_ok());
+    }
+
+    #[test]
+    fn test_alert_rule_deserialization_checks_thresholds() {
+        let bad = r#"{"name":"x","metric":"CpuUsage","careful_threshold":9.0,"warning_threshold":5.0,"critical_threshold":1.0}"#;
+        assert!(serde_json::from_str::<AlertRule>(bad).is_err());
+        let good =
+            serde_json::to_string(&rule("x", Metric::DiskUsage, 1.0, 5.0, 9.0)).expect("serialize");
+        let back: AlertRule = serde_json::from_str(&good).expect("deserialize");
+        assert_eq!(back.metric(), Metric::DiskUsage);
+    }
+
+    #[test]
+    fn test_custom_rule_watches_its_metric_whatever_its_name() {
+        // A custom rule used to evaluate 0 forever: only the three default
+        // names were bound to a metric.
+        let mut engine = AlertEngine::without_rules();
+        engine.add_rule(rule("RAM", Metric::MemoryUsage, 10.0, 20.0, 30.0));
+        engine.add_rule(rule("Disks", Metric::DiskUsage, 50.0, 80.0, 90.0));
+        let mut snapshot = SystemSnapshot::default();
+        snapshot.memory.total_bytes = 100;
+        snapshot.memory.used_bytes = 25;
+        snapshot.disks.push(crate::models::DiskSnapshot {
+            total_bytes: 100,
+            available_bytes: 15,
+            ..Default::default()
+        });
+        let states = engine.evaluate(&snapshot);
+        assert_eq!(states[0].level, AlertLevel::Warning);
+        assert_eq!(states[1].level, AlertLevel::Warning);
+    }
+
+    #[test]
+    fn test_rule_without_a_reading_keeps_its_state() {
+        let mut engine = AlertEngine::without_rules();
+        engine.add_rule(rule("Hot", Metric::Temperature, 60.0, 80.0, 90.0));
+        let mut snapshot = SystemSnapshot::default();
+        snapshot.sensors.push(crate::models::SensorSnapshot {
+            temperature_celsius: 85.0,
+            ..Default::default()
+        });
+        engine.evaluate(&snapshot);
+        assert_eq!(engine.worst_level(), AlertLevel::Warning);
+        // The sensor disappeared: no reading is not "all clear".
+        snapshot.sensors.clear();
+        engine.evaluate(&snapshot);
+        assert_eq!(engine.worst_level(), AlertLevel::Warning);
+    }
+
+    #[test]
+    fn test_new_and_default_agree() {
+        assert_eq!(AlertEngine::new().rules(), AlertEngine::default().rules());
+        assert!(AlertEngine::without_rules().rules().is_empty());
     }
 
     #[test]
@@ -294,8 +534,8 @@ mod tests {
 
     #[test]
     fn test_alert_engine_add_custom_rule() {
-        let mut engine = AlertEngine::new();
-        engine.add_rule(AlertRule::new("Custom", 10.0, 20.0, 30.0));
+        let mut engine = AlertEngine::without_rules();
+        engine.add_rule(rule("Custom", Metric::LoadPerCpu, 10.0, 20.0, 30.0));
         assert_eq!(engine.rules.len(), 1);
     }
 

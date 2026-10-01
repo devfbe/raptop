@@ -37,7 +37,7 @@ pub mod sanitize;
 
 /// Re-export commonly used types for convenience.
 pub mod prelude {
-    pub use crate::alert::{AlertEngine, AlertLevel, AlertRule, AlertState};
+    pub use crate::alert::{AlertEngine, AlertLevel, AlertRule, AlertState, Metric};
     pub use crate::collector::SystemCollector;
     pub use crate::models::*;
 }
