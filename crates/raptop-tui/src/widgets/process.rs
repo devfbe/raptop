@@ -814,7 +814,9 @@ fn process_cell(
             let color = match proc.state {
                 raptop_core::models::ProcessState::Running => theme.cpu_low,
                 raptop_core::models::ProcessState::Zombie => theme.alert_critical,
-                raptop_core::models::ProcessState::Stopped => theme.alert_warning,
+                raptop_core::models::ProcessState::Stopped
+                | raptop_core::models::ProcessState::TracingStop => theme.alert_warning,
+                raptop_core::models::ProcessState::DiskSleep => theme.alert_careful,
                 _ => theme.fg_dim,
             };
             Cell::from(proc.state.to_string()).style(plain(color))

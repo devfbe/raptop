@@ -74,23 +74,30 @@ pub struct ProcessSnapshot {
     pub is_kernel_thread: bool,
 }
 
-/// 🔄 Process execution state.
+/// 🔄 Process execution state, as in the `State:` of `/proc/<pid>/status`.
+///
+/// More states may be added; match with a wildcard arm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ProcessState {
-    /// Running or runnable.
+    /// Running or runnable (`R`).
     Running,
-    /// Sleeping (interruptible).
+    /// Sleeping, interruptible (`S`).
     #[default]
     Sleeping,
-    /// Stopped (e.g., by a signal).
+    /// Uninterruptible sleep, usually waiting for disk I/O (`D`).
+    DiskSleep,
+    /// Stopped by a job-control signal (`T`).
     Stopped,
-    /// Zombie — terminated but not reaped.
+    /// Stopped by a debugger, ptrace (`t`).
+    TracingStop,
+    /// Zombie — terminated but not reaped (`Z`).
     Zombie,
-    /// Uninterruptible sleep (usually I/O).
+    /// Idle kernel thread (`I`).
     Idle,
-    /// Dead / unknown state.
+    /// Dead (`X`).
     Dead,
-    /// Unknown state not covered above.
+    /// Unknown state not covered above (`?`).
     Unknown,
 }
 
@@ -130,7 +137,9 @@ impl ProcessState {
         match self {
             Self::Running => 'R',
             Self::Sleeping => 'S',
+            Self::DiskSleep => 'D',
             Self::Stopped => 'T',
+            Self::TracingStop => 't',
             Self::Zombie => 'Z',
             Self::Idle => 'I',
             Self::Dead => 'X',

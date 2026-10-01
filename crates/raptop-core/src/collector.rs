@@ -800,15 +800,7 @@ impl SystemCollector {
             .processes()
             .iter()
             .map(|(pid, proc_info)| {
-                let state = match proc_info.status() {
-                    sysinfo::ProcessStatus::Run => ProcessState::Running,
-                    sysinfo::ProcessStatus::Sleep => ProcessState::Sleeping,
-                    sysinfo::ProcessStatus::Stop => ProcessState::Stopped,
-                    sysinfo::ProcessStatus::Zombie => ProcessState::Zombie,
-                    sysinfo::ProcessStatus::Idle => ProcessState::Idle,
-                    sysinfo::ProcessStatus::Dead => ProcessState::Dead,
-                    _ => ProcessState::Unknown,
-                };
+                let state = process_state(proc_info.status());
 
                 let disk_usage = proc_info.disk_usage();
 
@@ -1807,6 +1799,21 @@ impl Default for SystemCollector {
 
 // ─── Decoupled parsers (testable without filesystem) ───────────────────
 
+/// Our name for a sysinfo process status.
+fn process_state(status: sysinfo::ProcessStatus) -> ProcessState {
+    match status {
+        sysinfo::ProcessStatus::Run => ProcessState::Running,
+        sysinfo::ProcessStatus::Sleep => ProcessState::Sleeping,
+        sysinfo::ProcessStatus::UninterruptibleDiskSleep => ProcessState::DiskSleep,
+        sysinfo::ProcessStatus::Stop => ProcessState::Stopped,
+        sysinfo::ProcessStatus::Tracing => ProcessState::TracingStop,
+        sysinfo::ProcessStatus::Zombie => ProcessState::Zombie,
+        sysinfo::ProcessStatus::Idle => ProcessState::Idle,
+        sysinfo::ProcessStatus::Dead => ProcessState::Dead,
+        _ => ProcessState::Unknown,
+    }
+}
+
 /// Whether the package was throttled since the previous reading of its
 /// throttle event counter (`previous`, `None` before the first reading).
 fn throttle_active(previous: Option<u64>, now: u64) -> bool {
@@ -2401,6 +2408,16 @@ mod tests {
     }
 
     // ─── Decoupled parser tests ──────────────────────────────────────
+
+    #[test]
+    fn test_process_state_knows_disk_sleep_and_tracing_stop() {
+        assert_eq!(
+            process_state(sysinfo::ProcessStatus::UninterruptibleDiskSleep).letter(),
+            'D'
+        );
+        assert_eq!(process_state(sysinfo::ProcessStatus::Tracing).letter(), 't');
+        assert_eq!(process_state(sysinfo::ProcessStatus::Stop).letter(), 'T');
+    }
 
     #[test]
     fn test_throttle_active_counts_the_first_ever_event() {
