@@ -5,7 +5,7 @@
 //!
 //! ## Data source
 //!
-//! Consumes [`SystemInfo`](raptop_core::models::SystemInfo) from `raptop-core`,
+//! Consumes [`SystemInfo`] from `raptop-core`,
 //! which aggregates hostname, distro, kernel, CPU brand, RAM, GPU, shell,
 //! terminal, desktop environment, locale, and uptime into a single struct.
 //!
@@ -13,7 +13,7 @@
 //!
 //! This panel is **read-only** — no scrolling, sorting, or selection state.
 //! It is accessed via key `8` on the dashboard or by switching to
-//! [`View::System`](crate::app::View::System).
+//! `View::System`.
 //!
 //! ## Layout
 //!

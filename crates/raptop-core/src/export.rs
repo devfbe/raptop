@@ -26,6 +26,7 @@ const MAX_NAME_ATTEMPTS: u32 = 100;
 
 /// ❌ Why an export failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ExportError {
     /// The export directory could not be created.
     #[error("cannot create {}: {source}", path.display())]

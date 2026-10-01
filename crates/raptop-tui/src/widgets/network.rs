@@ -86,7 +86,7 @@ pub enum NetworkSortField {
 
 impl NetworkSortField {
     /// All sort fields, in UI cycling order.
-    pub const ALL: &'static [Self] = &[
+    pub(crate) const ALL: &'static [Self] = &[
         Self::Interface,
         Self::RxRate,
         Self::TxRate,
@@ -151,7 +151,7 @@ impl NetworkTableState {
     }
 
     /// Move selection up.
-    pub fn select_previous(&mut self) {
+    pub(crate) fn select_previous(&mut self) {
         if self.visible_count == 0 {
             return;
         }
@@ -166,21 +166,21 @@ impl NetworkTableState {
     }
 
     /// Cycle to next sort field.
-    pub fn next_sort_field(&mut self) {
+    pub(crate) fn next_sort_field(&mut self) {
         let all = NetworkSortField::ALL;
         let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
         self.sort_field = all[(idx + 1) % all.len()];
     }
 
     /// Toggle sort direction.
-    pub fn toggle_sort_direction(&mut self) {
+    pub(crate) fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
     }
 
     /// Sort by `field`, or flip the direction when it is already active.
     ///
     /// This is what clicking a column header does.
-    pub fn set_sort_field(&mut self, field: NetworkSortField) {
+    pub(crate) fn set_sort_field(&mut self, field: NetworkSortField) {
         if self.sort_field == field {
             self.sort_ascending = !self.sort_ascending;
         } else {
@@ -191,7 +191,7 @@ impl NetworkTableState {
     }
 
     /// Scroll the table one column to the right.
-    pub fn scroll_right(&mut self) {
+    pub(crate) fn scroll_right(&mut self) {
         let max = NETWORK_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
             self.column_offset += 1;
@@ -199,7 +199,7 @@ impl NetworkTableState {
     }
 
     /// Scroll the table one column to the left.
-    pub fn scroll_left(&mut self) {
+    pub(crate) fn scroll_left(&mut self) {
         self.column_offset = self.column_offset.saturating_sub(1);
     }
 }

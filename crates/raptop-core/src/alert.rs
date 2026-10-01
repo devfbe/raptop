@@ -98,6 +98,7 @@ fn max_or_nan(values: impl Iterator<Item = f32>) -> f32 {
 
 /// ❌ Why an [`AlertRule`] could not be created.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[non_exhaustive]
 pub enum AlertRuleError {
     /// A threshold is NaN or infinite.
     #[error("alert rule {name:?}: thresholds must be finite numbers")]

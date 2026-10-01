@@ -67,7 +67,7 @@ enum Collector {
 /// The focused panel receives keyboard navigation (j/k/Home/End) and
 /// is rendered with a highlighted border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DashboardPanel {
+pub(crate) enum DashboardPanel {
     /// Process table (right column, top).
     #[default]
     Process,
@@ -90,7 +90,7 @@ impl DashboardPanel {
 
 /// 🖥️ Active view / tab in the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum View {
+pub(crate) enum View {
     /// Full dashboard with all panels.
     #[default]
     Dashboard,
@@ -113,20 +113,20 @@ pub enum View {
     /// Cgroup / namespace tree explorer.
     CgroupExplorer,
     /// Drill-down detail view for a single process.
-    ProcessDetailView,
+    ProcessDetail,
     /// 🔌 Active network connections (ss/netstat style).
     Connections,
     /// 🐳 Docker container grouping.
     Docker,
     /// 🐳 Drill-down detail view for a single container.
-    ContainerDetailView,
+    ContainerDetail,
 }
 
 impl View {
     /// The view numbered `number` in the config's `default_view`
     /// (1 = Dashboard … 9 = Cgroup, 10 = Connections, 11 = Docker — the
     /// number keys, with 0 counted as 10 and `D` as 11).
-    pub fn from_config_number(number: u8) -> Option<Self> {
+    pub(crate) fn from_config_number(number: u8) -> Option<Self> {
         Some(match number {
             1 => Self::Dashboard,
             2 => Self::Cpu,
@@ -143,7 +143,7 @@ impl View {
         })
     }
 
-    /// Cycle to the next view (skips ProcessDetailView — that's only via Enter).
+    /// Cycle to the next view (skips ProcessDetail view — that's only via Enter).
     pub fn next(self) -> Self {
         match self {
             Self::Dashboard => Self::Dashboard2,
@@ -158,9 +158,9 @@ impl View {
             Self::CgroupExplorer => Self::Connections,
             Self::Connections => Self::Docker,
             Self::Docker => Self::Dashboard,
-            // ProcessDetailView and ContainerDetailView break out of cycle — Esc goes back
-            Self::ProcessDetailView => Self::Process,
-            Self::ContainerDetailView => Self::Docker,
+            // ProcessDetail view and ContainerDetail view break out of cycle — Esc goes back
+            Self::ProcessDetail => Self::Process,
+            Self::ContainerDetail => Self::Docker,
         }
     }
 }
@@ -245,7 +245,7 @@ pub struct App {
     process_detail_state: process_detail::ProcessDetailState,
     /// Cached container detail for the container drill-down view.
     selected_container_detail: Option<ContainerDetail>,
-    /// View to return to when pressing Esc from ProcessDetailView / ContainerDetailView.
+    /// View to return to when pressing Esc from ProcessDetail view / ContainerDetail view.
     previous_view: Option<View>,
 
     /// Settings that have no live state of their own elsewhere in the app
@@ -777,12 +777,12 @@ impl App {
                     self.connections_state.filter.clear();
                 } else if self.shows_process_table() && !self.process_state.filter.is_empty() {
                     self.process_state.filter.clear();
-                } else if self.view == View::ProcessDetailView {
+                } else if self.view == View::ProcessDetail {
                     // Return to the view we came from
                     self.set_view(self.previous_view.unwrap_or(View::Process));
                     self.selected_process_detail = None;
                     self.previous_view = None;
-                } else if self.view == View::ContainerDetailView {
+                } else if self.view == View::ContainerDetail {
                     // Return to the view we came from (Docker)
                     self.set_view(self.previous_view.unwrap_or(View::Docker));
                     self.selected_container_detail = None;
@@ -832,12 +832,12 @@ impl App {
             KeyCode::Char('0') => self.set_view(View::Connections),
             KeyCode::Tab => self.set_view(self.view.next()),
             KeyCode::BackTab => {
-                // Shift+Tab: cycle focused panel within Dashboard or ProcessDetailView
+                // Shift+Tab: cycle focused panel within Dashboard or ProcessDetail view
                 if matches!(self.view, View::Dashboard | View::Dashboard2)
                     || self.view == View::Dashboard2
                 {
                     self.focused_panel = self.focused_panel.next();
-                } else if self.view == View::ProcessDetailView {
+                } else if self.view == View::ProcessDetail {
                     self.process_detail_state.cycle_panel();
                 }
             }
@@ -887,7 +887,7 @@ impl App {
 
             // ─── Process detail drill-down (Enter) ───────────
             KeyCode::Enter => {
-                if self.view == View::ProcessDetailView {
+                if self.view == View::ProcessDetail {
                     // Toggle reveal of env var (only in Environment panel)
                     if self.process_detail_state.focused_panel
                         == process_detail::DetailPanel::Environment
@@ -904,7 +904,7 @@ impl App {
                         self.selected_process_detail = Some(detail);
                         self.process_detail_state.reset();
                         self.previous_view = Some(self.view);
-                        self.set_view(View::ProcessDetailView);
+                        self.set_view(View::ProcessDetail);
                     }
                 } else if matches!(self.view, View::Dashboard | View::Dashboard2)
                     && self.focused_panel == DashboardPanel::Disk
@@ -929,7 +929,7 @@ impl App {
                         );
                         self.selected_container_detail = Some(detail);
                         self.previous_view = Some(self.view);
-                        self.set_view(View::ContainerDetailView);
+                        self.set_view(View::ContainerDetail);
                     }
                 }
             }
@@ -945,7 +945,7 @@ impl App {
                 View::Docker => self.docker_state.select_next(),
                 View::Network => self.network_state.select_next(),
                 View::Disk => self.disk_state.select_next(),
-                View::ProcessDetailView => {
+                View::ProcessDetail => {
                     if let Some(ref detail) = self.selected_process_detail {
                         self.process_detail_state.focus_down(detail);
                     }
@@ -967,7 +967,7 @@ impl App {
                 View::Docker => self.docker_state.select_prev(),
                 View::Network => self.network_state.select_previous(),
                 View::Disk => self.disk_state.select_previous(),
-                View::ProcessDetailView => self.process_detail_state.focus_up(),
+                View::ProcessDetail => self.process_detail_state.focus_up(),
                 View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_previous(),
                     DashboardPanel::Disk => self.disk_state.select_previous(),
@@ -988,7 +988,7 @@ impl App {
                 View::Docker => self.docker_state.table_state.select(Some(0)),
                 View::Network => self.network_state.table_state.select(Some(0)),
                 View::Disk => self.disk_state.table_state.select(Some(0)),
-                View::ProcessDetailView => self.process_detail_state.focus_first(),
+                View::ProcessDetail => self.process_detail_state.focus_first(),
                 View::Dashboard | View::Dashboard2 => match self.focused_panel {
                     DashboardPanel::Process => self.process_state.select_first(),
                     DashboardPanel::Disk => self.disk_state.table_state.select(Some(0)),
@@ -1034,7 +1034,7 @@ impl App {
                             .select(Some(self.disk_state.visible_count - 1));
                     }
                 }
-                View::ProcessDetailView => {
+                View::ProcessDetail => {
                     if let Some(ref detail) = self.selected_process_detail {
                         self.process_detail_state.focus_last(detail);
                     }
@@ -1725,10 +1725,10 @@ impl App {
             View::Health => self.draw_health(frame, body),
             View::System => self.draw_system_view(frame, body),
             View::CgroupExplorer => self.draw_cgroup_explorer(frame, body),
-            View::ProcessDetailView => self.draw_process_detail_view(frame, body),
+            View::ProcessDetail => self.draw_process_detail_view(frame, body),
             View::Connections => self.draw_connections(frame, body),
             View::Docker => self.draw_docker(frame, body),
-            View::ContainerDetailView => self.draw_container_detail_view(frame, body),
+            View::ContainerDetail => self.draw_container_detail_view(frame, body),
         }
 
         // Always draw the tab bar
@@ -2318,8 +2318,8 @@ impl App {
         for (i, (view, label, key)) in TABS.iter().enumerate() {
             let tab_start = area.x.saturating_add(spans_width(&spans));
             let is_active = self.view == *view
-                || (self.view == View::ProcessDetailView && *view == View::Process)
-                || (self.view == View::ContainerDetailView && *view == View::Docker);
+                || (self.view == View::ProcessDetail && *view == View::Process)
+                || (self.view == View::ContainerDetail && *view == View::Docker);
 
             if is_active {
                 spans.push(Span::styled(
@@ -2469,7 +2469,7 @@ impl App {
                 spans.push(Span::styled("Proc", focused));
                 spans.push(Span::styled("]", sep));
             }
-            View::ProcessDetailView => {
+            View::ProcessDetail => {
                 spans.push(Span::styled(" \u{21e7}Tab:", dim));
                 for (i, panel) in process_detail::DetailPanel::ALL.iter().enumerate() {
                     let style = if *panel == self.process_detail_state.focused_panel {
@@ -2503,7 +2503,7 @@ impl App {
                 spans.push(Span::styled("Cgrp", focused));
                 spans.push(Span::styled("]", sep));
             }
-            View::Docker | View::ContainerDetailView => {
+            View::Docker | View::ContainerDetail => {
                 spans.push(Span::styled(" [", sep));
                 spans.push(Span::styled("Cont", focused));
                 spans.push(Span::styled("]", sep));
@@ -2780,8 +2780,8 @@ mod tests {
         assert_eq!(View::Connections.next(), View::Docker);
         assert_eq!(View::Docker.next(), View::Dashboard);
         // Detail views break out of cycle
-        assert_eq!(View::ProcessDetailView.next(), View::Process);
-        assert_eq!(View::ContainerDetailView.next(), View::Docker);
+        assert_eq!(View::ProcessDetail.next(), View::Process);
+        assert_eq!(View::ContainerDetail.next(), View::Docker);
     }
 
     #[test]
@@ -2960,7 +2960,7 @@ mod tests {
     #[test]
     fn test_esc_from_process_detail_returns_to_process() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
-        app.view = View::ProcessDetailView;
+        app.view = View::ProcessDetail;
         app.previous_view = Some(View::Process);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.view, View::Process);
@@ -2969,7 +2969,7 @@ mod tests {
     #[test]
     fn test_esc_from_container_detail_returns_to_docker() {
         let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
-        app.view = View::ContainerDetailView;
+        app.view = View::ContainerDetail;
         app.previous_view = Some(View::Docker);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.view, View::Docker);
@@ -4538,10 +4538,10 @@ mod tests {
             View::Health,
             View::System,
             View::CgroupExplorer,
-            View::ProcessDetailView,
+            View::ProcessDetail,
             View::Connections,
             View::Docker,
-            View::ContainerDetailView,
+            View::ContainerDetail,
         ];
         let sizes = [(1, 1), (10, 3), (20, 5), (40, 10), (80, 23), (200, 4)];
         let mut failures = Vec::new();

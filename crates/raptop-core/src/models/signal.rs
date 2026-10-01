@@ -114,6 +114,7 @@ pub struct SignalResult {
 
 /// Why a signal could not be sent.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SignalError {
     /// The PID is outside `1..=i32::MAX`. `kill(2)` reads 0 and negative
     /// values as process *groups* (-1: every process we may signal), so such
@@ -234,30 +235,8 @@ fn target_pid(pid: u32) -> Result<libc::pid_t, SignalError> {
     }
 }
 
-/// 🔫 Send a Unix signal to a process via `kill(2)`.
-///
-/// PIDs outside `1..=i32::MAX` are refused rather than passed on, since
-/// `kill` would treat them as process groups.
-///
-/// # Arguments
-///
-/// * `pid` — Target process ID.
-/// * `signal` — The signal to send.
-///
-/// # Examples
-///
-/// ```no_run
-/// use raptop_core::models::{ProcessSignal, send_signal};
-///
-/// let result = send_signal(1234, ProcessSignal::Term);
-/// if result.success {
-///     println!("Signal sent successfully");
-/// }
-/// ```
-pub fn send_signal(pid: u32, signal: ProcessSignal) -> SignalResult {
-    SignalResult::from_outcome(pid, signal, kill(pid, signal))
-}
-
+/// Send `signal` via `kill(2)`. PIDs outside `1..=i32::MAX` are refused
+/// rather than passed on, since `kill` would treat them as process groups.
 fn kill(pid: u32, signal: ProcessSignal) -> Result<(), SignalError> {
     let raw_pid = target_pid(pid)?;
     // SAFETY: kill(2) has no memory-safety preconditions; it only takes
@@ -272,10 +251,11 @@ fn kill(pid: u32, signal: ProcessSignal) -> Result<(), SignalError> {
 
 /// 🔫 Send a signal to exactly the process `target` identifies.
 ///
-/// Unlike [`send_signal`], this refuses when the PID no longer belongs to
-/// the process the user picked. Where available (Linux ≥ 5.3) the check and
-/// the signal go through a pidfd, so the PID cannot be recycled between
-/// checking and signalling either.
+/// Refuses when the PID no longer belongs to the process the user picked,
+/// and PIDs outside `1..=i32::MAX`, which `kill(2)` would treat as process
+/// groups. Where available (Linux ≥ 5.3) the check and the signal go
+/// through a pidfd, so the PID cannot be recycled between checking and
+/// signalling either.
 ///
 /// # Examples
 ///
@@ -399,7 +379,7 @@ mod tests {
     #[test]
     fn test_send_signal_to_nonexistent_pid() {
         // PID 99999999 almost certainly doesn't exist
-        let result = send_signal(99_999_999, ProcessSignal::Term);
+        let result = send_signal_to(ProcessIdentity::new(99_999_999, 0), ProcessSignal::Term);
         assert!(!result.success);
         assert!(result.error.is_some());
     }
@@ -435,7 +415,7 @@ mod tests {
     fn test_send_signal_to_pid_zero_is_refused() {
         // SIGCONT keeps this harmless even if the guard were missing: pid 0
         // would address our own process group.
-        let result = send_signal(0, ProcessSignal::Cont);
+        let result = send_signal_to(ProcessIdentity::new(0, 0), ProcessSignal::Cont);
         assert!(!result.success);
         assert!(result.error.is_some_and(|e| e.contains("invalid PID")));
     }

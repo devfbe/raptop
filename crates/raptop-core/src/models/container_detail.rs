@@ -4,7 +4,7 @@
 //! cgroup v2 pseudo-files and process metadata. Includes resource
 //! limits, per-process breakdown, cgroup path, and aggregated I/O.
 //!
-//! These structures are intentionally separate from [`Container`]
+//! These structures are intentionally separate from [`Container`](super::Container)
 //! because collecting them is expensive (multiple cgroup + `/proc`
 //! reads) and only needed when the user drills into a specific
 //! container.

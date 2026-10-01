@@ -20,16 +20,8 @@ type DevId = (u32, u32);
 /// uses bare names like `sda1`. This function strips any directory prefix
 /// to ensure consistent HashMap key matching.
 ///
-/// # Examples
-///
-/// ```
-/// use raptop_core::collector::normalize_disk_name;
-///
-/// assert_eq!(normalize_disk_name("/dev/sda1"), "sda1");
-/// assert_eq!(normalize_disk_name("nvme0n1p1"), "nvme0n1p1");
-/// assert_eq!(normalize_disk_name("/dev/mapper/vg0-lv0"), "vg0-lv0");
-/// ```
-pub fn normalize_disk_name(name: &str) -> String {
+/// `/dev/mapper/vg0-lv0` becomes `vg0-lv0`.
+pub(crate) fn normalize_disk_name(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_string()
 }
 
@@ -46,17 +38,8 @@ pub fn normalize_disk_name(name: &str) -> String {
 /// When `prev` is `None` (first refresh), the function returns `(0, 0)` to
 /// avoid an artificial spike from the full cumulative counter value.
 ///
-/// # Examples
-///
-/// ```
-/// use raptop_core::collector::compute_disk_io_rate;
-///
-/// // 1000 sectors read in 2 seconds → 256000 bytes/sec
-/// let (r, w) = compute_disk_io_rate(2000, 500, Some((1000, 400)), 2.0);
-/// assert_eq!(r, 256_000); // (2000−1000) × 512 / 2
-/// assert_eq!(w, 25_600);  // (500−400) × 512 / 2
-/// ```
-pub fn compute_disk_io_rate(
+/// For example 1000 sectors read in 2 seconds are 256 000 bytes/sec.
+pub(crate) fn compute_disk_io_rate(
     sectors_read: u64,
     sectors_written: u64,
     prev: Option<(u64, u64)>,

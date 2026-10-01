@@ -45,6 +45,7 @@ pub struct NetConnection {
 
 /// 🌐 Transport protocol.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NetProtocol {
     /// TCP (Transmission Control Protocol).
     #[default]

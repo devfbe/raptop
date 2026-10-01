@@ -1,47 +1,52 @@
-//! # 🧩 Widget Registry — raptop TUI Dashboard Panels
+//! # 🧩 Widgets — raptop's panels and views
 //!
-//! This module re-exports all widget submodules that compose the raptop
-//! monitoring dashboard. Each widget is designed as an **autonomous plugin**:
-//! a self-contained rendering unit that receives its data slice, theme, and
-//! optional interactive state, then draws itself into the given terminal area.
+//! One module per panel or view. Each exposes a `render_*` function that
+//! receives the frame, its area, the theme, its slice of data and — for
+//! interactive widgets — a `&mut` state (selection, sort, scroll), and
+//! draws itself into that area.
 //!
-//! ## Architecture
+//! These modules are public so the snapshot tests in `tests/` can render
+//! each widget on its own. They are not meant as a stable API.
+//!
+//! ## Overview
 //!
 //! ```text
 //!   App (app.rs)
 //!     │
-//!     ├── Collects data via raptop-core SystemCollector
-//!     ├── Stores per-widget state (TableState, sort fields, selection)
+//!     ├── Receives snapshots from the collector thread
+//!     ├── Stores per-widget state (selection, sort fields, scroll)
 //!     └── Calls widget render functions with (Frame, Rect, Theme, Data, State)
 //!           │
-//!           ├── header::render_header          — 🏠 Top status bar (host, CPU%, MEM%, load, uptime)
-//!           ├── cpu::render_cpu                — 🔥 CPU panel (per-core bars + history sparklines)
-//!           ├── memory::render_memory          — 🧠 Memory panel (segmented used|cached|buffers|free)
-//!           ├── disk::render_disks             — 💾 Disk panel (sortable table)
-//!           ├── disk::render_disk_io_chart     — 📈 Per-disk I/O line chart (full-screen only)
-//!           ├── network::render_network        — 🌐 Network panel (sortable table + RX/TX sparklines)
-//!           ├── process::render_processes      — 📊 Process table (sortable, 12 columns incl. MEM%)
-//!           ├── process_detail::render_process_detail — 🔍 Process drill-down (smaps, OOM gauge, FD gauge)
-//!           ├── connections::render_connections — 🔗 Network connections table (sortable, 7 fields)
-//!           ├── docker::render_docker          — 🐳 Container list (Docker + Podman)
-//!           ├── container_detail::render_container_detail — 🐳 Container drill-down (cgroup limits, gauges)
-//!           ├── health::render_health          — ❤️ Hardware health (temps + batteries + fans)
-//!           ├── sensor::render_sensors         — 🌡️ Temperature sensors (used by dashboard overview)
+//!           ├── header::render_header          — 🏠 Top bar (host, CPU, memory, load, uptime)
+//!           ├── cpu::render_cpu                — 🔥 CPU panel (per-core bars + history graphs)
+//!           ├── memory::render_memory          — 🧠 Memory panel (used | cached | buffers | free)
+//!           ├── disk::render_disks             — 💾 Disk table (sortable)
+//!           ├── disk::render_disk_io_chart     — 📈 Per-disk I/O chart (Disk view)
+//!           ├── network::render_network        — 🌐 Interface table (sortable) + RX/TX graphs
+//!           ├── process::render_processes      — 📊 Process table (sortable, filterable)
+//!           ├── process_tree::render_process_tree — 🌳 Process tree
+//!           ├── process_detail::render_process_detail — 🔍 Process drill-down
+//!           ├── connections::render_connections — 🔗 Network connections (sortable)
+//!           ├── docker::render_docker          — 🐳 Container list
+//!           ├── container_detail::render_container_detail — 🐳 Container drill-down
+//!           ├── health::render_health          — ❤️ Temperatures, batteries, fans
+//!           ├── sensor::render_sensors         — 🌡️ Temperature table
 //!           ├── system_detail::render_system_detail — 🖥️ Neofetch-style system info
-//!           ├── cgroup_explorer::render_cgroup_explorer — 📂 Cgroup v2 filesystem browser
+//!           ├── cgroup_explorer::render_cgroup_explorer — 📂 Cgroup v2 browser
 //!           ├── help::render_help              — ❓ Scrollable help overlay
-//!           └── signal_dialog::render_signal_dialog — ⚡ Signal send dialog
+//!           └── signal_dialog::render_signal_dialog — ⚡ Signal dialog
 //! ```
 //!
 //! ## Widget contract
 //!
 //! Every `render_*` function follows the same contract:
 //!
-//! 1. **Pure rendering** — no side effects, no data mutation, no I/O
-//! 2. **Graceful degradation** — if terminal is too small, show a fallback message
-//! 3. **Theme-aware** — all colors come from the `Theme` struct, never hardcoded
-//! 4. **Data immutable** — widgets receive `&T` references, never owned data
-//! 5. **State optional** — interactive widgets take `&mut WidgetState` for selection/sort
+//! 1. **Rendering only** — no I/O; the only thing a widget changes is its
+//!    own state (e.g. clamping a selection to the rows that exist)
+//! 2. **Graceful degradation** — any area size, down to zero, must not panic
+//! 3. **Theme-aware** — colors come from the `Theme`
+//! 4. **Data borrowed** — widgets receive `&T` references, never owned data
+//! 5. **State optional** — interactive widgets take `&mut` state for selection/sort
 //!
 //! ## Adding a new widget
 //!

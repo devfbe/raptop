@@ -3,7 +3,7 @@
 //! A full-screen drill-down panel for inspecting a single Docker or Podman
 //! container. It replaces the main dashboard view when a user presses **Enter**
 //! on a selected row in the container list widget
-//! ([`super::containers`]).  Press **Esc** to return to the list.
+//! ([`super::docker`]).  Press **Esc** to return to the list.
 //!
 //! ## Data source
 //!

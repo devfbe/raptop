@@ -80,7 +80,7 @@ pub enum DiskSortField {
 
 impl DiskSortField {
     /// All sort fields, in UI cycling order.
-    pub const ALL: &'static [Self] = &[
+    pub(crate) const ALL: &'static [Self] = &[
         Self::Device,
         Self::Mount,
         Self::UsePercent,
@@ -137,7 +137,7 @@ impl DiskTableState {
     }
 
     /// Move selection up.
-    pub fn select_previous(&mut self) {
+    pub(crate) fn select_previous(&mut self) {
         if self.visible_count == 0 {
             return;
         }
@@ -152,14 +152,14 @@ impl DiskTableState {
     }
 
     /// Cycle to next sort field.
-    pub fn next_sort_field(&mut self) {
+    pub(crate) fn next_sort_field(&mut self) {
         let all = DiskSortField::ALL;
         let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
         self.sort_field = all[(idx + 1) % all.len()];
     }
 
     /// Toggle sort direction.
-    pub fn toggle_sort_direction(&mut self) {
+    pub(crate) fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
     }
 
@@ -167,7 +167,7 @@ impl DiskTableState {
     ///
     /// This is what clicking a column header does — the same gesture a
     /// spreadsheet or a file manager uses.
-    pub fn set_sort_field(&mut self, field: DiskSortField) {
+    pub(crate) fn set_sort_field(&mut self, field: DiskSortField) {
         if self.sort_field == field {
             self.sort_ascending = !self.sort_ascending;
         } else {
@@ -181,7 +181,7 @@ impl DiskTableState {
     ///
     /// The first column (Device) is pinned. Max offset keeps at least
     /// the pinned column + one data column visible.
-    pub fn scroll_right(&mut self) {
+    pub(crate) fn scroll_right(&mut self) {
         let max = DISK_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
             self.column_offset += 1;
@@ -189,7 +189,7 @@ impl DiskTableState {
     }
 
     /// Scroll the table one column to the left.
-    pub fn scroll_left(&mut self) {
+    pub(crate) fn scroll_left(&mut self) {
         self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
@@ -232,7 +232,7 @@ fn sort_disks<D: std::borrow::Borrow<DiskSnapshot>>(
 
 /// 💾 Render the disk usage panel as a selectable, sortable table.
 ///
-/// Each row shows: Device | Mount | FS | Kind | Size | Used | Avail | Use% | [bar] | R/s | W/s
+/// Each row shows: Device | Mount | FS | Kind | Size | Used | Avail | Use% | bar | R/s | W/s
 pub fn render_disks(
     frame: &mut Frame,
     area: Rect,
@@ -519,7 +519,7 @@ fn disk_cell(disk: &DiskSnapshot, column: usize, width: u16, theme: &Theme) -> C
                 DiskKind::Ssd => ("SSD", theme.sparkline_primary),
                 DiskKind::Hdd => ("HDD", theme.fg_dim),
                 DiskKind::Unknown if disk.is_removable => ("USB", theme.alert_warning),
-                DiskKind::Unknown => ("???", theme.fg_dim),
+                _ => ("???", theme.fg_dim),
             };
             Cell::from(kind).style(Style::default().fg(kind_color))
         }

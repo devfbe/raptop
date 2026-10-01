@@ -97,6 +97,7 @@ impl DiskSnapshot {
 
 /// 💿 Physical disk type classification.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DiskKind {
     /// Solid-state drive.
     Ssd,

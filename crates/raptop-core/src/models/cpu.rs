@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// On homogeneous CPUs (most AMD Ryzen, older Intel) all cores are [`CoreType::Unknown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CoreType {
     /// High-performance core (Intel P-Core, AMD Zen 5 full core).
     Performance,
@@ -208,29 +209,29 @@ impl CpuCoreSnapshot {
 
 /// 📊 Raw CPU time counters from `/proc/stat`.
 ///
-/// Used internally by the collector to compute delta-based percentages
-/// between two consecutive readings.
+/// The collector keeps the previous reading to compute delta-based
+/// percentages between two consecutive readings.
 #[derive(Debug, Clone, Default)]
-pub struct CpuTimes {
+pub(crate) struct CpuTimes {
     /// user + nice ticks.
-    pub user: u64,
+    pub(crate) user: u64,
     /// system + irq + softirq ticks (steal tracked separately).
-    pub system: u64,
+    pub(crate) system: u64,
     /// Pure idle ticks (iowait tracked separately).
-    pub idle: u64,
+    pub(crate) idle: u64,
     /// iowait ticks — a counter of its own in `/proc/stat`, not part of idle.
-    pub iowait: u64,
+    pub(crate) iowait: u64,
     /// steal ticks — a counter of its own in `/proc/stat`, not part of system.
-    pub steal: u64,
+    pub(crate) steal: u64,
     /// Total ticks (sum of all fields).
-    pub total: u64,
+    pub(crate) total: u64,
 }
 
 impl CpuTimes {
     /// Compute percentage breakdowns relative to a previous reading.
     ///
     /// Returns `(usr_percent, sys_percent, idle_percent, iowait_percent, steal_percent)`.
-    pub fn delta_percents(&self, prev: &CpuTimes) -> (f32, f32, f32, f32, f32) {
+    pub(crate) fn delta_percents(&self, prev: &CpuTimes) -> (f32, f32, f32, f32, f32) {
         let total_delta = self.total.saturating_sub(prev.total);
         if total_delta == 0 {
             return (0.0, 0.0, 100.0, 0.0, 0.0);

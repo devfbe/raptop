@@ -21,7 +21,7 @@ use crate::theme::Theme;
 
 /// 🌡️ Render the temperature sensors panel.
 ///
-/// Each sensor is displayed as a row with: Label | Current | Max | Critical | [status]
+/// Each sensor is displayed as a row with: Label | Current | Max | Critical | status
 pub fn render_sensors(
     frame: &mut Frame,
     area: Rect,

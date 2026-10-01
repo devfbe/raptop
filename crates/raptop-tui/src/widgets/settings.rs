@@ -375,7 +375,7 @@ impl SettingsState {
             SettingsField::ExportFormat => {
                 self.config.export_format = match self.config.export_format {
                     ExportFormat::Json => ExportFormat::Csv,
-                    ExportFormat::Csv => ExportFormat::Json,
+                    _ => ExportFormat::Json,
                 };
             }
             SettingsField::DefaultView => {

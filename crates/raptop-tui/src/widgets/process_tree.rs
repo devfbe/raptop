@@ -126,7 +126,7 @@ impl ProcessTreeState {
     }
 
     /// Select previous row. `nodes` are the rows of the last render.
-    pub fn select_prev(&mut self, nodes: &[TreeNode]) {
+    pub(crate) fn select_prev(&mut self, nodes: &[TreeNode]) {
         let i = self
             .table_state
             .selected()
@@ -180,18 +180,19 @@ impl ProcessTreeState {
     }
 
     /// Collapse all nodes.
-    pub fn collapse_all(&mut self) {
+    pub(crate) fn collapse_all(&mut self) {
         self.expanded_pids.clear();
         self.expansion_revision += 1;
     }
 
     /// The PIDs whose children are shown.
-    pub fn expanded_pids(&self) -> &std::collections::HashSet<u32> {
+    #[cfg(test)]
+    pub(crate) fn expanded_pids(&self) -> &std::collections::HashSet<u32> {
         &self.expanded_pids
     }
 
     /// Get the PID of the currently selected node.
-    pub fn selected_pid(&self, nodes: &[TreeNode]) -> Option<u32> {
+    pub(crate) fn selected_pid(&self, nodes: &[TreeNode]) -> Option<u32> {
         self.table_state
             .selected()
             .and_then(|i| nodes.get(i))
@@ -278,7 +279,7 @@ impl<'a> Forest<'a> {
 /// Walks the tree depth-first without recursion — a process tree can be
 /// arbitrarily deep — and never visits a process twice, so a parent cycle
 /// cannot loop forever. Only expanded nodes have their children listed.
-pub fn build_tree(
+pub(crate) fn build_tree(
     processes: &[ProcessSnapshot],
     expanded: &std::collections::HashSet<u32>,
     show_kernel_threads: bool,

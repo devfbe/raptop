@@ -5,7 +5,7 @@
 //! aggregated memory maps (from `smaps_rollup`), open file descriptor
 //! counts, OOM scores, I/O statistics, and more.
 //!
-//! These structures are intentionally separate from [`ProcessSnapshot`]
+//! These structures are intentionally separate from [`ProcessSnapshot`](super::ProcessSnapshot)
 //! because collecting them is expensive (multiple `/proc` reads) and
 //! only needed when the user drills into a specific process.
 

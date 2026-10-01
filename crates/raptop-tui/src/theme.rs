@@ -48,63 +48,99 @@ pub struct Theme {
     pub title: Color,
 
     // ─── CPU colors (gradient: low → mid → high) ─────────────────
+    /// Low usage (CPU below 40 %, and the low end of other gauges).
     pub cpu_low: Color,
+    /// Medium usage (CPU from 40 %).
     pub cpu_mid: Color,
+    /// High usage (CPU from 80 %).
     pub cpu_high: Color,
 
     // ─── Memory colors ────────────────────────────────────────────
+    /// Used memory.
     pub mem_used: Color,
+    /// Page cache.
     pub mem_cached: Color,
+    /// Kernel buffers.
     pub mem_buffers: Color,
+    /// Free memory.
     pub mem_free: Color,
+    /// Used swap.
     pub swap_used: Color,
+    /// Memory held by zram.
     pub zram_used: Color,
 
     // ─── Network colors ───────────────────────────────────────────
+    /// Received traffic.
     pub net_rx: Color,
+    /// Transmitted traffic.
     pub net_tx: Color,
 
     // ─── Disk colors ──────────────────────────────────────────────
+    /// Disk reads.
     pub disk_read: Color,
+    /// Disk writes.
     pub disk_write: Color,
+    /// Disk usage bars.
     pub disk_bar: Color,
 
     // ─── Process table ────────────────────────────────────────────
+    /// Table header text.
     pub proc_header: Color,
+    /// Selected row background.
     pub proc_selected_bg: Color,
+    /// Selected row foreground.
     pub proc_selected_fg: Color,
 
     // ─── Sensor / temperature ─────────────────────────────────────
+    /// Temperature well below the limit.
     pub temp_ok: Color,
+    /// Temperature getting close to the limit.
     pub temp_warm: Color,
+    /// Temperature near the limit.
     pub temp_hot: Color,
+    /// Temperature at or above the critical limit.
     pub temp_critical: Color,
 
     // ─── Alert levels (matching core AlertLevel) ──────────────────
+    /// [`AlertLevel::Ok`](raptop_core::alert::AlertLevel::Ok).
     pub alert_ok: Color,
+    /// [`AlertLevel::Careful`](raptop_core::alert::AlertLevel::Careful).
     pub alert_careful: Color,
+    /// [`AlertLevel::Warning`](raptop_core::alert::AlertLevel::Warning).
     pub alert_warning: Color,
+    /// [`AlertLevel::Critical`](raptop_core::alert::AlertLevel::Critical).
     pub alert_critical: Color,
 
     // ─── Sparkline / graph accent colors ──────────────────────────
+    /// Main graph and sparkline color.
     pub sparkline_primary: Color,
+    /// Second series in graphs.
     pub sparkline_secondary: Color,
 
     // ─── Header / branding ────────────────────────────────────────
+    /// The logo in the header.
     pub logo_color: Color,
+    /// Header text.
     pub header_fg: Color,
 }
 
 /// 🏷️ Named theme variants for CLI selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeName {
+    /// Neon cyan and magenta on black (the default).
     #[default]
     Cyberpunk,
+    /// The [Dracula](https://draculatheme.com) palette.
     Dracula,
+    /// The [Nord](https://www.nordtheme.com) palette.
     Nord,
+    /// The [Gruvbox](https://github.com/morhetz/gruvbox) dark palette.
     Gruvbox,
+    /// The [Tokyo Night](https://github.com/folke/tokyonight.nvim) palette.
     TokyoNight,
+    /// The [Catppuccin](https://catppuccin.com) Mocha palette.
     CatppuccinMocha,
+    /// Green on black.
     Matrix,
 }
 
@@ -177,29 +213,24 @@ impl Theme {
     // ─── Helper: build a Style from this theme ────────────────────
 
     /// Base style (fg on bg).
-    pub fn base_style(&self) -> Style {
+    pub(crate) fn base_style(&self) -> Style {
         Style::default().fg(self.fg).bg(self.bg)
     }
 
     /// Style for widget borders.
-    pub fn border_style(&self) -> Style {
+    pub(crate) fn border_style(&self) -> Style {
         Style::default().fg(self.border)
     }
 
     /// Style for focused widget borders.
-    pub fn border_focused_style(&self) -> Style {
+    pub(crate) fn border_focused_style(&self) -> Style {
         Style::default()
             .fg(self.border_focused)
             .add_modifier(Modifier::BOLD)
     }
 
-    /// Style for panel titles.
-    pub fn title_style(&self) -> Style {
-        Style::default().fg(self.title).add_modifier(Modifier::BOLD)
-    }
-
     /// Style for the selected row in a table.
-    pub fn selection_style(&self) -> Style {
+    pub(crate) fn selection_style(&self) -> Style {
         Style::default()
             .fg(self.proc_selected_fg)
             .bg(self.proc_selected_bg)
@@ -207,7 +238,7 @@ impl Theme {
     }
 
     /// Map a percentage (0-100) to a CPU color gradient.
-    pub fn cpu_color_for_percent(&self, percent: f32) -> Color {
+    pub(crate) fn cpu_color_for_percent(&self, percent: f32) -> Color {
         if percent >= 80.0 {
             self.cpu_high
         } else if percent >= 40.0 {
@@ -221,7 +252,7 @@ impl Theme {
     ///
     /// Uses higher thresholds than CPU because 60-70% memory usage
     /// is perfectly normal (page cache, buffers).
-    pub fn mem_color_for_percent(&self, percent: f32) -> Color {
+    pub(crate) fn mem_color_for_percent(&self, percent: f32) -> Color {
         if percent >= 90.0 {
             self.cpu_high
         } else if percent >= 70.0 {
@@ -232,7 +263,7 @@ impl Theme {
     }
 
     /// Map a temperature to a color based on thresholds.
-    pub fn temp_color(&self, celsius: f32, critical: Option<f32>) -> Color {
+    pub(crate) fn temp_color(&self, celsius: f32, critical: Option<f32>) -> Color {
         let crit = critical.unwrap_or(100.0);
         if celsius >= crit {
             self.temp_critical
@@ -562,20 +593,8 @@ impl Default for Theme {
     }
 }
 
-/// 🧰 Utility: format bytes into human-readable strings.
-///
-/// # Examples
-///
-/// ```
-/// use raptop_tui::theme::format_bytes;
-///
-/// assert_eq!(format_bytes(0), "0 B");
-/// assert_eq!(format_bytes(1023), "1023 B");
-/// assert_eq!(format_bytes(1024), "1.0 KiB");
-/// assert_eq!(format_bytes(1_048_576), "1.0 MiB");
-/// assert_eq!(format_bytes(1_073_741_824), "1.0 GiB");
-/// ```
-pub fn format_bytes(bytes: u64) -> String {
+/// 🧰 Utility: format bytes into human-readable strings (`1.0 KiB`).
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;
@@ -599,7 +618,7 @@ pub fn format_bytes(bytes: u64) -> String {
 ///
 /// Saves horizontal space compared to [`format_bytes`] — useful in
 /// tight table columns.
-pub fn format_bytes_short(bytes: u64) -> String {
+pub(crate) fn format_bytes_short(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;
@@ -620,7 +639,7 @@ pub fn format_bytes_short(bytes: u64) -> String {
 }
 
 /// 🧰 Utility: format bytes per second into human-readable rate strings.
-pub fn format_bytes_rate(bytes_per_sec: u64) -> String {
+pub(crate) fn format_bytes_rate(bytes_per_sec: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;
@@ -638,7 +657,7 @@ pub fn format_bytes_rate(bytes_per_sec: u64) -> String {
 }
 
 /// 🧰 Utility: format seconds into "Xd Xh Xm Xs" uptime string.
-pub fn format_uptime(secs: u64) -> String {
+pub(crate) fn format_uptime(secs: u64) -> String {
     let days = secs / 86400;
     let hours = (secs % 86400) / 3600;
     let minutes = (secs % 3600) / 60;
@@ -656,7 +675,7 @@ pub fn format_uptime(secs: u64) -> String {
 }
 
 /// 🧰 Utility: format CPU time in seconds to "HH:MM:SS".
-pub fn format_cpu_time(secs: u64) -> String {
+pub(crate) fn format_cpu_time(secs: u64) -> String {
     let hours = secs / 3600;
     let minutes = (secs % 3600) / 60;
     let seconds = secs % 60;
@@ -666,6 +685,15 @@ pub fn format_cpu_time(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_bytes_picks_binary_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KiB");
+        assert_eq!(format_bytes(1_048_576), "1.0 MiB");
+        assert_eq!(format_bytes(1_073_741_824), "1.0 GiB");
+    }
 
     #[test]
     fn test_all_themes_construct() {

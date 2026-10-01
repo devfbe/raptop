@@ -189,6 +189,7 @@ impl Default for AppConfig {
 /// 📤 File format of a snapshot export.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ExportFormat {
     /// The whole snapshot as pretty-printed JSON.
     #[default]
@@ -273,6 +274,7 @@ mod sort_direction_key {
 
 /// ❌ Why the config file could not be loaded or saved.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ConfigError {
     /// Neither `XDG_CONFIG_HOME` nor `HOME` names an absolute directory.
     #[error(

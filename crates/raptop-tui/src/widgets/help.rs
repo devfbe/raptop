@@ -296,7 +296,7 @@ fn entry_lines<'a>(theme: &Theme, entries: &[HelpEntry]) -> Vec<Line<'a>> {
 /// With two columns the content is roughly half as tall, so the scroll limit
 /// has to follow the layout or the user can scroll into empty space. Takes the
 /// terminal width and applies the same popup geometry as [`render_help`].
-pub fn help_line_count_for_width(width: u16) -> u16 {
+pub(crate) fn help_line_count_for_width(width: u16) -> u16 {
     // In u32: `width * 70` overflows a u16 from 937 columns on. The result
     // is at most `width`, so it fits back into a u16.
     let popup_width = (u32::from(width) * u32::from(POPUP_WIDTH_PERCENT) / 100) as u16;

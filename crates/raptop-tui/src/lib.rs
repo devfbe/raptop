@@ -1,45 +1,34 @@
 //! # 🦖 raptop-tui
 //!
-//! Terminal UI frontend for raptop — a blazing-fast system monitor.
+//! The terminal frontend of the raptop system monitor, built on
+//! [ratatui](https://ratatui.rs). It renders the snapshots that
+//! `raptop-core` collects; the same core could drive another frontend.
 //!
-//! This crate provides the Ratatui-based TUI that renders system data
-//! from `raptop-core`. It is designed as one possible frontend — the
-//! same core library could drive a Qt, OpenGL, or web-based frontend.
+//! The binary needs three things from this crate: [`terminal::init`] to
+//! take over the terminal, [`app::App`] to run the event loop, and
+//! [`theme::ThemeName`] to pick a color theme.
 //!
 //! ## 🏗️ Architecture
 //!
 //! ```text
 //! ┌────────────────────────────────────────────────┐
-//! │                  raptop-tui                     │
+//! │                  raptop-tui                    │
 //! │                                                │
-//! │  App ──► draws ──► widgets/ (17 modules)       │
-//! │   │                 ├── header                  │
-//! │   │                 ├── cpu                     │
-//! │   │                 ├── memory                  │
-//! │   │                 ├── disk                    │
-//! │   │                 ├── network                 │
-//! │   │                 ├── process                 │
-//! │   │                 ├── process_detail          │
-//! │   │                 ├── process_tree            │
-//! │   │                 ├── sensor                  │
-//! │   │                 ├── help                    │
-//! │   │                 ├── system_detail           │
-//! │   │                 ├── connections             │
-//! │   │                 ├── battery                 │
-//! │   │                 ├── docker                  │
-//! │   │                 ├── container_detail        │
-//! │   │                 ├── signal_dialog           │
-//! │   │                 └── cgroup_explorer         │
+//! │  App ── event loop, key/mouse handling, views  │
 //! │   │                                            │
-//! │   └──► theme.rs (7 color themes)               │
+//! │   ├──► collector thread (refreshes off the UI) │
+//! │   ├──► widgets/  one render_* module per panel │
+//! │   └──► theme     color themes + formatting     │
 //! └────────────────────┬───────────────────────────┘
 //!                      │ depends on
 //! ┌────────────────────▼───────────────────────────┐
 //! │               raptop-core                      │
-//! │  SystemCollector → SystemSnapshot              │
-//! │  AlertEngine (4-tier threshold alerts)         │
+//! │  SystemCollector → SystemSnapshot → History    │
+//! │  AlertEngine (threshold alerts)                │
 //! └────────────────────────────────────────────────┘
 //! ```
+
+#![warn(missing_docs)]
 
 pub mod app;
 mod collector_thread;

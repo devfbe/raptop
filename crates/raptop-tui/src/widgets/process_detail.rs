@@ -49,7 +49,7 @@ use crate::widgets::table_layout::truncate_with_ellipsis;
 /// receives keyboard navigation (j/k/Home/End) and is rendered with
 /// a highlighted border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DetailPanel {
+pub(crate) enum DetailPanel {
     /// Memory Maps (smaps_rollup) table.
     #[default]
     MemoryMaps,

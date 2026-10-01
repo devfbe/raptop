@@ -235,7 +235,7 @@ fn compute_bar_area_height(
 /// Render per-core CPU bar chart without a border.
 ///
 /// Use this when embedding inside a shared container block.
-pub fn render_cpu_bars_borderless(
+pub(crate) fn render_cpu_bars_borderless(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
@@ -252,7 +252,7 @@ pub fn render_cpu_bars_borderless(
 ///
 /// Use this when embedding inside a shared container block.
 #[allow(clippy::too_many_arguments)]
-pub fn render_cpu_charts_borderless(
+pub(crate) fn render_cpu_charts_borderless(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
@@ -955,7 +955,7 @@ fn build_core_label(
             let prefix = match tc.core_type {
                 CoreType::Performance => "P",
                 CoreType::Efficiency => "E",
-                CoreType::Unknown => "C",
+                _ => "C",
             };
             let group_index = compute_group_index(topo, tc);
             let lbl = if tc.smt_siblings.len() > 1 {
@@ -994,7 +994,7 @@ fn build_core_label(
 
 /// Compute the 0-based index of a core within its type group (P or E) on a hybrid CPU.
 ///
-/// For example, if P-cores have physical IDs [0,1,4,5] and E-cores have [8,9,10,11],
+/// For example, if P-cores have physical IDs `[0, 1, 4, 5]` and E-cores have `[8, 9, 10, 11]`,
 /// then P-core with physical_core_id=4 gets group_index=2 and E-core with
 /// physical_core_id=10 gets group_index=2.
 fn compute_group_index(topo: &CpuTopology, tc: &CoreTopology) -> usize {

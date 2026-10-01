@@ -80,7 +80,8 @@ impl SignalDialogState {
     }
 
     /// Every PID this dialog will signal.
-    pub fn target_pids(&self) -> Vec<u32> {
+    #[cfg(test)]
+    pub(crate) fn target_pids(&self) -> Vec<u32> {
         self.targets.iter().map(|t| t.identity.pid).collect()
     }
 
@@ -91,7 +92,7 @@ impl SignalDialogState {
     /// - a cautioned target and this is the first Enter → asks again
     ///
     /// The targets are handed over, so they cannot be signalled twice.
-    pub fn confirm(&mut self) -> Option<(ProcessSignal, Vec<ProcessIdentity>)> {
+    pub(crate) fn confirm(&mut self) -> Option<(ProcessSignal, Vec<ProcessIdentity>)> {
         if self.targets.is_empty() {
             self.close();
             return None;
@@ -119,7 +120,7 @@ impl SignalDialogState {
     }
 
     /// Close the dialog.
-    pub fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.visible = false;
         self.result_message = None;
         self.targets.clear();
@@ -128,7 +129,7 @@ impl SignalDialogState {
     }
 
     /// Move selection up.
-    pub fn select_prev(&mut self) {
+    pub(crate) fn select_prev(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
             self.disarm();
@@ -144,7 +145,7 @@ impl SignalDialogState {
     }
 
     /// Get the currently selected signal.
-    pub fn selected_signal(&self) -> ProcessSignal {
+    pub(crate) fn selected_signal(&self) -> ProcessSignal {
         ProcessSignal::ALL[self.selected]
     }
 

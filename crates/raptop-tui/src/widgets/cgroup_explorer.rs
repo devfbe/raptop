@@ -4,7 +4,7 @@
 //! Reads the live cgroup tree from `/sys/fs/cgroup/` and renders it
 //! as an interactive, collapsible tree with resource usage statistics.
 //!
-//! The tree is re-read every [`CGROUP_REFRESH_INTERVAL`] while the view is
+//! The tree is re-read every `CGROUP_REFRESH_INTERVAL` while the view is
 //! open, so the numbers stay current; CPU usage is shown as a rate over the
 //! time between two readings.
 //!
@@ -85,7 +85,7 @@ pub struct CgroupExplorerState {
 
 /// How often the open explorer re-reads the cgroup tree. Walking the whole
 /// hierarchy is a few hundred small file reads, so not on every tick.
-pub const CGROUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const CGROUP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Where the cgroup v2 hierarchy is mounted.
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
@@ -98,7 +98,7 @@ impl Default for CgroupExplorerState {
 
 impl CgroupExplorerState {
     /// An explorer for the cgroup2 hierarchy mounted at `root`.
-    pub fn with_root(root: &Path) -> Self {
+    pub(crate) fn with_root(root: &Path) -> Self {
         let root = root.to_string_lossy().into_owned();
         let mut expanded = std::collections::HashSet::new();
         // Root is always expanded
@@ -118,11 +118,12 @@ impl CgroupExplorerState {
     }
 
     /// When the tree was last read, if ever.
-    pub fn last_refresh(&self) -> Option<Instant> {
+    #[cfg(test)]
+    pub(crate) fn last_refresh(&self) -> Option<Instant> {
         self.last_refresh
     }
 
-    /// The cgroup2 mount the tree is read from, for [`read_cgroup_tree`].
+    /// The cgroup2 mount the tree is read from, for `read_cgroup_tree`.
     pub fn root(&self) -> &str {
         &self.root
     }
@@ -134,23 +135,13 @@ impl CgroupExplorerState {
 
     /// Whether [`CGROUP_REFRESH_INTERVAL`] has passed since the last reading
     /// (`now` is the current time), or there was none yet.
-    pub fn is_due(&self, now: Instant) -> bool {
+    pub(crate) fn is_due(&self, now: Instant) -> bool {
         self.last_refresh
             .is_none_or(|last| now.saturating_duration_since(last) >= CGROUP_REFRESH_INTERVAL)
     }
 
-    /// Re-read the tree if [`CGROUP_REFRESH_INTERVAL`] has passed since the
-    /// last reading (`now` is the current time). Returns whether it did.
-    pub fn refresh_if_due(&mut self, now: Instant) -> bool {
-        let due = self.is_due(now);
-        if due {
-            self.refresh_at(now);
-        }
-        due
-    }
-
     /// Re-read the tree, taking `now` as the time of the reading.
-    pub fn refresh_at(&mut self, now: Instant) {
+    pub(crate) fn refresh_at(&mut self, now: Instant) {
         let tree = read_cgroup_tree(&self.root);
         self.apply_tree(tree, now);
     }
@@ -158,7 +149,7 @@ impl CgroupExplorerState {
     /// Take over a `tree` read (by [`read_cgroup_tree`]) at `read_at`: CPU
     /// rates are the usage since the previous reading divided by the time
     /// between.
-    pub fn apply_tree(&mut self, mut tree: CgroupNode, read_at: Instant) {
+    pub(crate) fn apply_tree(&mut self, mut tree: CgroupNode, read_at: Instant) {
         // Keep the cursor on the same cgroup, not the same row: cgroups come
         // and go, and the rows shift with them.
         let selected_path = flatten_tree(&self.tree, &self.expanded)
@@ -186,7 +177,7 @@ impl CgroupExplorerState {
     }
 
     /// Move selection up by one row.
-    pub fn select_previous(&mut self) {
+    pub(crate) fn select_previous(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
             self.adjust_scroll();
@@ -226,7 +217,7 @@ impl CgroupExplorerState {
     }
 
     /// Collapse all nodes (except root).
-    pub fn collapse_all(&mut self) {
+    pub(crate) fn collapse_all(&mut self) {
         self.expanded.clear();
         self.expanded.insert(self.root.clone());
         self.selected = 0;
@@ -267,7 +258,7 @@ fn apply_cpu_rates(
 
 /// Read the whole cgroup tree under the cgroup2 mount `root` — a few
 /// hundred small sysfs reads, so best done off the UI thread.
-pub fn read_cgroup_tree(root: &str) -> CgroupNode {
+pub(crate) fn read_cgroup_tree(root: &str) -> CgroupNode {
     build_cgroup_tree(root, 0)
 }
 
@@ -818,21 +809,23 @@ mod tests {
     }
 
     #[test]
-    fn test_refresh_if_due_rereads_the_tree_after_the_interval() {
+    fn test_is_due_after_the_interval_and_a_reread_moves_the_numbers_on() {
         let tmp = tempfile::tempdir().expect("tempdir");
         fake_cgroups(tmp.path(), 0, "1\n");
         let mut state = CgroupExplorerState::with_root(tmp.path());
+        assert!(state.is_due(Instant::now()), "never read yet");
         let start = Instant::now();
         state.refresh_at(start);
         assert_eq!(child(&state).process_count, 1);
 
         fake_cgroups(tmp.path(), 0, "1\n2\n3\n");
         assert!(
-            !state.refresh_if_due(start + Duration::from_millis(500)),
+            !state.is_due(start + Duration::from_millis(500)),
             "throttled"
         );
-        assert_eq!(child(&state).process_count, 1);
-        assert!(state.refresh_if_due(start + CGROUP_REFRESH_INTERVAL));
+        let later = start + CGROUP_REFRESH_INTERVAL;
+        assert!(state.is_due(later));
+        state.refresh_at(later);
         assert_eq!(child(&state).process_count, 3, "the numbers move on");
     }
 

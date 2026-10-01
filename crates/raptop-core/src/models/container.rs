@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// 🏭 Container runtime that manages this container.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ContainerRuntime {
     /// 🐳 Docker Engine.
     Docker,
@@ -101,9 +102,6 @@ pub struct Container {
     pub process_pids: Vec<u32>,
 }
 
-/// Backward-compatible type alias for existing code.
-pub type DockerContainer = Container;
-
 impl Container {
     /// Memory usage in percent of the limit, `None` without a limit.
     ///
@@ -133,6 +131,7 @@ pub(crate) fn memory_percent(used: u64, limit: Option<u64>) -> Option<f32> {
 
 /// 🏃 Container runtime state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ContainerState {
     /// Container is running.
     Running,
@@ -301,12 +300,5 @@ mod tests {
         assert!(json.contains("nginx:latest"));
         assert!(json.contains("Running"));
         assert!(json.contains("Docker"));
-    }
-
-    #[test]
-    fn test_docker_type_alias_compat() {
-        // DockerContainer is a type alias for Container — ensure backward compat
-        let c: DockerContainer = Container::default();
-        assert_eq!(c.runtime, ContainerRuntime::Unknown);
     }
 }

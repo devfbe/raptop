@@ -1,17 +1,22 @@
 //! # 📊 Data Models
 //!
-//! Pure, serializable data structures representing the complete system state.
+//! Serializable data structures describing the system state, plus the
+//! config file, signal and process-identity types frontends work with.
 //!
-//! These models are the **contract** between the core collector and any frontend.
-//! They contain zero UI logic and zero platform-specific code — just data.
+//! These models are the **contract** between the collector and any
+//! frontend: they hold data, not UI logic.
 //!
-//! ## 🎯 Design Principles
+//! ## 🎯 Conventions
 //!
-//! - All structs derive `Clone`, `Debug`, `Serialize`, `Deserialize`
-//! - No `Option` where a sensible default exists — use `0.0` or empty `Vec`
-//! - History is stored as `VecDeque` ring buffers with configurable depth
-//! - All byte values are in **bytes** (u64) — formatting is the frontend's job
-//! - All percentages are `f32` in the range `0.0..=100.0`
+//! - Snapshot types derive `Debug`, `Clone`, `Serialize` and `Deserialize`,
+//!   so a [`SystemSnapshot`] can be exported as JSON
+//! - Sizes are in **bytes** (`u64`) unless the field name says otherwise
+//!   (`l2_size_kb`, `frequency_mhz`) — formatting is the frontend's job
+//! - Percentages are `f32`, `0.0..=100.0`; a process's CPU percentage is per
+//!   core and can exceed 100 on multi-core systems
+//! - `Option` marks a value that can be absent, such as a container without
+//!   a memory limit
+//! - Graph history is not part of a snapshot; see [`crate::history`]
 
 mod battery;
 mod config;
@@ -29,21 +34,29 @@ mod sensor;
 mod signal;
 mod system;
 
-pub use battery::*;
-pub use config::*;
-pub use connection::*;
-pub use container::*;
-pub use container_detail::*;
-pub use cpu::*;
-pub use disk::*;
-pub use memory::*;
-pub use network::*;
-pub use pressure::*;
-pub use process::*;
-pub use process_detail::*;
-pub use sensor::*;
-pub use signal::*;
-pub use system::*;
+pub use battery::{BatterySnapshot, BatteryState};
+pub use config::{
+    AppConfig, ConfigError, ConfigLocation, ExportFormat, REFRESH_MS_MAX, REFRESH_MS_MIN,
+    backup_config_file, clamp_refresh_ms,
+};
+pub use connection::{NetConnection, NetProtocol, NetState};
+pub use container::{Container, ContainerRuntime, ContainerState};
+pub use container_detail::{ContainerDetail, ContainerProcess};
+pub(crate) use cpu::CpuTimes;
+pub use cpu::{
+    CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot, CpuTopology, ThrottleSnapshot,
+};
+pub use disk::{DiskKind, DiskSnapshot};
+pub use memory::MemorySnapshot;
+pub use network::NetworkSnapshot;
+pub use pressure::{PsiLine, PsiResource, PsiSnapshot};
+pub use process::{ProcessSnapshot, ProcessSortField, ProcessState, SortDirection, sort_processes};
+pub use process_detail::{
+    CgroupEntry, MemoryMapEntry, MemoryRegion, NamespaceEntry, ProcessDetail, SharedLibrary,
+};
+pub use sensor::{FanSnapshot, SensorSnapshot};
+pub use signal::{ProcessIdentity, ProcessSignal, SignalError, SignalResult, send_signal_to};
+pub use system::SystemInfo;
 
 use serde::{Deserialize, Serialize};
 

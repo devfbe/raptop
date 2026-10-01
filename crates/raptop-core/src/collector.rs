@@ -29,7 +29,6 @@ use crate::sanitize::{sanitize_display, sanitize_string};
 use containers::ContainerTracker;
 pub use containers::DEFAULT_DOCKER_SOCKET;
 use disks::DiskTracker;
-pub use disks::{compute_disk_io_rate, normalize_disk_name};
 use sensors::SensorTracker;
 
 use crate::models::{

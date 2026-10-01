@@ -57,7 +57,7 @@ impl DockerState {
     }
 
     /// Select previous row.
-    pub fn select_prev(&mut self) {
+    pub(crate) fn select_prev(&mut self) {
         let i = self
             .table_state
             .selected()
@@ -68,13 +68,13 @@ impl DockerState {
     /// Get the container ID of the currently selected row.
     ///
     /// Returns `None` if nothing is selected or the index is out of bounds.
-    pub fn selected_container_id(&self, containers: &[Container]) -> Option<String> {
+    pub(crate) fn selected_container_id(&self, containers: &[Container]) -> Option<String> {
         let idx = self.table_state.selected()?;
         containers.get(idx).map(|c| c.id.clone())
     }
 
     /// Scroll the table one column to the right.
-    pub fn scroll_right(&mut self) {
+    pub(crate) fn scroll_right(&mut self) {
         let max = DOCKER_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
             self.column_offset += 1;
@@ -82,7 +82,7 @@ impl DockerState {
     }
 
     /// Scroll the table one column to the left.
-    pub fn scroll_left(&mut self) {
+    pub(crate) fn scroll_left(&mut self) {
         self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
@@ -279,7 +279,7 @@ fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Ce
                 ContainerRuntime::Docker => theme.net_rx,
                 ContainerRuntime::Podman => theme.net_tx,
                 ContainerRuntime::Containerd | ContainerRuntime::CriO => theme.fg,
-                ContainerRuntime::Unknown => theme.fg_dim,
+                _ => theme.fg_dim,
             };
             Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
                 .style(Style::default().fg(color))

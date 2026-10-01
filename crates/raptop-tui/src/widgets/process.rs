@@ -152,7 +152,7 @@ impl Default for ProcessTableState {
 
 impl ProcessTableState {
     /// Move selection up by one row.
-    pub fn select_previous(&mut self) {
+    pub(crate) fn select_previous(&mut self) {
         if self.visible_count == 0 {
             return;
         }
@@ -192,7 +192,7 @@ impl ProcessTableState {
     }
 
     /// Jump to the top of the list.
-    pub fn select_first(&mut self) {
+    pub(crate) fn select_first(&mut self) {
         if self.visible_count > 0 {
             self.table_state.select(Some(0));
             self.tracked_pid = None;
@@ -200,7 +200,7 @@ impl ProcessTableState {
     }
 
     /// Jump to the bottom of the list.
-    pub fn select_last(&mut self) {
+    pub(crate) fn select_last(&mut self) {
         if self.visible_count > 0 {
             self.table_state.select(Some(self.visible_count - 1));
             self.tracked_pid = None;
@@ -208,14 +208,14 @@ impl ProcessTableState {
     }
 
     /// Cycle to the next sort field.
-    pub fn next_sort_field(&mut self) {
+    pub(crate) fn next_sort_field(&mut self) {
         let all = ProcessSortField::ALL;
         let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
         self.sort_field = all[(idx + 1) % all.len()];
     }
 
     /// Cycle to the previous sort field.
-    pub fn prev_sort_field(&mut self) {
+    pub(crate) fn prev_sort_field(&mut self) {
         let all = ProcessSortField::ALL;
         let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
         self.sort_field = if idx == 0 {
@@ -226,24 +226,24 @@ impl ProcessTableState {
     }
 
     /// Toggle sort direction.
-    pub fn toggle_sort_direction(&mut self) {
+    pub(crate) fn toggle_sort_direction(&mut self) {
         self.sort_direction = self.sort_direction.toggle();
     }
 
     /// Get the PID of the currently selected process, if any.
-    pub fn selected_pid(&self, processes: &[ProcessSnapshot]) -> Option<u32> {
+    pub(crate) fn selected_pid(&self, processes: &[ProcessSnapshot]) -> Option<u32> {
         self.table_state
             .selected()
             .and_then(|i| processes.get(i))
             .map(|p| p.pid)
     }
 
-    /// Restore the table selection index to the row containing [`tracked_pid`].
+    /// Restore the table selection index to the row containing [`tracked_pid`](Self::tracked_pid).
     ///
     /// Call this **after** sorting and filtering but **before** rendering.
     /// If the tracked PID is no longer in the list (e.g. process exited),
     /// the selection is clamped to the nearest valid row.
-    pub fn restore_selection_by_pid(&mut self, processes: &[ProcessSnapshot]) {
+    pub(crate) fn restore_selection_by_pid(&mut self, processes: &[ProcessSnapshot]) {
         let Some(pid) = self.tracked_pid else {
             return;
         };
@@ -271,7 +271,7 @@ impl ProcessTableState {
     ///
     /// Call this whenever the user moves the selection manually
     /// (arrow keys, mouse click, Home/End, etc.).
-    pub fn sync_tracked_pid(&mut self, processes: &[ProcessSnapshot]) {
+    pub(crate) fn sync_tracked_pid(&mut self, processes: &[ProcessSnapshot]) {
         self.tracked_pid = self
             .table_state
             .selected()
@@ -283,7 +283,7 @@ impl ProcessTableState {
     ///
     /// Advancing afterwards is what makes tagging a run of processes a matter
     /// of pressing one key repeatedly, the way htop does it.
-    pub fn toggle_tag(&mut self, processes: &[ProcessSnapshot]) {
+    pub(crate) fn toggle_tag(&mut self, processes: &[ProcessSnapshot]) {
         let Some(process) = self.table_state.selected().and_then(|i| processes.get(i)) else {
             return;
         };
@@ -300,29 +300,29 @@ impl ProcessTableState {
     }
 
     /// Whether `pid` is tagged.
-    pub fn is_tagged(&self, pid: u32) -> bool {
+    pub(crate) fn is_tagged(&self, pid: u32) -> bool {
         self.tags.contains_key(&pid)
     }
 
     /// How many processes are tagged.
-    pub fn tag_count(&self) -> usize {
+    pub(crate) fn tag_count(&self) -> usize {
         self.tags.len()
     }
 
     /// Drop the tag on `pid`, if any.
-    pub fn untag(&mut self, pid: u32) {
+    pub(crate) fn untag(&mut self, pid: u32) {
         self.tags.remove(&pid);
     }
 
     /// Drop every tag.
-    pub fn clear_tags(&mut self) {
+    pub(crate) fn clear_tags(&mut self) {
         self.tags.clear();
     }
 
     /// Drop the tags of processes that are gone from `processes` (the full,
     /// unfiltered snapshot), including those whose PID now belongs to a
     /// different process. Call after every refresh.
-    pub fn prune_tags(&mut self, processes: &[ProcessSnapshot]) {
+    pub(crate) fn prune_tags(&mut self, processes: &[ProcessSnapshot]) {
         if self.tags.is_empty() {
             return;
         }
@@ -339,7 +339,7 @@ impl ProcessTableState {
     ///
     /// Only processes whose identity still matches the tag count: a PID
     /// that was recycled since tagging belongs to something else entirely.
-    pub fn tagged_processes<'a>(
+    pub(crate) fn tagged_processes<'a>(
         &self,
         processes: &'a [ProcessSnapshot],
     ) -> Vec<&'a ProcessSnapshot> {
@@ -352,7 +352,7 @@ impl ProcessTableState {
     /// Set sort field directly (used for keyboard shortcuts).
     ///
     /// If the field is already active, toggles the sort direction instead.
-    pub fn set_sort_field(&mut self, field: ProcessSortField) {
+    pub(crate) fn set_sort_field(&mut self, field: ProcessSortField) {
         if self.sort_field == field {
             self.sort_direction = self.sort_direction.toggle();
         } else {
@@ -373,7 +373,7 @@ impl ProcessTableState {
     /// The first column (PID) is always pinned, so `column_offset` applies
     /// to columns 1..N. The maximum offset is `total_columns - 2` so at
     /// least the pinned column + one data column remain visible.
-    pub fn scroll_right(&mut self) {
+    pub(crate) fn scroll_right(&mut self) {
         // 13 total columns, first is pinned → 12 scrollable, max offset = 11
         let max = PROCESS_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
@@ -382,7 +382,7 @@ impl ProcessTableState {
     }
 
     /// Scroll the table one column to the left (decrease column offset).
-    pub fn scroll_left(&mut self) {
+    pub(crate) fn scroll_left(&mut self) {
         self.column_offset = self.column_offset.saturating_sub(1);
     }
 }

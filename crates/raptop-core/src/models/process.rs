@@ -156,21 +156,36 @@ impl std::fmt::Display for ProcessState {
 
 /// 🔀 Criteria for sorting the process list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ProcessSortField {
+    /// Process ID.
     Pid,
+    /// Process name.
     Name,
+    /// CPU usage in percent.
     #[default]
     CpuPercent,
+    /// Resident memory in bytes.
     MemoryBytes,
+    /// Virtual memory size.
     VirtualMemory,
+    /// Resident memory in percent of RAM.
     MemPercent,
+    /// Owning user name.
     User,
+    /// Process state letter.
     State,
+    /// Number of threads.
     ThreadCount,
+    /// Accumulated CPU time.
     CpuTime,
+    /// Bytes read from disk since the last refresh.
     DiskRead,
+    /// Bytes written to disk since the last refresh.
     DiskWrite,
+    /// Swapped-out memory.
     Swap,
+    /// Full command line.
     Command,
 }
 
@@ -280,8 +295,10 @@ impl std::fmt::Display for ProcessSortField {
 /// 🔃 Sort direction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortDirection {
+    /// Largest first.
     #[default]
     Descending,
+    /// Smallest first.
     Ascending,
 }
 

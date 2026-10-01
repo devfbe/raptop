@@ -8,8 +8,8 @@
 //! - normal exit or an early `?` return → [`TerminalGuard`]'s `Drop`
 //! - panic → a chained panic hook installed by [`init`]
 //! - `SIGTERM` / `SIGHUP` / `SIGINT` → a flag the event loop polls via
-//!   [`quit_requested`], so the loop ends and the guard restores
-//! - Ctrl+Z / `SIGTSTP` → [`suspend`] restores the terminal, stops the
+//!   `quit_requested`, so the loop ends and the guard restores
+//! - Ctrl+Z / `SIGTSTP` → `suspend` restores the terminal, stops the
 //!   process and sets everything up again on `SIGCONT`
 
 use std::io::{self, stdout};
@@ -65,7 +65,7 @@ pub fn init() -> io::Result<(TerminalGuard, DefaultTerminal)> {
 }
 
 /// Undo everything [`init`] did to the terminal. Safe to call repeatedly.
-pub fn restore() {
+pub(crate) fn restore() {
     // Errors are ignored on purpose: this runs on the way out (drop, panic,
     // suspend) where there is nobody left to report them to, and each step
     // should be attempted even if an earlier one failed.
@@ -75,12 +75,12 @@ pub fn restore() {
 }
 
 /// Whether a termination signal (SIGTERM, SIGHUP, SIGINT) has arrived.
-pub fn quit_requested() -> bool {
+pub(crate) fn quit_requested() -> bool {
     QUIT_REQUESTED.load(Ordering::Relaxed)
 }
 
 /// Whether SIGTSTP arrived since the last call; clears the request.
-pub fn take_suspend_request() -> bool {
+pub(crate) fn take_suspend_request() -> bool {
     SUSPEND_REQUESTED.swap(false, Ordering::Relaxed)
 }
 
@@ -91,7 +91,7 @@ pub fn take_suspend_request() -> bool {
 /// # Errors
 ///
 /// Fails when the terminal cannot be set up again after resuming.
-pub fn suspend(terminal: &mut DefaultTerminal) -> io::Result<()> {
+pub(crate) fn suspend(terminal: &mut DefaultTerminal) -> io::Result<()> {
     restore();
     // Stop with the default action; our own SIGTSTP handler would just set
     // the flag again.
@@ -117,7 +117,7 @@ pub fn suspend(terminal: &mut DefaultTerminal) -> io::Result<()> {
 /// # Errors
 ///
 /// Fails when the escape sequence cannot be written to the terminal.
-pub fn set_mouse_capture(enabled: bool) -> io::Result<()> {
+pub(crate) fn set_mouse_capture(enabled: bool) -> io::Result<()> {
     MOUSE_CAPTURE.store(enabled, Ordering::Relaxed);
     if enabled {
         execute!(stdout(), EnableClickCapture)

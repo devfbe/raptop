@@ -31,6 +31,8 @@
 //! refresh reads a few hundred files and can block on a stuck file system, so
 //! interactive frontends run the collector on a thread of its own.
 
+#![warn(missing_docs)]
+
 pub mod alert;
 pub mod collector;
 pub mod export;

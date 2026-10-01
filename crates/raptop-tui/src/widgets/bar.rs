@@ -4,7 +4,7 @@
 //! whole number of cells but fractional segments. Rounding each segment on
 //! its own can overshoot the bar — four segments of 2.5 cells each round to
 //! twelve cells in a ten-cell bar — or turn four 1% slivers into four whole
-//! cells. [`split_cells`] hands out the cells so the total is right and each
+//! cells. `split_cells` hands out the cells so the total is right and each
 //! segment is within one cell of its exact share.
 
 /// Split `width` cells between segments covering `fractions` of the bar.

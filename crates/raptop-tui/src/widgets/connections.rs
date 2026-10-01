@@ -85,7 +85,7 @@ pub enum ConnectionsSortField {
 
 impl ConnectionsSortField {
     /// All sort fields, in UI cycling order.
-    pub const ALL: &'static [Self] = &[
+    pub(crate) const ALL: &'static [Self] = &[
         Self::Proto,
         Self::State,
         Self::LocalPort,
@@ -165,7 +165,7 @@ impl ConnectionsState {
     }
 
     /// Select previous row (wraps to last).
-    pub fn select_prev(&mut self) {
+    pub(crate) fn select_prev(&mut self) {
         if self.visible_count == 0 {
             return;
         }
@@ -180,19 +180,19 @@ impl ConnectionsState {
     }
 
     /// Cycle to next sort field.
-    pub fn next_sort_field(&mut self) {
+    pub(crate) fn next_sort_field(&mut self) {
         let all = ConnectionsSortField::ALL;
         let idx = all.iter().position(|&f| f == self.sort_field).unwrap_or(0);
         self.sort_field = all[(idx + 1) % all.len()];
     }
 
     /// Toggle sort direction.
-    pub fn toggle_sort_direction(&mut self) {
+    pub(crate) fn toggle_sort_direction(&mut self) {
         self.sort_ascending = !self.sort_ascending;
     }
 
     /// Scroll the table one column to the right.
-    pub fn scroll_right(&mut self) {
+    pub(crate) fn scroll_right(&mut self) {
         let max = CONNECTIONS_COLUMN_COUNT.saturating_sub(2);
         if self.column_offset < max {
             self.column_offset += 1;
@@ -200,7 +200,7 @@ impl ConnectionsState {
     }
 
     /// Scroll the table one column to the left.
-    pub fn scroll_left(&mut self) {
+    pub(crate) fn scroll_left(&mut self) {
         self.column_offset = self.column_offset.saturating_sub(1);
     }
 }
