@@ -1,10 +1,14 @@
 //! # ⚙️ Configuration Models
 //!
 //! Persistent user preferences stored as TOML at
-//! `~/.config/raptop.toml`. Supports theme selection,
-//! refresh rate, default view, and feature toggles.
+//! `$XDG_CONFIG_HOME/raptop/config.toml` (`~/.config/raptop/config.toml`).
+//! Supports theme selection, refresh rate, default view, and feature toggles.
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::paths::BaseDirs;
 
 /// ⚙️ Application configuration — persisted to disk.
 ///
@@ -139,52 +143,270 @@ impl Default for AppConfig {
     }
 }
 
-impl AppConfig {
-    /// Load config from the default path (`~/.config/raptop.toml`).
-    ///
-    /// Returns the default config if the file doesn't exist or is unreadable.
-    pub fn load() -> Self {
-        Self::config_path()
-            .and_then(|path| std::fs::read_to_string(&path).ok())
-            .and_then(|contents| toml::from_str(&contents).ok())
-            .unwrap_or_default()
-    }
+/// ❌ Why the config file could not be loaded or saved.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// Neither `XDG_CONFIG_HOME` nor `HOME` names an absolute directory.
+    #[error("cannot determine the config directory (neither XDG_CONFIG_HOME nor HOME is set to an absolute path)")]
+    NoConfigDir,
+    /// The file exists but could not be read.
+    #[error("cannot read {}: {source}", path.display())]
+    Read {
+        /// The file that failed.
+        path: PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The file was read but is not a valid raptop config.
+    #[error("invalid config in {}: {source}", path.display())]
+    Parse {
+        /// The file that failed.
+        path: PathBuf,
+        /// What is wrong with it, including line and column.
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+    /// The config could not be turned into TOML.
+    #[error("cannot serialize config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+    /// Writing the file (or its directory, or its backup) failed.
+    #[error("cannot write {}: {source}", path.display())]
+    Write {
+        /// The file or directory that failed.
+        path: PathBuf,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
+}
 
-    /// Save config to the default path.
-    ///
-    /// Creates the parent directory if it doesn't exist.
-    pub fn save(&self) -> Result<(), String> {
-        let path = Self::config_path().ok_or("Cannot determine config directory")?;
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create config directory: {e}"))?;
+impl ConfigError {
+    /// The file the error is about, if it is about a file.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Read { path, .. } | Self::Parse { path, .. } | Self::Write { path, .. } => {
+                Some(path)
+            }
+            Self::NoConfigDir | Self::Serialize(_) => None,
         }
-
-        let toml_str =
-            toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
-
-        std::fs::write(&path, toml_str).map_err(|e| format!("Failed to write config file: {e}"))?;
-
-        Ok(())
-    }
-
-    /// Get the default config file path.
-    pub fn config_path() -> Option<std::path::PathBuf> {
-        dirs_or_xdg_config().map(|p| p.join("raptop.toml"))
     }
 }
 
-/// Resolve `~/.config` via `XDG_CONFIG_HOME` or `HOME`.
-fn dirs_or_xdg_config() -> Option<std::path::PathBuf> {
-    std::env::var("XDG_CONFIG_HOME")
-        .ok()
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| std::path::PathBuf::from(h).join(".config"))
+/// 📍 Where the config file lives.
+///
+/// The file is `$XDG_CONFIG_HOME/raptop/config.toml`. Older versions kept it
+/// at `$XDG_CONFIG_HOME/raptop.toml`; that legacy file is still read when the
+/// new one does not exist, and the next save writes the new location.
+///
+/// # Examples
+///
+/// ```
+/// use std::ffi::OsString;
+/// use std::path::Path;
+/// use raptop_core::models::ConfigLocation;
+/// use raptop_core::paths::BaseDirs;
+///
+/// let dirs = BaseDirs::resolve(|key| (key == "HOME").then(|| OsString::from("/home/alice")));
+/// let location = ConfigLocation::new(&dirs).expect("HOME is absolute");
+/// assert_eq!(location.path(), Path::new("/home/alice/.config/raptop/config.toml"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigLocation {
+    path: PathBuf,
+    legacy_path: PathBuf,
+}
+
+impl ConfigLocation {
+    /// The config location inside `dirs`, or `None` without a config home.
+    pub fn new(dirs: &BaseDirs) -> Option<Self> {
+        let config_home = dirs.config_home()?;
+        Some(Self {
+            path: config_home.join("raptop").join("config.toml"),
+            legacy_path: config_home.join("raptop.toml"),
         })
+    }
+
+    /// The config location for the current process environment.
+    pub fn from_env() -> Option<Self> {
+        Self::new(&BaseDirs::from_env())
+    }
+
+    /// The config file: read first, and the one that is written.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Where older raptop builds kept the config; only read as a fallback.
+    pub fn legacy_path(&self) -> &Path {
+        &self.legacy_path
+    }
+}
+
+impl AppConfig {
+    /// Load the config from its default location (see [`ConfigLocation`]).
+    ///
+    /// A missing file is not an error: the defaults are returned.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the location cannot be determined, or the file exists but
+    /// cannot be read or parsed. Callers should then fall back to the
+    /// defaults *and* avoid saving over the broken file.
+    pub fn load() -> Result<Self, ConfigError> {
+        let location = ConfigLocation::from_env().ok_or(ConfigError::NoConfigDir)?;
+        Self::load_from(&location)
+    }
+
+    /// Load the config from `location`, falling back to its legacy file.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the file exists but cannot be read or parsed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::ffi::OsString;
+    /// use raptop_core::models::{AppConfig, ConfigLocation};
+    /// use raptop_core::paths::BaseDirs;
+    ///
+    /// // Nothing exists below this home, so the defaults come back.
+    /// let dirs = BaseDirs::resolve(|key| {
+    ///     (key == "HOME").then(|| OsString::from("/nonexistent/raptop-doctest"))
+    /// });
+    /// let location = ConfigLocation::new(&dirs).expect("HOME is absolute");
+    /// let config = AppConfig::load_from(&location).expect("a missing file is fine");
+    /// assert_eq!(config.refresh_ms, 1000);
+    /// ```
+    pub fn load_from(location: &ConfigLocation) -> Result<Self, ConfigError> {
+        for path in [location.path(), location.legacy_path()] {
+            match std::fs::read_to_string(path) {
+                Ok(contents) => {
+                    return toml::from_str(&contents).map_err(|source| ConfigError::Parse {
+                        path: path.to_path_buf(),
+                        source: Box::new(source),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    return Err(ConfigError::Read {
+                        path: path.to_path_buf(),
+                        source,
+                    })
+                }
+            }
+        }
+        Ok(Self::default())
+    }
+
+    /// Save the config to its default location (see [`ConfigLocation`]).
+    ///
+    /// # Errors
+    ///
+    /// See [`AppConfig::save_to`].
+    pub fn save(&self) -> Result<(), ConfigError> {
+        let location = ConfigLocation::from_env().ok_or(ConfigError::NoConfigDir)?;
+        self.save_to(&location)
+    }
+
+    /// Save the config to `location`, atomically.
+    ///
+    /// The TOML is written to a temporary file next to the config, flushed
+    /// to disk and renamed over it, so a crash or a full disk never leaves a
+    /// truncated config behind. The directory is created if missing. When
+    /// the config file is a symlink (dotfile managers), the file it points
+    /// to is replaced and the link is kept.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the config cannot be serialized or the directory, the
+    /// temporary file or the rename fails.
+    pub fn save_to(&self, location: &ConfigLocation) -> Result<(), ConfigError> {
+        let contents = toml::to_string_pretty(self)?;
+        write_atomically(location.path(), contents.as_bytes())
+    }
+}
+
+/// Move a config file that failed to load out of the way, so saving does
+/// not destroy what the user wrote.
+///
+/// Renames `path` to `path.bak` (or `path.bak.1`, `.bak.2`, … if taken) and
+/// returns the new name, or `None` when `path` does not exist.
+///
+/// # Errors
+///
+/// Fails when the rename fails.
+pub fn backup_config_file(path: &Path) -> Result<Option<PathBuf>, ConfigError> {
+    if std::fs::symlink_metadata(path).is_err() {
+        return Ok(None);
+    }
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bak");
+    let mut backup = PathBuf::from(&name);
+    let mut n = 1u32;
+    while std::fs::symlink_metadata(&backup).is_ok() {
+        let mut numbered = name.clone();
+        numbered.push(format!(".{n}"));
+        backup = PathBuf::from(numbered);
+        n += 1;
+    }
+    std::fs::rename(path, &backup).map_err(|source| ConfigError::Write {
+        path: backup.clone(),
+        source,
+    })?;
+    Ok(Some(backup))
+}
+
+/// Replace `path` with `contents` via a temporary file and `rename(2)`.
+fn write_atomically(path: &Path, contents: &[u8]) -> Result<(), ConfigError> {
+    use std::io::Write;
+
+    // Follow a symlinked config to the real file so the link survives.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            std::fs::canonicalize(path).map_err(|source| ConfigError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?
+        }
+        _ => path.to_path_buf(),
+    };
+    let write_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| ConfigError::Write { path, source }
+    };
+
+    let dir = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(write_error(dir))?;
+
+    let mut tmp_name = target
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(format!(".tmp.{}", std::process::id()));
+    let tmp = dir.join(tmp_name);
+
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if let Err(source) = result {
+        // Best effort: the error that matters is the one being returned.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(write_error(&target)(source));
+    }
+    // Persist the rename itself. Not every filesystem supports fsync on a
+    // directory, and the file is already complete, so failure is harmless.
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -236,11 +458,158 @@ mod tests {
         assert!(json.contains("1000"));
     }
 
+    /// A config location below a fresh temporary `$XDG_CONFIG_HOME`.
+    fn temp_location() -> (tempfile::TempDir, ConfigLocation) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_home = dir.path().to_path_buf();
+        let dirs = BaseDirs::resolve(move |key| {
+            (key == "XDG_CONFIG_HOME").then(|| config_home.clone().into_os_string())
+        });
+        let location = ConfigLocation::new(&dirs).expect("absolute config home");
+        (dir, location)
+    }
+
+    fn write(path: &Path, contents: &str) {
+        std::fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+        std::fs::write(path, contents).expect("write");
+    }
+
     #[test]
-    fn test_config_load_returns_default_when_no_file() {
-        // In a test environment there's typically no config file
-        let cfg = AppConfig::load();
+    fn test_config_location_uses_raptop_subdirectory() {
+        let (dir, location) = temp_location();
+        assert_eq!(location.path(), dir.path().join("raptop/config.toml"));
+        assert_eq!(location.legacy_path(), dir.path().join("raptop.toml"));
+    }
+
+    #[test]
+    fn test_load_from_missing_file_returns_defaults() {
+        let (_dir, location) = temp_location();
+        let cfg = AppConfig::load_from(&location).expect("missing file is not an error");
         assert_eq!(cfg.refresh_ms, 1000);
+    }
+
+    #[test]
+    fn test_load_from_invalid_toml_is_an_error_naming_the_file() {
+        let (_dir, location) = temp_location();
+        write(location.path(), "theme = \"nord\"\nrefresh_ms = \"fast\"\n");
+        let err = AppConfig::load_from(&location).expect_err("must not fall back silently");
+        assert!(matches!(err, ConfigError::Parse { .. }), "{err:?}");
+        assert!(err.to_string().contains("config.toml"), "{err}");
+    }
+
+    #[test]
+    fn test_load_from_unreadable_path_is_a_read_error() {
+        let (_dir, location) = temp_location();
+        // A directory where the file should be cannot be read as a file.
+        std::fs::create_dir_all(location.path()).expect("mkdir");
+        let err = AppConfig::load_from(&location).expect_err("unreadable file");
+        assert!(matches!(err, ConfigError::Read { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn test_load_from_falls_back_to_legacy_file() {
+        let (_dir, location) = temp_location();
+        write(location.legacy_path(), "theme = \"nord\"\n");
+        let cfg = AppConfig::load_from(&location).expect("legacy file loads");
+        assert_eq!(cfg.theme, "nord");
+    }
+
+    #[test]
+    fn test_load_from_prefers_new_file_over_legacy() {
+        let (_dir, location) = temp_location();
+        write(location.legacy_path(), "theme = \"nord\"\n");
+        write(location.path(), "theme = \"dracula\"\n");
+        let cfg = AppConfig::load_from(&location).expect("loads");
+        assert_eq!(cfg.theme, "dracula");
+    }
+
+    #[test]
+    fn test_save_to_creates_directory_and_roundtrips() {
+        let (_dir, location) = temp_location();
+        let cfg = AppConfig {
+            theme: "gruvbox".to_string(),
+            ..AppConfig::default()
+        };
+        cfg.save_to(&location).expect("save");
+        let loaded = AppConfig::load_from(&location).expect("load");
+        assert_eq!(loaded.theme, "gruvbox");
+    }
+
+    #[test]
+    fn test_save_to_migrates_legacy_config_to_new_path() {
+        let (_dir, location) = temp_location();
+        write(location.legacy_path(), "theme = \"nord\"\n");
+        let cfg = AppConfig::load_from(&location).expect("load legacy");
+        cfg.save_to(&location).expect("save");
+        let saved = std::fs::read_to_string(location.path()).expect("new file written");
+        assert!(saved.contains("nord"));
+    }
+
+    #[test]
+    fn test_save_to_leaves_no_temporary_files_behind() {
+        let (_dir, location) = temp_location();
+        AppConfig::default().save_to(&location).expect("save");
+        AppConfig::default().save_to(&location).expect("save again");
+        let dir = location.path().parent().expect("parent");
+        let names: Vec<_> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
+    }
+
+    #[test]
+    fn test_save_to_keeps_a_symlinked_config_a_symlink() {
+        let (dir, location) = temp_location();
+        let real = dir.path().join("dotfiles/raptop.toml");
+        write(&real, "theme = \"nord\"\n");
+        std::fs::create_dir_all(location.path().parent().expect("parent")).expect("mkdir");
+        std::os::unix::fs::symlink(&real, location.path()).expect("symlink");
+
+        let cfg = AppConfig {
+            theme: "matrix".to_string(),
+            ..AppConfig::default()
+        };
+        cfg.save_to(&location).expect("save");
+
+        let meta = std::fs::symlink_metadata(location.path()).expect("meta");
+        assert!(meta.file_type().is_symlink(), "link must survive");
+        assert!(std::fs::read_to_string(&real)
+            .expect("read")
+            .contains("matrix"));
+    }
+
+    #[test]
+    fn test_backup_config_file_moves_file_aside() {
+        let (_dir, location) = temp_location();
+        write(location.path(), "broken = [");
+        let backup = backup_config_file(location.path())
+            .expect("backup")
+            .expect("file existed");
+        assert!(!location.path().exists());
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("read"),
+            "broken = ["
+        );
+
+        // A second backup does not overwrite the first.
+        write(location.path(), "also broken");
+        let second = backup_config_file(location.path())
+            .expect("backup")
+            .expect("file existed");
+        assert_ne!(backup, second);
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("read"),
+            "broken = ["
+        );
+    }
+
+    #[test]
+    fn test_backup_config_file_without_file_is_none() {
+        let (_dir, location) = temp_location();
+        assert!(backup_config_file(location.path())
+            .expect("no error")
+            .is_none());
     }
 
     #[test]

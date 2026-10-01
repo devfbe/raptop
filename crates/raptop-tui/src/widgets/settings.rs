@@ -26,7 +26,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::AppConfig;
+use raptop_core::models::{backup_config_file, AppConfig, ConfigError, ConfigLocation};
 
 use crate::theme::{Theme, ThemeName};
 
@@ -164,6 +164,15 @@ pub(crate) struct SettingsState {
     pub(crate) config: AppConfig,
     /// The config as it was loaded, to tell changed fields from untouched ones.
     pub(crate) saved_config: AppConfig,
+    /// Where the config is read from and saved to; `None` when no config
+    /// directory could be determined (and in tests, so they never touch the
+    /// real user's files).
+    pub(crate) location: Option<ConfigLocation>,
+    /// The file at `location` exists but failed to load: move it aside
+    /// before the first save instead of silently overwriting it.
+    pub(crate) backup_before_save: bool,
+    /// Why the config file failed to load, shown when the overlay opens.
+    pub(crate) load_error: Option<String>,
 }
 
 impl SettingsState {
@@ -175,8 +184,29 @@ impl SettingsState {
         self.editing = false;
         self.edit_buffer.clear();
         self.status_message = None;
-        self.config = AppConfig::load();
+        self.config = match &self.location {
+            Some(location) => match AppConfig::load_from(location) {
+                Ok(config) => config,
+                Err(e) => {
+                    self.note_load_error(&e);
+                    self.status_message = Some((format!("{e} — showing defaults"), false));
+                    AppConfig::default()
+                }
+            },
+            None => AppConfig::default(),
+        };
         self.saved_config = self.config.clone();
+    }
+
+    /// Remember that loading the config failed, so the broken file is
+    /// backed up before a save would overwrite it.
+    pub(crate) fn note_load_error(&mut self, error: &ConfigError) {
+        if let (Some(location), Some(path)) = (&self.location, error.path()) {
+            if path == location.path() {
+                self.backup_before_save = true;
+            }
+        }
+        self.load_error = Some(error.to_string());
     }
 
     /// Whether `field` differs from what is on disk.
@@ -417,10 +447,30 @@ impl SettingsState {
 
     /// Save the working config to disk and return whether it succeeded.
     pub(crate) fn save(&mut self) -> bool {
-        match self.config.save() {
+        let Some(location) = self.location.clone() else {
+            self.status_message =
+                Some((format!("Save failed: {}", ConfigError::NoConfigDir), false));
+            return false;
+        };
+        let mut note = String::new();
+        if self.backup_before_save {
+            match backup_config_file(location.path()) {
+                Ok(Some(backup)) => {
+                    note = format!(" The unreadable old file was kept as {}", backup.display());
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.status_message = Some((format!("Save failed: {e}"), false));
+                    return false;
+                }
+            }
+            self.backup_before_save = false;
+        }
+        match self.config.save_to(&location) {
             Ok(()) => {
                 self.saved_config = self.config.clone();
-                self.status_message = Some(("Settings saved!".to_string(), true));
+                self.load_error = None;
+                self.status_message = Some((format!("Settings saved!{note}"), true));
                 true
             }
             Err(e) => {
@@ -725,6 +775,71 @@ mod tests {
         assert_eq!(state.selected, 0);
         // Config should be loaded (defaults in test env)
         assert_eq!(state.config.refresh_ms, 1000);
+    }
+
+    /// A config location below a fresh temporary `$XDG_CONFIG_HOME`.
+    fn temp_location() -> (tempfile::TempDir, ConfigLocation) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().to_path_buf();
+        let dirs = raptop_core::paths::BaseDirs::resolve(move |key| {
+            (key == "XDG_CONFIG_HOME").then(|| home.clone().into_os_string())
+        });
+        let location = ConfigLocation::new(&dirs).expect("absolute config home");
+        (dir, location)
+    }
+
+    #[test]
+    fn test_settings_save_without_location_fails_without_writing() {
+        let mut state = SettingsState::default();
+        state.open();
+        assert!(!state.save());
+        let (msg, ok) = state.status_message.clone().expect("status shown");
+        assert!(!ok);
+        assert!(msg.contains("config directory"), "{msg}");
+    }
+
+    #[test]
+    fn test_settings_save_writes_to_location() {
+        let (_dir, location) = temp_location();
+        let mut state = SettingsState {
+            location: Some(location.clone()),
+            ..SettingsState::default()
+        };
+        state.open();
+        state.selected = index_of(SettingsField::ShowCpuIdle);
+        state.toggle_boolean();
+        assert!(state.save());
+        let saved = AppConfig::load_from(&location).expect("valid file");
+        assert!(!saved.show_cpu_idle);
+    }
+
+    #[test]
+    fn test_settings_save_backs_up_a_file_that_failed_to_parse() {
+        let (_dir, location) = temp_location();
+        let broken = "theme = \"nord\"\nrefresh_ms = \"oops\"\n";
+        std::fs::create_dir_all(location.path().parent().expect("parent")).expect("mkdir");
+        std::fs::write(location.path(), broken).expect("write");
+
+        let mut state = SettingsState {
+            location: Some(location.clone()),
+            ..SettingsState::default()
+        };
+        let error = AppConfig::load_from(&location).expect_err("broken file");
+        state.note_load_error(&error);
+        state.open();
+        assert!(state.save());
+
+        let mut backup = location.path().as_os_str().to_owned();
+        backup.push(".bak");
+        assert_eq!(
+            std::fs::read_to_string(&backup).expect("backup kept"),
+            broken,
+            "the user's file must not be lost"
+        );
+        AppConfig::load_from(&location).expect("new file is valid");
+        let (msg, ok) = state.status_message.clone().expect("status shown");
+        assert!(ok);
+        assert!(msg.contains(".bak"), "{msg}");
     }
 
     #[test]

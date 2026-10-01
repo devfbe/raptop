@@ -281,7 +281,12 @@ OpenGL, Qt, Web (via WASM), Egui, or a REST API — that consume the same
 
 ## Configuration
 
-raptop reads `~/.config/raptop/config.toml` on startup (created with defaults if missing).
+raptop reads `$XDG_CONFIG_HOME/raptop/config.toml` (usually `~/.config/raptop/config.toml`)
+on startup; missing keys, or a missing file, fall back to the defaults below. The settings
+overlay (`F2`, then `Ctrl+S`) writes the file. A config at the old location
+`~/.config/raptop.toml` is still read and moves to the new path on the next save. If the
+file cannot be parsed, raptop says so and starts with the defaults; saving from the
+settings overlay then keeps the broken file as `config.toml.bak` instead of overwriting it.
 CLI arguments override config values.
 
 ```toml

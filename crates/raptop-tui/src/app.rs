@@ -20,8 +20,8 @@ use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
     models::{
-        send_signal_to, sort_processes, AppConfig, ContainerDetail, ProcessDetail, ProcessSnapshot,
-        ProcessSortField, SortDirection, SystemSnapshot,
+        send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation, ContainerDetail,
+        ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection, SystemSnapshot,
     },
 };
 
@@ -31,6 +31,9 @@ use crate::widgets::{
     memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
     system_detail,
 };
+
+/// How long problems found at startup stay in the status bar.
+const STARTUP_NOTICE_DURATION: Duration = Duration::from_secs(15);
 
 /// Longest the event loop sleeps before checking for termination signals.
 const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
@@ -296,6 +299,37 @@ impl App {
     pub fn apply_config(&mut self, config: &AppConfig) {
         self.show_threads = config.show_threads;
         self.show_kernel_threads = config.show_kernel_threads;
+    }
+
+    /// Tell the app where its config file lives and whether loading it failed.
+    ///
+    /// The settings overlay saves to `location`. After a load error the
+    /// broken file is moved aside on the first save rather than overwritten,
+    /// and the error is shown in the status bar.
+    pub fn set_config_source(
+        &mut self,
+        location: Option<ConfigLocation>,
+        load_error: Option<&ConfigError>,
+    ) {
+        self.settings_state.location = location;
+        if let Some(error) = load_error {
+            self.settings_state.note_load_error(error);
+            self.show_status(
+                "Config file invalid — using defaults (details: F2)",
+                false,
+                STARTUP_NOTICE_DURATION,
+            );
+        }
+    }
+
+    /// Show a transient message in the status bar for `duration`.
+    pub fn show_status(
+        &mut self,
+        message: impl Into<String>,
+        is_success: bool,
+        duration: Duration,
+    ) {
+        self.export_message = Some((message.into(), is_success, Instant::now() + duration));
     }
 
     /// Switch to `view`, doing whatever entering that view requires.

@@ -696,6 +696,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
  "thiserror",
  "toml",
  "tracing",
@@ -714,6 +715,7 @@ dependencies = [
  "ratatui",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "tracing",
 ]

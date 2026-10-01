@@ -4,13 +4,13 @@
 //!
 //! This binary entry point wires together `raptop-core` (data collection)
 //! and `raptop-tui` (terminal UI) with CLI argument parsing via `clap`.
-//! Persistent preferences are loaded from `~/.config/raptop.toml`.
+//! Persistent preferences are loaded from `~/.config/raptop/config.toml`.
 
 use anyhow::Result;
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
-use raptop_core::models::AppConfig;
+use raptop_core::models::{AppConfig, ConfigError, ConfigLocation};
 use raptop_tui::app::App;
 use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
@@ -20,7 +20,8 @@ use raptop_tui::theme::ThemeName;
 /// Combines the best features of btop, htop, and glances into a single,
 /// visually stunning TUI dashboard with multiple themes.
 ///
-/// Persistent preferences are stored in `~/.config/raptop.toml`.
+/// Persistent preferences are stored in `~/.config/raptop/config.toml`
+/// (`$XDG_CONFIG_HOME/raptop/config.toml`).
 /// CLI arguments override config file values.
 #[derive(Parser, Debug)]
 #[command(name = "raptop", version, about, long_about = None)]
@@ -54,8 +55,23 @@ fn main() -> Result<()> {
         tracing::info!("🦖 raptop starting with debug logging");
     }
 
-    // Load persistent config from ~/.config/raptop.toml
-    let config = AppConfig::load();
+    // Load persistent config from ~/.config/raptop/config.toml. A broken
+    // file is reported, not silently replaced by defaults: the error goes to
+    // stderr now and to the status bar once the UI is up, and the settings
+    // overlay backs the file up before saving over it.
+    let location = ConfigLocation::from_env();
+    let (config, load_error) = match &location {
+        Some(location) => match AppConfig::load_from(location) {
+            Ok(config) => (config, None),
+            Err(e) => (AppConfig::default(), Some(e)),
+        },
+        None => (AppConfig::default(), Some(ConfigError::NoConfigDir)),
+    };
+    if let Some(e) = &load_error {
+        eprintln!("raptop: {e}");
+        eprintln!("raptop: continuing with the default settings");
+        tracing::warn!(error = %e, "config not loaded, using defaults");
+    }
 
     // CLI args override config file values
     let theme_str = cli.theme.unwrap_or_else(|| config.theme.clone());
@@ -83,5 +99,6 @@ fn main() -> Result<()> {
         config.show_cpu_idle,
     );
     app.apply_config(&config);
+    app.set_config_source(location, load_error.as_ref());
     app.run(terminal)
 }

@@ -20,3 +20,4 @@ libc.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+tempfile.workspace = true
