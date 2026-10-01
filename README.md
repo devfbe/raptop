@@ -198,8 +198,9 @@ CLI arguments override values from `~/.config/raptop/config.toml`.
 | Scroll wheel | Navigate items up/down |
 | Left click (column header) | Sort by that column; click again to reverse |
 | Left click (table row) | Select that row |
-| Left click (status bar) | Next theme |
-| Right click (status bar) | Previous theme |
+| Left click (a tab in the bottom bar) | Switch to that view |
+| Left click (rest of the bottom bar) | Next theme |
+| Right click (bottom bar) | Previous theme |
 
 ## Themes
 

@@ -250,6 +250,8 @@ pub struct App {
     network_area: ratatui::layout::Rect,
     /// Area of the status bar (for click-to-cycle-theme etc.).
     status_area: ratatui::layout::Rect,
+    /// Where each view tab sits on the status bar, `(x_start, x_end, view)`.
+    tab_hits: Vec<(u16, u16, View)>,
 
     /// Whether the terminal currently reports mouse events.
     /// `terminal::init` turns capture on; the event loop switches it to
@@ -318,6 +320,7 @@ impl App {
             disk_area: ratatui::layout::Rect::default(),
             network_area: ratatui::layout::Rect::default(),
             status_area: ratatui::layout::Rect::default(),
+            tab_hits: Vec::new(),
             mouse_captured: true,
             tick: 0,
             last_frame_width: 80,
@@ -1217,65 +1220,60 @@ impl App {
                     return;
                 }
 
-                if self.process_area.contains((column, row).into()) {
-                    // Focus the process panel on Dashboard
-                    if matches!(self.view, View::Dashboard | View::Dashboard2) {
+                // The areas are reset at the start of every frame, so only
+                // the panels the current view actually drew can be hit.
+                let point = (column, row).into();
+                let on_dashboard = matches!(self.view, View::Dashboard | View::Dashboard2);
+                if self.process_area.contains(point) {
+                    if on_dashboard {
                         self.focused_panel = DashboardPanel::Process;
                     }
-                    // Map clicked row to process index.
-                    // process_area includes a 1-row border on each side and a 1-row header.
-                    // So the first data row is at process_area.y + 2 (border + header).
-                    let header_offset = self.process_area.y + 2;
-                    if row >= header_offset && self.in_tree() {
-                        let clicked_index = (row - header_offset) as usize;
+                    if self.in_tree() {
                         let offset = self.process_tree_state.table_state.offset();
-                        if offset + clicked_index < self.tree_nodes.len() {
+                        if let Some(index) =
+                            clicked_row(self.process_area, row, offset, self.tree_nodes.len())
+                        {
                             self.process_tree_state
-                                .select_index(offset + clicked_index, &self.tree_nodes);
+                                .select_index(index, &self.tree_nodes);
                         }
-                    } else if row >= header_offset {
-                        let clicked_index = (row - header_offset) as usize;
-                        // Account for the current scroll offset in the table state
+                    } else {
                         let offset = self.process_state.table_state.offset();
-                        let absolute_index = offset + clicked_index;
-                        if absolute_index < self.process_state.visible_count {
-                            self.process_state.table_state.select(Some(absolute_index));
+                        let count = self.process_state.visible_count;
+                        if let Some(index) = clicked_row(self.process_area, row, offset, count) {
+                            self.process_state.table_state.select(Some(index));
                             self.process_state.tracked_pid = None;
                         }
                     }
-                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
-                    && self.disk_area.contains((column, row).into())
-                {
-                    self.focused_panel = DashboardPanel::Disk;
-                    let header_offset = self.disk_area.y + 2;
-                    if row >= header_offset {
-                        let clicked_index = (row - header_offset) as usize;
-                        let offset = self.disk_state.table_state.offset();
-                        let absolute_index = offset + clicked_index;
-                        if absolute_index < self.disk_state.visible_count {
-                            self.disk_state.table_state.select(Some(absolute_index));
-                        }
+                } else if self.disk_area.contains(point) {
+                    if on_dashboard {
+                        self.focused_panel = DashboardPanel::Disk;
                     }
-                } else if matches!(self.view, View::Dashboard | View::Dashboard2)
-                    && self.network_area.contains((column, row).into())
-                {
-                    self.focused_panel = DashboardPanel::Network;
-                    let header_offset = self.network_area.y + 2;
-                    if row >= header_offset {
-                        let clicked_index = (row - header_offset) as usize;
-                        let offset = self.network_state.table_state.offset();
-                        let absolute_index = offset + clicked_index;
-                        if absolute_index < self.network_state.visible_count {
-                            self.network_state.table_state.select(Some(absolute_index));
-                        }
+                    let offset = self.disk_state.table_state.offset();
+                    let count = self.disk_state.visible_count;
+                    if let Some(index) = clicked_row(self.disk_area, row, offset, count) {
+                        self.disk_state.table_state.select(Some(index));
                     }
-                } else if self.status_area.contains((column, row).into()) {
-                    // Click on status bar cycles theme forward
+                } else if self.network_area.contains(point) {
+                    if on_dashboard {
+                        self.focused_panel = DashboardPanel::Network;
+                    }
+                    let offset = self.network_state.table_state.offset();
+                    let count = self.network_state.visible_count;
+                    if let Some(index) = clicked_row(self.network_area, row, offset, count) {
+                        self.network_state.table_state.select(Some(index));
+                    }
+                } else if let Some(view) =
+                    crate::widgets::table_layout::zone_at(&self.tab_hits, column)
+                        .filter(|_| self.status_area.contains(point))
+                {
+                    self.set_view(view);
+                } else if self.status_area.contains(point) {
+                    // Anywhere else on the bottom bar: next theme.
                     self.cycle_theme_forward();
                 }
             }
 
-            // ─── Right click on status bar cycles backward ───
+            // ─── Right click on the bottom bar: previous theme ───
             MouseEventKind::Down(crossterm::event::MouseButton::Right) => {
                 if self.status_area.contains((column, row).into()) {
                     self.cycle_theme_backward();
@@ -1563,6 +1561,13 @@ impl App {
         // Clear with theme background
         let area = frame.area();
         self.last_frame_width = area.width;
+        // Each view records the panels it draws; anything left over from the
+        // previous view would let clicks land on tables that are not shown.
+        self.process_area = ratatui::layout::Rect::default();
+        self.disk_area = ratatui::layout::Rect::default();
+        self.network_area = ratatui::layout::Rect::default();
+        self.status_area = ratatui::layout::Rect::default();
+        self.tab_hits.clear();
         frame.render_widget(
             ratatui::widgets::Block::default().style(self.theme.base_style()),
             area,
@@ -2039,6 +2044,9 @@ impl App {
         let sorted_procs = self.filter_and_sort_processes();
 
         if self.tree_mode {
+            // The tree's header does not sort; the flat table's recorded
+            // header cells must not catch clicks meant for it.
+            self.process_state.header_hits.clear();
             self.process_tree_state.show_kernel_threads = self.show_kernel_threads;
             self.tree_nodes = process_tree::render_process_tree(
                 frame,
@@ -2169,7 +2177,7 @@ impl App {
     ///
     /// The active view is highlighted with the theme's selection color.
     /// Right-hand side shows status info (theme, refresh, alerts, export messages).
-    fn draw_tab_bar(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
+    fn draw_tab_bar(&mut self, frame: &mut Frame, area: ratatui::layout::Rect) {
         use ratatui::text::Line;
         use ratatui::widgets::Paragraph;
 
@@ -2193,7 +2201,9 @@ impl App {
 
         spans.push(Span::styled(" ", Style::default()));
 
+        self.status_area = area;
         for (i, (view, label, key)) in TABS.iter().enumerate() {
+            let tab_start = area.x.saturating_add(spans_width(&spans));
             let is_active = self.view == *view
                 || (self.view == View::ProcessDetailView && *view == View::Process)
                 || (self.view == View::ContainerDetailView && *view == View::Docker);
@@ -2216,6 +2226,9 @@ impl App {
                     Style::default().fg(self.theme.fg_dim),
                 ));
             }
+
+            let tab_end = area.x.saturating_add(spans_width(&spans));
+            self.tab_hits.push((tab_start, tab_end, *view));
 
             if i < TABS.len() - 1 {
                 spans.push(Span::styled(" ", Style::default()));
@@ -2507,6 +2520,36 @@ fn group_container_processes(
         }
     }
     grouped
+}
+
+/// Display width of `spans` in terminal cells.
+fn spans_width(spans: &[Span<'_>]) -> u16 {
+    spans
+        .iter()
+        .map(Span::width)
+        .sum::<usize>()
+        .min(u16::MAX as usize) as u16
+}
+
+/// Index of the table row a click on screen row `row` landed on.
+///
+/// `area` is a bordered table panel with a one-line header, so data rows
+/// start two lines below its top and stop above its bottom border. `offset`
+/// is the table's scroll offset and `count` its number of rows; a click on
+/// the border, the header or below the last row gives `None`.
+fn clicked_row(
+    area: ratatui::layout::Rect,
+    row: u16,
+    offset: usize,
+    count: usize,
+) -> Option<usize> {
+    let first = area.y.saturating_add(2);
+    let last = area.bottom().saturating_sub(1);
+    if row < first || row >= last {
+        return None;
+    }
+    let index = offset + usize::from(row - first);
+    (index < count).then_some(index)
 }
 
 /// Apply a key to a filter being typed. Enter keeps the text, Esc drops it;
@@ -4405,6 +4448,148 @@ mod tests {
             }
             assert_eq!(app.process_state.table_state.selected(), None, "{view:?}");
         }
+    }
+
+    fn left_click(app: &mut App, column: u16, row: u16) {
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            column,
+            row,
+        );
+    }
+
+    fn three_disks_and_interfaces(app: &mut App) {
+        use raptop_core::models::{DiskSnapshot, NetworkSnapshot};
+        app.snapshot.disks = ["/", "/home", "/srv"]
+            .iter()
+            .map(|m| DiskSnapshot {
+                name: format!("dev{m}"),
+                mount_point: (*m).to_string(),
+                total_bytes: 100,
+                ..Default::default()
+            })
+            .collect();
+        app.snapshot.networks = ["eth0", "eth1", "wlan0"]
+            .iter()
+            .map(|n| NetworkSnapshot {
+                interface_name: (*n).to_string(),
+                ..Default::default()
+            })
+            .collect();
+    }
+
+    #[test]
+    fn test_mouse_wheel_in_cpu_view_does_not_scroll_the_hidden_process_table() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.snapshot.processes = vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];
+        app.set_view(View::Process);
+        drawn(&mut app, 120, 30);
+        let selected = app.process_state.table_state.selected();
+        let (x, y) = (app.process_area.x + 5, app.process_area.y + 5);
+
+        app.set_view(View::Cpu);
+        drawn(&mut app, 120, 30);
+        app.handle_mouse(MouseEventKind::ScrollDown, x, y);
+        left_click(&mut app, x, y);
+        assert_eq!(app.process_state.table_state.selected(), selected);
+    }
+
+    #[test]
+    fn test_clicking_a_row_in_the_full_disk_view_selects_it() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        three_disks_and_interfaces(&mut app);
+        // The process view leaves its area behind; it must not steal the click.
+        app.set_view(View::Process);
+        drawn(&mut app, 120, 30);
+        app.set_view(View::Disk);
+        drawn(&mut app, 120, 30);
+        let area = app.disk_area;
+        left_click(&mut app, area.x + 3, area.y + 3);
+        assert_eq!(app.disk_state.table_state.selected(), Some(1));
+    }
+
+    #[test]
+    fn test_clicking_a_row_in_the_full_network_view_selects_it() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        three_disks_and_interfaces(&mut app);
+        app.set_view(View::Network);
+        drawn(&mut app, 120, 30);
+        let area = app.network_area;
+        left_click(&mut app, area.x + 3, area.y + 3);
+        assert_eq!(app.network_state.table_state.selected(), Some(1));
+    }
+
+    #[test]
+    fn test_clicking_the_tree_header_does_not_sort_the_hidden_table() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 160, 30);
+        app.tree_mode = true;
+        drawn(&mut app, 160, 30);
+        let (field, direction) = (
+            app.process_state.sort_field,
+            app.process_state.sort_direction,
+        );
+        let header_row = app.process_area.y + 1;
+        for x in 0..160 {
+            left_click(&mut app, x, header_row);
+        }
+        assert_eq!(app.process_state.sort_field, field);
+        assert_eq!(app.process_state.sort_direction, direction);
+    }
+
+    #[test]
+    fn test_clicking_a_tree_row_selects_it_in_the_tree() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        app.tree_mode = true;
+        app.snapshot.processes = vec![
+            proc_with(99_999_901, None, "a", 3.0),
+            proc_with(99_999_911, None, "b", 2.0),
+            proc_with(99_999_922, None, "c", 1.0),
+        ];
+        drawn(&mut app, 120, 24);
+        let area = app.process_area;
+        left_click(&mut app, area.x + 3, area.y + 4);
+        assert_eq!(
+            app.process_tree_state.selected_pid(&app.tree_nodes),
+            Some(99_999_922)
+        );
+        assert_eq!(app.process_state.table_state.selected(), None);
+    }
+
+    #[test]
+    fn test_clicking_the_status_bar_cycles_the_theme() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        drawn(&mut app, 200, 30);
+        let theme = app.theme_name;
+        // Far right of the bottom line: the status part, not a tab.
+        left_click(&mut app, 195, 29);
+        assert_ne!(app.theme_name, theme, "left click: next theme");
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Right),
+            195,
+            29,
+        );
+        assert_eq!(app.theme_name, theme, "right click: previous theme");
+    }
+
+    #[test]
+    fn test_clicking_a_tab_switches_to_its_view() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let backend = ratatui::backend::TestBackend::new(200, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let line: String = (0..200).map(|x| buf[(x, 29)].symbol()).collect();
+        let x = line.find("Mem(3)").expect("the Mem tab is drawn") as u16;
+        let theme = app.theme_name;
+        left_click(&mut app, x + 1, 29);
+        assert_eq!(app.view, View::Memory);
+        assert_eq!(
+            app.theme_name, theme,
+            "a tab click does not change the theme"
+        );
     }
 
     #[test]

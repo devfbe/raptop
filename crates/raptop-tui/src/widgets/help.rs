@@ -118,7 +118,8 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("Wheel", "Scroll the focused table"),
         HelpEntry::Binding("Click", "Select a row / focus a panel"),
         HelpEntry::Binding("Click ⌃", "Column header: sort by it, again to reverse"),
-        HelpEntry::Binding("Click ▁", "Status bar: left = next theme, right = previous"),
+        HelpEntry::Binding("Click ▁", "Bottom bar: tab = view, else next theme"),
+        HelpEntry::Binding("Right ▁", "Bottom bar: previous theme"),
     ]
 }
 
