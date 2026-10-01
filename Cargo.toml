@@ -28,8 +28,8 @@ anyhow = "1.0.104"
 chrono = { version = "0.4", features = ["serde"] }
 
 # TUI
-ratatui = "0.29"
-crossterm = "0.28"
+ratatui = "0.30"
+crossterm = "0.29"
 # The version ratatui itself uses, so cell widths agree with what it draws.
 unicode-width = "0.2.0"
 
