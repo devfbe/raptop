@@ -3,9 +3,6 @@
 
 set dotenv-load := false
 
-musl_target := "x86_64-unknown-linux-musl"
-musl_linker := "x86_64-unknown-linux-musl-gcc"
-
 # Default: list available recipes
 default:
     @just --list
@@ -20,12 +17,15 @@ build:
 release:
     cargo build --release
 
-# Build a fully static musl binary
-static:
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER={{musl_linker}} \
-        cargo build --release --target {{musl_target}}
-    @ls -lh target/{{musl_target}}/release/raptop
-    @file target/{{musl_target}}/release/raptop
+# Needs the target installed and a `<target>-gcc` linker on PATH (the nix
+# devshell provides both for x86_64).
+
+# Build a fully static musl binary (default: this machine's architecture)
+static target=(arch() + "-unknown-linux-musl"):
+    CARGO_TARGET_{{ uppercase(replace(target, "-", "_")) }}_LINKER={{target}}-gcc \
+        cargo build --release --target {{target}}
+    @ls -lh target/{{target}}/release/raptop
+    @file target/{{target}}/release/raptop
 
 # ─── Run ──────────────────────────────────────────────────────────────
 
@@ -63,18 +63,23 @@ snapshot-review:
 
 # Run clippy with warnings as errors
 clippy:
-    cargo clippy --workspace -- -D warnings
+    cargo clippy --workspace --all-targets -- -D warnings
 
 # Check formatting
 fmt-check:
-    cargo fmt -- --check
+    cargo fmt --all -- --check
 
 # Auto-format code
 fmt:
-    cargo fmt
+    cargo fmt --all
 
-# Run all checks (clippy + fmt + test)
-check: clippy fmt-check test
+# Run the doc tests
+doctest:
+    cargo test --doc --workspace
+
+# Build the API docs, failing on any rustdoc warning
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 # ─── Dev Tools ────────────────────────────────────────────────────────
 
@@ -94,6 +99,16 @@ bacon:
 expand MODULE:
     cargo expand {{MODULE}}
 
+# Time a collector refresh on this machine
+bench:
+    cargo run --release -p raptop-core --example refresh_bench
+
+# Write the man page and shell completions to target/assets
+assets:
+    mkdir -p target/assets/completions
+    cargo run --quiet -- --generate-man > target/assets/raptop.1
+    for shell in bash fish zsh; do cargo run --quiet -- --generate-completions $shell > target/assets/completions/raptop.$shell; done
+
 # ─── Audit & Dependencies ────────────────────────────────────────────
 
 # Check for known security vulnerabilities
@@ -112,8 +127,8 @@ clean:
 
 # ─── Convenience Aliases ─────────────────────────────────────────────
 
-# Run clippy + test (full CI-like check)
-ci: clippy test
+# Run the same checks as CI: fmt, clippy, tests, doc tests, docs
+ci: fmt-check clippy test doctest doc
     @echo "All checks passed."
 
 # Quick check (clippy only, no tests)
