@@ -251,6 +251,11 @@ pub struct App {
     /// Area of the status bar (for click-to-cycle-theme etc.).
     status_area: ratatui::layout::Rect,
 
+    /// Whether the terminal currently reports mouse events.
+    /// `terminal::init` turns capture on; the event loop switches it to
+    /// match `config.mouse_enabled`.
+    mouse_captured: bool,
+
     /// Monotonically increasing tick counter for animations (fan spin, etc.).
     tick: u64,
 
@@ -313,6 +318,7 @@ impl App {
             disk_area: ratatui::layout::Rect::default(),
             network_area: ratatui::layout::Rect::default(),
             status_area: ratatui::layout::Rect::default(),
+            mouse_captured: true,
             tick: 0,
             last_frame_width: 80,
         }
@@ -382,6 +388,16 @@ impl App {
         self.export_message = Some((message.into(), is_success, Instant::now() + duration));
     }
 
+    /// The mouse capture state the terminal should switch to, if it differs
+    /// from the current one. Marks the change as done.
+    fn take_mouse_capture_change(&mut self) -> Option<bool> {
+        let wanted = self.config.mouse_enabled;
+        (wanted != self.mouse_captured).then(|| {
+            self.mouse_captured = wanted;
+            wanted
+        })
+    }
+
     /// Switch to `view`, doing whatever entering that view requires.
     ///
     /// The cgroup tree is read from sysfs on demand instead of every tick, so
@@ -400,6 +416,10 @@ impl App {
     /// until the user quits.
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         let mut last_refresh = Instant::now();
+
+        if let Some(enabled) = self.take_mouse_capture_change() {
+            crate::terminal::set_mouse_capture(enabled)?;
+        }
 
         // Initial draw
         terminal.draw(|frame| self.draw(frame))?;
@@ -437,6 +457,10 @@ impl App {
             }
             if self.should_quit {
                 break;
+            }
+
+            if let Some(enabled) = self.take_mouse_capture_change() {
+                crate::terminal::set_mouse_capture(enabled)?;
             }
 
             if crate::terminal::take_suspend_request() || self.suspend_requested {
@@ -1082,6 +1106,11 @@ impl App {
     /// Supports scroll wheel on panels, left-click to select rows and focus
     /// panels, and clicking the status bar to cycle themes.
     fn handle_mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) {
+        // With mouse support off, a terminal that still reports events
+        // (e.g. before capture is switched off) must not change anything.
+        if !self.config.mouse_enabled {
+            return;
+        }
         match kind {
             // ─── Scroll wheel ────────────────────────────────
             MouseEventKind::ScrollDown => match self.view {
@@ -2885,6 +2914,49 @@ mod tests {
         );
         assert_eq!(app.process_state.sort_field, active);
         assert_ne!(app.process_state.sort_direction, before);
+    }
+
+    #[test]
+    fn test_mouse_disabled_ignores_clicks() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.set_view(View::Process);
+        drawn(&mut app, 160, 30);
+        app.config.mouse_enabled = false;
+        let active = app.process_state.sort_field;
+        let (start, _, _) = app
+            .process_state
+            .header_hits
+            .iter()
+            .copied()
+            .find(|&(_, _, f)| f == active)
+            .expect("the active sort column should be on screen");
+        let before = app.process_state.sort_direction;
+        // A click on the active column header would flip the direction.
+        app.handle_mouse(
+            MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            start,
+            app.process_area.y + 1,
+        );
+        assert_eq!(app.process_state.sort_direction, before);
+    }
+
+    #[test]
+    fn test_mouse_capture_follows_the_setting() {
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        // terminal::init turns capture on; nothing to change by default.
+        assert_eq!(app.take_mouse_capture_change(), None);
+
+        app.apply_config(&AppConfig {
+            mouse_enabled: false,
+            ..AppConfig::default()
+        });
+        assert_eq!(app.take_mouse_capture_change(), Some(false));
+        assert_eq!(app.take_mouse_capture_change(), None, "only once");
+
+        // Toggling it in the settings overlay turns it back on at runtime.
+        open_settings_at(&mut app, settings::SettingsField::MouseEnabled);
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.take_mouse_capture_change(), Some(true));
     }
 
     #[test]

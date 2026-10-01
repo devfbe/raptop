@@ -26,6 +26,9 @@ use ratatui::{backend::CrosstermBackend, DefaultTerminal, Terminal};
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Set from the signal handler on SIGTSTP.
 static SUSPEND_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Whether mouse capture is wanted, so resuming after Ctrl+Z restores
+/// the state the user chose instead of always turning it on.
+static MOUSE_CAPTURE: AtomicBool = AtomicBool::new(true);
 
 /// Restores the terminal when dropped. Returned by [`init`].
 #[must_use = "dropping the guard restores the terminal immediately"]
@@ -105,9 +108,30 @@ pub fn suspend(terminal: &mut DefaultTerminal) -> io::Result<()> {
     terminal.clear()
 }
 
+/// Turn mouse capture on or off while the UI runs.
+///
+/// With capture off the terminal handles the mouse itself again, so text
+/// can be selected and copied as usual.
+///
+/// # Errors
+///
+/// Fails when the escape sequence cannot be written to the terminal.
+pub fn set_mouse_capture(enabled: bool) -> io::Result<()> {
+    MOUSE_CAPTURE.store(enabled, Ordering::Relaxed);
+    if enabled {
+        execute!(stdout(), EnableMouseCapture)
+    } else {
+        execute!(stdout(), DisableMouseCapture)
+    }
+}
+
 fn enter() -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)
+    execute!(stdout(), EnterAlternateScreen)?;
+    if MOUSE_CAPTURE.load(Ordering::Relaxed) {
+        execute!(stdout(), EnableMouseCapture)?;
+    }
+    Ok(())
 }
 
 fn install_panic_hook() {
