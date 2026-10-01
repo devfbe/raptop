@@ -1,8 +1,8 @@
-//! # 🐳 Container Models (Docker + Podman)
+//! # 🐳 Container Models
 //!
-//! Data structures for container monitoring. Supports Docker and Podman
-//! containers detected via cgroup v2 paths. The runtime is auto-detected
-//! from the cgroup path pattern.
+//! Data structures for container monitoring. Containers are detected by the
+//! cgroup path of their processes (Docker, Podman, containerd and CRI-O),
+//! which also tells the runtime apart.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,10 @@ pub enum ContainerRuntime {
     Docker,
     /// 🦭 Podman (rootful or rootless).
     Podman,
+    /// 📦 containerd's CRI plugin (Kubernetes).
+    Containerd,
+    /// 📦 CRI-O (Kubernetes).
+    CriO,
     /// ❓ Unknown or unrecognized runtime.
     #[default]
     Unknown,
@@ -23,6 +27,8 @@ impl std::fmt::Display for ContainerRuntime {
         match self {
             Self::Docker => write!(f, "Docker"),
             Self::Podman => write!(f, "Podman"),
+            Self::Containerd => write!(f, "containerd"),
+            Self::CriO => write!(f, "CRI-O"),
             Self::Unknown => write!(f, "Unknown"),
         }
     }
@@ -34,7 +40,7 @@ impl ContainerRuntime {
         match self {
             Self::Docker => "🐳",
             Self::Podman => "🦭",
-            Self::Unknown => "📦",
+            Self::Containerd | Self::CriO | Self::Unknown => "📦",
         }
     }
 }

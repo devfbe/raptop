@@ -12,7 +12,7 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::Container;
+use raptop_core::models::{Container, ContainerRuntime};
 
 use crate::{
     theme::{format_bytes, Theme},
@@ -87,6 +87,29 @@ impl DockerState {
     }
 }
 
+/// How many containers each runtime runs, for the panel title:
+/// `(2 Docker, 1 Podman)`, or just the total when no runtime is known.
+fn runtime_counts(containers: &[Container]) -> String {
+    let known = [
+        ContainerRuntime::Docker,
+        ContainerRuntime::Podman,
+        ContainerRuntime::Containerd,
+        ContainerRuntime::CriO,
+    ];
+    let counts: Vec<String> = known
+        .iter()
+        .filter_map(|&runtime| {
+            let count = containers.iter().filter(|c| c.runtime == runtime).count();
+            (count > 0).then(|| format!("{count} {runtime}"))
+        })
+        .collect();
+    if counts.is_empty() {
+        format!("({})", containers.len())
+    } else {
+        format!("({})", counts.join(", "))
+    }
+}
+
 /// 📦 Render the containers table (Docker + Podman).
 pub fn render_docker(
     frame: &mut Frame,
@@ -97,22 +120,7 @@ pub fn render_docker(
 ) {
     state.visible_count = containers.len();
 
-    // Count runtimes for the title
-    let docker_count = containers
-        .iter()
-        .filter(|c| c.runtime == raptop_core::models::ContainerRuntime::Docker)
-        .count();
-    let podman_count = containers
-        .iter()
-        .filter(|c| c.runtime == raptop_core::models::ContainerRuntime::Podman)
-        .count();
-
-    let title_detail = match (docker_count, podman_count) {
-        (0, 0) => format!("({})", containers.len()),
-        (d, 0) => format!("({d} Docker)"),
-        (0, p) => format!("({p} Podman)"),
-        (d, p) => format!("({d} Docker, {p} Podman)"),
-    };
+    let title_detail = runtime_counts(containers);
 
     let block = Block::default()
         .title(Line::from(vec![
@@ -252,7 +260,7 @@ pub fn render_docker(
 
 /// Cell `column` of container `c`'s row, cut to `width` cells where it is text.
 fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Cell<'static> {
-    use raptop_core::models::{ContainerRuntime, ContainerState};
+    use raptop_core::models::ContainerState;
 
     let fit = |text: &str| truncate_with_ellipsis(text, usize::from(width));
     match column {
@@ -270,6 +278,7 @@ fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Ce
             let color = match c.runtime {
                 ContainerRuntime::Docker => theme.net_rx,
                 ContainerRuntime::Podman => theme.net_tx,
+                ContainerRuntime::Containerd | ContainerRuntime::CriO => theme.fg,
                 ContainerRuntime::Unknown => theme.fg_dim,
             };
             Cell::from(format!("{} {}", c.runtime.icon(), c.runtime))
@@ -301,6 +310,21 @@ fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Ce
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_runtime_counts_name_every_runtime_present() {
+        let of = |runtime| Container {
+            runtime,
+            ..Default::default()
+        };
+        let containers = [
+            of(ContainerRuntime::Docker),
+            of(ContainerRuntime::Containerd),
+            of(ContainerRuntime::Docker),
+        ];
+        assert_eq!(runtime_counts(&containers), "(2 Docker, 1 containerd)");
+        assert_eq!(runtime_counts(&[of(ContainerRuntime::Unknown)]), "(1)");
+    }
 
     /// Render with `render` into a `width` × `height` screen, one string per row.
     fn screen(width: u16, height: u16, render: impl FnOnce(&mut Frame)) -> Vec<String> {

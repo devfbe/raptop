@@ -141,59 +141,48 @@ fn container_of_cgroup_file(content: &str) -> Option<(String, ContainerRuntime)>
     })
 }
 
+/// Prefixes container runtimes give the cgroup of a container, as
+/// `<prefix><64-hex-id>[.scope]`, under the systemd cgroup driver.
+const SCOPE_PREFIXES: [(&str, ContainerRuntime); 4] = [
+    ("docker-", ContainerRuntime::Docker),
+    ("libpod-", ContainerRuntime::Podman),
+    ("cri-containerd-", ContainerRuntime::Containerd),
+    ("crio-", ContainerRuntime::CriO),
+];
+
 /// Extract a container ID and runtime from a cgroup path.
 ///
-/// Returns `Some((id, runtime))` if the path matches a known Docker or
-/// Podman cgroup pattern, or `None` otherwise.
+/// Every path segment is checked, outermost first, so neither a slice that
+/// merely starts like a container scope (`docker-compose-web.slice`) nor a
+/// nested layout hides the container. Recognised are the systemd driver's
+/// `docker-<id>.scope`, `libpod-<id>.scope`, `cri-containerd-<id>.scope`
+/// and `crio-<id>.scope`, and the cgroupfs driver's bare `<id>` directory
+/// (`/docker/<id>`, `/libpod_parent/<id>`, `/kubepods/…/<id>`).
 pub(super) fn extract_container_id(path: &str) -> Option<(String, ContainerRuntime)> {
-    // ── Docker patterns ──────────────────────────────────────────
-    // Pattern: /docker/<64-hex-chars>
-    if let Some(rest) = path.strip_prefix("/docker/") {
-        let id = rest.split('/').next().unwrap_or("");
-        if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some((id.to_string(), ContainerRuntime::Docker));
-        }
-    }
-    // Pattern: /system.slice/docker-<64-hex-chars>.scope (or anywhere with "docker-")
-    if path.contains("docker-") {
-        if let Some(start) = path.find("docker-") {
-            let after = &path[start + 7..];
-            let id: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_hexdigit())
-                .collect();
-            if id.len() == 64 {
-                return Some((id, ContainerRuntime::Docker));
+    let mut parent = "";
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        let name = segment.strip_suffix(".scope").unwrap_or(segment);
+        for (prefix, runtime) in SCOPE_PREFIXES {
+            if let Some(id) = name.strip_prefix(prefix).filter(|id| is_container_id(id)) {
+                return Some((id.to_string(), runtime));
             }
         }
-    }
-
-    // ── Podman patterns ──────────────────────────────────────────
-    // Pattern: /libpod-<64-hex-chars> (direct path segment)
-    // Pattern: /machine.slice/libpod-<64-hex-chars>.scope
-    // Pattern: /user.slice/user-1000.slice/user@1000.service/.../libpod-<hex>.scope
-    // Pattern: libpod_parent/libpod-<64-hex-chars>
-    if path.contains("libpod-") {
-        if let Some(start) = path.find("libpod-") {
-            let after = &path[start + 7..];
-            let id: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_hexdigit())
-                .collect();
-            if id.len() == 64 {
-                return Some((id, ContainerRuntime::Podman));
-            }
+        if is_container_id(name) {
+            let runtime = match parent {
+                "docker" => ContainerRuntime::Docker,
+                "libpod_parent" => ContainerRuntime::Podman,
+                _ => ContainerRuntime::Unknown,
+            };
+            return Some((name.to_string(), runtime));
         }
+        parent = segment;
     }
-    // Pattern: /libpod_parent/<64-hex-chars> (older Podman)
-    if let Some(rest) = path.strip_prefix("/libpod_parent/") {
-        let id = rest.split('/').next().unwrap_or("");
-        if id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Some((id.to_string(), ContainerRuntime::Podman));
-        }
-    }
-
     None
+}
+
+/// Whether `id` looks like a full container ID: 64 hex digits.
+fn is_container_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Collect detailed information for a single container.
@@ -601,6 +590,65 @@ mod tests {
         let path = format!("/libpod_parent/{id}");
         let result = extract_container_id(&path);
         assert_eq!(result, Some((id, ContainerRuntime::Podman)));
+    }
+
+    #[test]
+    fn test_extract_container_id_docker_inside_a_compose_slice() {
+        // The "docker-" of the slice name comes first and is no container ID.
+        let id = "1".repeat(64);
+        let path = format!("/system.slice/docker-compose-web.slice/docker-{id}.scope");
+        assert_eq!(
+            extract_container_id(&path),
+            Some((id, ContainerRuntime::Docker))
+        );
+    }
+
+    #[test]
+    fn test_extract_container_id_containerd() {
+        let id = "2".repeat(64);
+        let path = format!(
+            "/kubepods.slice/kubepods-besteffort.slice/kubepods-besteffort-pod1234.slice/cri-containerd-{id}.scope"
+        );
+        assert_eq!(
+            extract_container_id(&path),
+            Some((id, ContainerRuntime::Containerd))
+        );
+    }
+
+    #[test]
+    fn test_extract_container_id_cri_o() {
+        let id = "3".repeat(64);
+        let path = format!("/kubepods.slice/kubepods-pod1234.slice/crio-{id}.scope");
+        assert_eq!(
+            extract_container_id(&path),
+            Some((id, ContainerRuntime::CriO))
+        );
+        // conmon, CRI-O's monitor process, runs next to the container.
+        let conmon = format!(
+            "/kubepods.slice/kubepods-pod1234.slice/crio-conmon-{}.scope",
+            "3".repeat(64)
+        );
+        assert_eq!(extract_container_id(&conmon), None);
+    }
+
+    #[test]
+    fn test_extract_container_id_kubepods_cgroupfs_driver() {
+        let id = "4".repeat(64);
+        let path = format!("/kubepods/besteffort/pod0c4f6f2e-8a51-4b8d-9f3b-1b2c3d4e5f60/{id}");
+        assert_eq!(
+            extract_container_id(&path),
+            Some((id, ContainerRuntime::Unknown))
+        );
+    }
+
+    #[test]
+    fn test_extract_container_id_rejects_ids_of_the_wrong_length() {
+        let long = "5".repeat(65);
+        assert_eq!(
+            extract_container_id(&format!("/system.slice/docker-{long}.scope")),
+            None
+        );
+        assert_eq!(extract_container_id(&format!("/docker/{long}")), None);
     }
 
     #[test]
