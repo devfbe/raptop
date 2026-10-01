@@ -12,6 +12,7 @@
 //! CPU usage specifically needs two consecutive refreshes with a delay between
 //! them to compute meaningful values. The collector handles this transparently.
 
+mod battery;
 mod cgroup;
 mod containers;
 mod disks;
@@ -28,12 +29,15 @@ use disks::DiskTracker;
 pub use disks::{compute_disk_io_rate, normalize_disk_name};
 
 use crate::models::{
-    BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, CoreTopology, CoreType,
+    BatterySnapshot, CgroupEntry, Container, ContainerDetail, CoreTopology, CoreType,
     CpuCoreSnapshot, CpuSnapshot, CpuTimes, CpuTopology, DiskSnapshot, FanSnapshot, LoadAverage,
     MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
     NetState, NetworkSnapshot, ProcessDetail, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
     PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo, SystemSnapshot, ThrottleSnapshot,
 };
+
+/// Where the kernel lists power supplies.
+const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
 
 /// Default number of historical data points to retain.
 const DEFAULT_HISTORY_DEPTH: usize = 300;
@@ -193,7 +197,7 @@ impl SystemCollector {
         let processes = self.collect_processes();
         let sensors = self.collect_sensors();
         let connections = self.collect_connections();
-        let batteries = self.collect_batteries();
+        let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
         let fans = Self::collect_fans();
         let containers = self.containers.collect(&processes);
         let load_average = self.collect_load_average();
@@ -1045,91 +1049,6 @@ impl SystemCollector {
             }
         }
         map
-    }
-
-    // ─── Battery collection (/sys/class/power_supply/) ───────────────
-
-    /// Collect battery information from `/sys/class/power_supply/BAT*`.
-    fn collect_batteries(&self) -> Vec<BatterySnapshot> {
-        let mut batteries = Vec::new();
-        let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
-            return batteries;
-        };
-
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("BAT") {
-                continue;
-            }
-            let base = entry.path();
-
-            let read_val = |file: &str| -> String {
-                std::fs::read_to_string(base.join(file))
-                    .map(|s| s.trim().to_string())
-                    .unwrap_or_default()
-            };
-
-            let read_u64 = |file: &str| -> u64 { read_val(file).parse().unwrap_or(0) };
-
-            let state = BatteryState::from_sysfs(&read_val("status"));
-
-            // Values are in microWh or microAh depending on the driver
-            let energy_now = read_u64("energy_now"); // µWh
-            let energy_full = read_u64("energy_full"); // µWh
-            let energy_design = read_u64("energy_full_design"); // µWh
-            let power_now = read_u64("power_now"); // µW
-            let voltage_now = read_u64("voltage_now"); // µV
-            let capacity = read_u64("capacity"); // percentage directly
-
-            let energy_wh = energy_now as f64 / 1_000_000.0;
-            let energy_full_wh = energy_full as f64 / 1_000_000.0;
-            let energy_design_wh = energy_design as f64 / 1_000_000.0;
-            let power_watts = power_now as f64 / 1_000_000.0;
-            let voltage_v = voltage_now as f64 / 1_000_000.0;
-
-            let charge_percent = if capacity > 0 {
-                capacity as f32
-            } else if energy_full > 0 {
-                (energy_now as f64 / energy_full as f64 * 100.0) as f32
-            } else {
-                0.0
-            };
-
-            let health_percent = if energy_design > 0 {
-                (energy_full as f64 / energy_design as f64 * 100.0) as f32
-            } else {
-                100.0
-            };
-
-            // Estimate time to empty
-            let time_to_empty_secs = if state == BatteryState::Discharging && power_now > 0 {
-                (energy_now as f64 / power_now as f64 * 3600.0) as u64
-            } else {
-                0
-            };
-
-            let technology = sanitize_string(read_val("technology"));
-            let cycle_count = read_val("cycle_count")
-                .parse::<u32>()
-                .ok()
-                .filter(|&c| c > 0);
-
-            batteries.push(BatterySnapshot {
-                name: sanitize_string(name),
-                charge_percent,
-                state,
-                power_watts,
-                energy_wh,
-                energy_full_wh,
-                energy_design_wh,
-                voltage_v,
-                time_to_empty_secs,
-                health_percent,
-                technology,
-                cycle_count,
-            });
-        }
-        batteries
     }
 
     // ─── Neofetch-style system detection helpers ──────────────────────

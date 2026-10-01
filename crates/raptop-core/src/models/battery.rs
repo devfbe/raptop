@@ -1,7 +1,7 @@
 //! # 🔋 Battery / Power Models
 //!
 //! Data structures for battery monitoring and power supply status.
-//! Reads from `/sys/class/power_supply/BAT*/` on Linux.
+//! Read from the system batteries under `/sys/class/power_supply/` on Linux.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,13 +18,14 @@ use serde::{Deserialize, Serialize};
 /// ```
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatterySnapshot {
-    /// Battery name (e.g., "BAT0", "BAT1").
+    /// Power supply name (e.g., "BAT0", "CMB0", "macsmc-battery").
     pub name: String,
     /// Current charge percentage (0.0 — 100.0).
     pub charge_percent: f32,
     /// Charging / discharging / full / not-charging state.
     pub state: BatteryState,
-    /// Current power draw in watts (negative = discharging, positive = charging).
+    /// Power flowing into or out of the battery, in watts. Always ≥ 0 —
+    /// [`Self::state`] tells the direction.
     pub power_watts: f64,
     /// Remaining energy in watt-hours.
     pub energy_wh: f64,
@@ -34,9 +35,10 @@ pub struct BatterySnapshot {
     pub energy_design_wh: f64,
     /// Current voltage in volts.
     pub voltage_v: f64,
-    /// Estimated time to empty/full in seconds (0 if unknown).
+    /// Estimated seconds until the battery is empty, at the present draw.
+    /// 0 when not discharging or when it cannot be estimated.
     pub time_to_empty_secs: u64,
-    /// Battery health: `energy_full / energy_design * 100`.
+    /// Battery health: `energy_full / energy_design * 100` (100 if unknown).
     pub health_percent: f32,
     /// Battery technology string (e.g., "Li-ion", "Li-poly").
     pub technology: String,
@@ -61,7 +63,7 @@ pub enum BatteryState {
 }
 
 impl BatteryState {
-    /// Parse from the Linux `/sys/class/power_supply/BAT*/status` string.
+    /// Parse from the Linux `/sys/class/power_supply/<name>/status` string.
     pub fn from_sysfs(s: &str) -> Self {
         match s.trim() {
             "Charging" => Self::Charging,
@@ -143,7 +145,7 @@ mod tests {
             name: "BAT0".to_string(),
             charge_percent: 85.5,
             state: BatteryState::Discharging,
-            power_watts: -15.3,
+            power_watts: 15.3,
             energy_wh: 42.0,
             energy_full_wh: 50.0,
             energy_design_wh: 56.0,
