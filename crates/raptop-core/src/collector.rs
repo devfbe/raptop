@@ -1641,7 +1641,7 @@ fn parse_memory_regions_from_str(content: &str) -> (Vec<MemoryRegion>, Vec<Share
         })
         .collect();
     // Sort by size descending for display
-    memory_regions.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    memory_regions.sort_by_key(|region| std::cmp::Reverse(region.size_bytes));
 
     let mut shared_libraries: Vec<SharedLibrary> = libs
         .into_iter()
@@ -1652,7 +1652,7 @@ fn parse_memory_regions_from_str(content: &str) -> (Vec<MemoryRegion>, Vec<Share
         })
         .collect();
     // Sort by size descending
-    shared_libraries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    shared_libraries.sort_by_key(|lib| std::cmp::Reverse(lib.size_bytes));
 
     (memory_regions, shared_libraries)
 }

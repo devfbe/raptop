@@ -129,7 +129,7 @@ fn render_sensor_section(
 
     // Sort sensors alphabetically
     let mut sorted: Vec<&SensorSnapshot> = sensors.iter().collect();
-    sorted.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    sorted.sort_by_cached_key(|sensor| sensor.label.to_lowercase());
 
     let chunks = Layout::vertical([
         Constraint::Length(1), // Sub-header

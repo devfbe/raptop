@@ -1455,10 +1455,10 @@ impl App {
             }
 
             // ─── Right click on the bottom bar: previous theme ───
-            MouseEventKind::Down(crossterm::event::MouseButton::Right) => {
-                if self.status_area.contains((column, row).into()) {
-                    self.cycle_theme_backward();
-                }
+            MouseEventKind::Down(crossterm::event::MouseButton::Right)
+                if self.status_area.contains((column, row).into()) =>
+            {
+                self.cycle_theme_backward();
             }
 
             _ => {}
@@ -2127,7 +2127,7 @@ impl App {
             .iter()
             .filter(|p| self.shows_process(p))
             .collect();
-        procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        procs.sort_by_key(|p| std::cmp::Reverse(p.memory_bytes));
 
         let header = Row::new(vec!["PID", "Name", "MEM", "MEM%"])
             .style(
