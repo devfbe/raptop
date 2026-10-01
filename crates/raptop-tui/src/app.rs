@@ -20,8 +20,9 @@ use raptop_core::{
     alert::AlertEngine,
     collector::SystemCollector,
     models::{
-        send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation, ContainerDetail,
-        ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection, SystemSnapshot,
+        clamp_refresh_ms, send_signal_to, sort_processes, AppConfig, ConfigError, ConfigLocation,
+        ContainerDetail, ProcessDetail, ProcessSnapshot, ProcessSortField, SortDirection,
+        SystemSnapshot,
     },
 };
 
@@ -259,7 +260,7 @@ impl App {
             show_help: false,
             help_scroll: 0,
             paused: false,
-            refresh_interval: Duration::from_millis(refresh_ms),
+            refresh_interval: Duration::from_millis(clamp_refresh_ms(refresh_ms)),
             should_quit: false,
             suspend_requested: false,
             process_state: process::ProcessTableState::default(),
@@ -987,15 +988,13 @@ impl App {
             // ─── Refresh rate ─────────────────────────────────
             KeyCode::Char('+') | KeyCode::Char('=') => {
                 let ms = self.refresh_interval.as_millis() as u64;
-                if ms > 200 {
-                    self.refresh_interval = Duration::from_millis(ms - 100);
-                }
+                self.refresh_interval =
+                    Duration::from_millis(clamp_refresh_ms(ms.saturating_sub(100)));
             }
             KeyCode::Char('-') => {
                 let ms = self.refresh_interval.as_millis() as u64;
-                if ms < 10_000 {
-                    self.refresh_interval = Duration::from_millis(ms + 100);
-                }
+                self.refresh_interval =
+                    Duration::from_millis(clamp_refresh_ms(ms.saturating_add(100)));
             }
 
             // ─── Pause / Space ────────────────────────────────
@@ -3675,6 +3674,29 @@ mod tests {
         app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
         assert_eq!(app.help_scroll, 0);
+    }
+
+    #[test]
+    fn test_app_new_clamps_zero_refresh_interval() {
+        let app = App::new(ThemeName::Cyberpunk, 0, "/tmp".to_string(), true);
+        assert_eq!(
+            app.refresh_interval,
+            Duration::from_millis(raptop_core::models::REFRESH_MS_MIN)
+        );
+    }
+
+    #[test]
+    fn test_refresh_keys_stay_within_allowed_range() {
+        use raptop_core::models::{REFRESH_MS_MAX, REFRESH_MS_MIN};
+        let mut app = App::new(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        for _ in 0..1000 {
+            app.handle_key(KeyCode::Char('+'), KeyModifiers::NONE);
+        }
+        assert_eq!(app.refresh_interval, Duration::from_millis(REFRESH_MS_MIN));
+        for _ in 0..1000 {
+            app.handle_key(KeyCode::Char('-'), KeyModifiers::NONE);
+        }
+        assert_eq!(app.refresh_interval, Duration::from_millis(REFRESH_MS_MAX));
     }
 
     #[test]

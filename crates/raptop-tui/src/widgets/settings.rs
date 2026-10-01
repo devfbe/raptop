@@ -26,7 +26,9 @@ use ratatui::{
     Frame,
 };
 
-use raptop_core::models::{backup_config_file, AppConfig, ConfigError, ConfigLocation};
+use raptop_core::models::{
+    backup_config_file, AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN,
+};
 
 use crate::theme::{Theme, ThemeName};
 
@@ -400,11 +402,13 @@ impl SettingsState {
         match self.selected_field() {
             SettingsField::RefreshMs => {
                 if let Ok(ms) = value.parse::<u64>() {
-                    if (100..=30_000).contains(&ms) {
+                    if (REFRESH_MS_MIN..=REFRESH_MS_MAX).contains(&ms) {
                         self.config.refresh_ms = ms;
                     } else {
-                        self.status_message =
-                            Some(("Refresh must be 100-30000ms".to_string(), false));
+                        self.status_message = Some((
+                            format!("Refresh must be {REFRESH_MS_MIN}-{REFRESH_MS_MAX}ms"),
+                            false,
+                        ));
                     }
                 } else {
                     self.status_message = Some(("Invalid number".to_string(), false));

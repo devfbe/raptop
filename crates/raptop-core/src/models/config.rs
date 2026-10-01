@@ -10,6 +10,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::BaseDirs;
 
+/// Shortest refresh interval in milliseconds the app accepts.
+///
+/// Anything faster turns raptop itself into the top CPU consumer; zero
+/// would make the event loop spin.
+pub const REFRESH_MS_MIN: u64 = 100;
+
+/// Longest refresh interval in milliseconds the app accepts.
+pub const REFRESH_MS_MAX: u64 = 30_000;
+
+/// Clamp a refresh interval into `REFRESH_MS_MIN..=REFRESH_MS_MAX`.
+///
+/// # Examples
+///
+/// ```
+/// use raptop_core::models::{clamp_refresh_ms, REFRESH_MS_MAX, REFRESH_MS_MIN};
+///
+/// assert_eq!(clamp_refresh_ms(0), REFRESH_MS_MIN);
+/// assert_eq!(clamp_refresh_ms(500), 500);
+/// assert_eq!(clamp_refresh_ms(u64::MAX), REFRESH_MS_MAX);
+/// ```
+pub fn clamp_refresh_ms(ms: u64) -> u64 {
+    ms.clamp(REFRESH_MS_MIN, REFRESH_MS_MAX)
+}
+
 /// ⚙️ Application configuration — persisted to disk.
 ///
 /// # Examples
@@ -27,8 +51,12 @@ pub struct AppConfig {
     #[serde(default = "default_theme")]
     pub theme: String,
 
-    /// Refresh interval in milliseconds.
-    #[serde(default = "default_refresh_ms")]
+    /// Refresh interval in milliseconds, clamped into
+    /// [`REFRESH_MS_MIN`]`..=`[`REFRESH_MS_MAX`] when loaded.
+    #[serde(
+        default = "default_refresh_ms",
+        deserialize_with = "deserialize_refresh_ms"
+    )]
     pub refresh_ms: u64,
 
     /// Default view on startup (1=Dashboard, 2=CPU, ..., 9=Cgroup).
@@ -97,6 +125,18 @@ fn default_theme() -> String {
 }
 fn default_refresh_ms() -> u64 {
     1000
+}
+/// Read `refresh_ms`, clamping it: `0` would spin the event loop.
+fn deserialize_refresh_ms<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let ms = u64::deserialize(deserializer)?;
+    let clamped = clamp_refresh_ms(ms);
+    if clamped != ms {
+        tracing::warn!(refresh_ms = ms, clamped, "refresh_ms out of range, clamped");
+    }
+    Ok(clamped)
 }
 fn default_view() -> u8 {
     1
@@ -448,6 +488,18 @@ mod tests {
         // Defaults for missing fields:
         assert_eq!(cfg.default_view, 1);
         assert!(cfg.mouse_enabled);
+    }
+
+    #[test]
+    fn test_config_refresh_ms_zero_is_clamped_to_minimum() {
+        let cfg: AppConfig = toml::from_str("refresh_ms = 0").expect("parses");
+        assert_eq!(cfg.refresh_ms, REFRESH_MS_MIN);
+    }
+
+    #[test]
+    fn test_config_refresh_ms_huge_is_clamped_to_maximum() {
+        let cfg: AppConfig = toml::from_str("refresh_ms = 99999999").expect("parses");
+        assert_eq!(cfg.refresh_ms, REFRESH_MS_MAX);
     }
 
     #[test]

@@ -35,7 +35,7 @@
 - **System info panel** — Neofetch-style overview (hostname, kernel, uptime, CPU model, GPU)
 - **Alert engine** — 4-tier threshold alerts (Ok, Careful, Warning, Critical) for CPU, memory, and swap
 - **Time-series charts** — CPU history (braille chart), disk I/O and network sparklines
-- **Adjustable refresh rate** — 200ms to 10s, changeable on the fly with `+`/`-`
+- **Adjustable refresh rate** — 100ms to 30s, changeable on the fly with `+`/`-`
 - **Mouse support** — Scroll wheel, click-to-select rows, click status bar to change theme
 - **Pause & resume** — Freeze the display to inspect a snapshot
 - **JSON export** — Export current system snapshot to file (`E`)
@@ -98,7 +98,7 @@ raptop --theme tokyo-night --refresh 2000 --debug
 | Flag | Short | Description | Default |
 |------|-------|-------------|---------|
 | `--theme <name>` | `-t` | Color theme | `cyberpunk` |
-| `--refresh <ms>` | `-r` | Refresh interval in milliseconds | `1000` |
+| `--refresh <ms>` | `-r` | Refresh interval in milliseconds (100–30000) | `1000` |
 | `--debug` | `-d` | Enable debug logging to `/tmp/raptop.log` | `false` |
 
 CLI arguments override values from `~/.config/raptop/config.toml`.

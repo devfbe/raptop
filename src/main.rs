@@ -10,7 +10,7 @@ use anyhow::Result;
 use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
-use raptop_core::models::{AppConfig, ConfigError, ConfigLocation};
+use raptop_core::models::{AppConfig, ConfigError, ConfigLocation, REFRESH_MS_MAX, REFRESH_MS_MIN};
 use raptop_tui::app::App;
 use raptop_tui::terminal;
 use raptop_tui::theme::ThemeName;
@@ -32,8 +32,8 @@ struct Cli {
     #[arg(short, long)]
     theme: Option<String>,
 
-    /// Refresh interval in milliseconds.
-    #[arg(short, long)]
+    /// Refresh interval in milliseconds (100–30000).
+    #[arg(short, long, value_parser = clap::value_parser!(u64).range(REFRESH_MS_MIN..=REFRESH_MS_MAX))]
     refresh: Option<u64>,
 
     /// Enable debug logging (writes to /tmp/raptop.log).
@@ -101,4 +101,25 @@ fn main() -> Result<()> {
     app.apply_config(&config);
     app.set_config_source(location, load_error.as_ref());
     app.run(terminal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cli_rejects_zero_refresh() {
+        assert!(Cli::try_parse_from(["raptop", "--refresh", "0"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_rejects_refresh_above_maximum() {
+        assert!(Cli::try_parse_from(["raptop", "-r", "30001"]).is_err());
+    }
+
+    #[test]
+    fn test_cli_accepts_refresh_in_range() {
+        let cli = Cli::try_parse_from(["raptop", "-r", "100"]).expect("valid");
+        assert_eq!(cli.refresh, Some(100));
+    }
 }
