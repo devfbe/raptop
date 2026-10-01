@@ -238,22 +238,12 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
 
     let cpu_color = theme.cpu_color_for_percent(detail.cpu_percent);
     let cpu_str = format!("{:.1}%", detail.cpu_percent);
-    let mem_str = format_bytes(detail.memory_bytes);
-    let mem_limit_str = if detail.memory_limit_bytes > 0 {
-        format!(
-            "{} / {} ({:.1}%)",
-            format_bytes(detail.memory_bytes),
-            format_bytes(detail.memory_limit_bytes),
-            detail.memory_percent
-        )
-    } else {
-        format!("{} (no limit)", format_bytes(detail.memory_bytes))
-    };
+    let mem_limit_str = memory_text(detail);
     let pids_str = detail.pids.to_string();
-    let net_rx_str = format_bytes(detail.net_rx_bytes);
-    let net_tx_str = format_bytes(detail.net_tx_bytes);
-    let blk_read_str = format_bytes(detail.block_read_bytes);
-    let blk_write_str = format_bytes(detail.block_write_bytes);
+    let net_rx_str = bytes_or_na(detail.net_rx_bytes);
+    let net_tx_str = bytes_or_na(detail.net_tx_bytes);
+    let blk_read_str = bytes_or_na(detail.block_read_bytes);
+    let blk_write_str = bytes_or_na(detail.block_write_bytes);
 
     // CPU text line + gauge bar
     let cpu_text_line = Line::from(vec![
@@ -282,11 +272,11 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
 
     // Memory text line + optional gauge bar
     lines.push(make_kv_line("Memory", &mem_limit_str, theme));
-    if detail.memory_limit_bytes > 0 {
-        let mem_pct = detail.memory_percent as f64 / 100.0;
-        let mem_color = if detail.memory_percent > 85.0 {
+    if let Some(memory_percent) = detail.memory_percent {
+        let mem_pct = memory_percent as f64 / 100.0;
+        let mem_color = if memory_percent > 85.0 {
             theme.alert_critical
-        } else if detail.memory_percent > 60.0 {
+        } else if memory_percent > 60.0 {
             theme.alert_warning
         } else {
             theme.alert_ok
@@ -294,7 +284,7 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
         let mem_gauge = make_gauge_line(
             "Mem",
             mem_pct,
-            &format!("{:.1}%", detail.memory_percent),
+            &format!("{memory_percent:.1}%"),
             mem_color,
             theme,
             inner.width,
@@ -304,8 +294,8 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
 
     // PIDs text line + optional gauge bar
     lines.push(make_kv_line("PIDs", &pids_str, theme));
-    if detail.cgroup_pids_max < u64::MAX && detail.cgroup_pids_max > 0 {
-        let pid_ratio = detail.pids as f64 / detail.cgroup_pids_max as f64;
+    if let Some(pids_max) = pids_gauge_limit(detail) {
+        let pid_ratio = detail.pids as f64 / pids_max as f64;
         let pid_pct = pid_ratio * 100.0;
         let pid_color = if pid_pct > 80.0 {
             theme.alert_critical
@@ -317,7 +307,7 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
         let pid_gauge = make_gauge_line(
             "PIDs",
             pid_ratio,
-            &format!("{}/{}", detail.pids, detail.cgroup_pids_max),
+            &format!("{}/{pids_max}", detail.pids),
             pid_color,
             theme,
             inner.width,
@@ -331,7 +321,6 @@ fn render_resource_usage(frame: &mut Frame, area: Rect, theme: &Theme, detail: &
     lines.push(make_kv_line("Blk Write", &blk_write_str, theme));
 
     // Only render as many lines as fit
-    let _ = mem_str; // used in the formatted mem_limit_str above
     let paragraph = Paragraph::new(lines);
     frame.render_widget(paragraph, inner);
 }
@@ -352,33 +341,13 @@ fn render_cgroup_limits(frame: &mut Frame, area: Rect, theme: &Theme, detail: &C
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mem_max_str = if detail.cgroup_memory_max == u64::MAX {
-        "unlimited".to_string()
-    } else if detail.cgroup_memory_max == 0 {
-        "N/A".to_string()
-    } else {
-        format_bytes(detail.cgroup_memory_max)
-    };
-
-    let mem_current_str = if detail.cgroup_memory_current == 0 {
-        "N/A".to_string()
-    } else {
-        format_bytes(detail.cgroup_memory_current)
-    };
-
-    let pids_max_str = if detail.cgroup_pids_max == u64::MAX {
-        "unlimited".to_string()
-    } else if detail.cgroup_pids_max == 0 {
-        "N/A".to_string()
-    } else {
-        detail.cgroup_pids_max.to_string()
-    };
-
-    let pids_current_str = if detail.cgroup_pids_current == 0 {
-        "N/A".to_string()
-    } else {
-        detail.cgroup_pids_current.to_string()
-    };
+    let found = !detail.cgroup_path.is_empty();
+    let mem_max_str = limit_text(detail.cgroup_memory_max.map(format_bytes), found);
+    let mem_current_str = bytes_or_na(detail.cgroup_memory_current);
+    let pids_max_str = limit_text(detail.cgroup_pids_max.map(|max| max.to_string()), found);
+    let pids_current_str = detail
+        .cgroup_pids_current
+        .map_or_else(|| "N/A".to_string(), |current| current.to_string());
 
     let max_w = inner.width as usize;
     let truncate = |s: &str| truncate_with_ellipsis(s, max_w.saturating_sub(14));
@@ -388,7 +357,11 @@ fn render_cgroup_limits(frame: &mut Frame, area: Rect, theme: &Theme, detail: &C
     let lines = vec![
         make_kv_line("mem.max", &mem_max_str, theme),
         make_kv_line("mem.current", &mem_current_str, theme),
-        make_kv_line("cpu.max", &detail.cgroup_cpu_max, theme),
+        make_kv_line(
+            "cpu.max",
+            detail.cgroup_cpu_max.as_deref().unwrap_or("N/A"),
+            theme,
+        ),
         make_kv_line("pids.max", &pids_max_str, theme),
         make_kv_line("pids.current", &pids_current_str, theme),
         make_kv_line("cgroup path", &cgroup_path_str, theme),
@@ -493,6 +466,39 @@ fn render_process_table(frame: &mut Frame, area: Rect, theme: &Theme, detail: &C
 }
 
 /// Helper: create a labeled key-value line.
+/// "used / limit (n%)" when the container has a memory limit, otherwise
+/// "used (no limit)".
+fn memory_text(detail: &ContainerDetail) -> String {
+    match (detail.memory_limit_bytes, detail.memory_percent) {
+        (Some(limit), Some(percent)) => format!(
+            "{} / {} ({percent:.1}%)",
+            format_bytes(detail.memory_bytes),
+            format_bytes(limit),
+        ),
+        _ => format!("{} (no limit)", format_bytes(detail.memory_bytes)),
+    }
+}
+
+/// The PID limit a gauge is drawn against: only a real, non-zero one.
+fn pids_gauge_limit(detail: &ContainerDetail) -> Option<u64> {
+    detail.cgroup_pids_max.filter(|&max| max > 0)
+}
+
+/// A byte count, or "N/A" when it is not known.
+fn bytes_or_na(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "N/A".to_string(), format_bytes)
+}
+
+/// A cgroup limit: its value, "unlimited" when the cgroup was found but
+/// sets none, "N/A" when the cgroup itself was not found.
+fn limit_text(limit: Option<String>, cgroup_found: bool) -> String {
+    match limit {
+        Some(limit) => limit,
+        None if cgroup_found => "unlimited".to_string(),
+        None => "N/A".to_string(),
+    }
+}
+
 fn make_kv_line<'a>(label: &'a str, value: &'a str, theme: &'a Theme) -> Line<'a> {
     Line::from(vec![
         Span::styled(
@@ -552,19 +558,19 @@ mod tests {
             runtime: ContainerRuntime::Docker,
             cpu_percent: 5.2,
             memory_bytes: 256_000_000,
-            memory_limit_bytes: 512_000_000,
-            memory_percent: 50.0,
+            memory_limit_bytes: Some(512_000_000),
+            memory_percent: Some(50.0),
             pids: 2,
-            cgroup_memory_max: 512_000_000,
-            cgroup_memory_current: 256_000_000,
-            cgroup_cpu_max: "100000 100000".to_string(),
-            cgroup_pids_max: 4096,
-            cgroup_pids_current: 2,
+            cgroup_memory_max: Some(512_000_000),
+            cgroup_memory_current: Some(256_000_000),
+            cgroup_cpu_max: Some("100000 100000".to_string()),
+            cgroup_pids_max: Some(4096),
+            cgroup_pids_current: Some(2),
             cgroup_path: "/system.slice/docker-abc123.scope".to_string(),
-            net_rx_bytes: 1_000_000,
-            net_tx_bytes: 500_000,
-            block_read_bytes: 2_000_000,
-            block_write_bytes: 1_000_000,
+            net_rx_bytes: Some(1_000_000),
+            net_tx_bytes: Some(500_000),
+            block_read_bytes: Some(2_000_000),
+            block_write_bytes: Some(1_000_000),
             processes: vec![
                 ContainerProcess {
                     pid: 1234,
@@ -585,70 +591,30 @@ mod tests {
             ],
         };
 
-        // Test memory display logic
-        let mem_limit_str = if detail.memory_limit_bytes > 0 {
-            format!(
-                "{} / {} ({:.1}%)",
-                format_bytes(detail.memory_bytes),
-                format_bytes(detail.memory_limit_bytes),
-                detail.memory_percent
-            )
-        } else {
-            format!("{} (no limit)", format_bytes(detail.memory_bytes))
-        };
-        assert!(mem_limit_str.contains("/"));
+        let mem_limit_str = memory_text(&detail);
+        assert!(mem_limit_str.contains('/'));
         assert!(mem_limit_str.contains("50.0%"));
-
-        // Test cgroup display logic
-        let mem_max_str = if detail.cgroup_memory_max == u64::MAX {
-            "unlimited".to_string()
-        } else {
-            format_bytes(detail.cgroup_memory_max)
-        };
-        assert!(!mem_max_str.is_empty());
+        assert_eq!(bytes_or_na(detail.net_rx_bytes), format_bytes(1_000_000));
     }
 
     #[test]
     fn test_unlimited_cgroup_display() {
-        let detail = ContainerDetail {
-            cgroup_memory_max: u64::MAX,
-            cgroup_pids_max: u64::MAX,
-            ..Default::default()
-        };
-
-        let mem_max_str = if detail.cgroup_memory_max == u64::MAX {
-            "unlimited".to_string()
-        } else {
-            format_bytes(detail.cgroup_memory_max)
-        };
-        assert_eq!(mem_max_str, "unlimited");
-
-        let pids_max_str = if detail.cgroup_pids_max == u64::MAX {
-            "unlimited".to_string()
-        } else {
-            detail.cgroup_pids_max.to_string()
-        };
-        assert_eq!(pids_max_str, "unlimited");
+        // The cgroup was found and sets no limit.
+        assert_eq!(limit_text(None, true), "unlimited");
+        // No cgroup at all: nothing is known about limits.
+        assert_eq!(limit_text(None, false), "N/A");
+        assert_eq!(limit_text(Some("4096".to_string()), true), "4096");
+        assert_eq!(bytes_or_na(None), "N/A");
     }
 
     #[test]
     fn test_no_limit_memory_display() {
         let detail = ContainerDetail {
             memory_bytes: 256_000_000,
-            memory_limit_bytes: 0,
+            memory_limit_bytes: None,
             ..Default::default()
         };
-
-        let mem_str = if detail.memory_limit_bytes > 0 {
-            format!(
-                "{} / {}",
-                format_bytes(detail.memory_bytes),
-                format_bytes(detail.memory_limit_bytes)
-            )
-        } else {
-            format!("{} (no limit)", format_bytes(detail.memory_bytes))
-        };
-        assert!(mem_str.contains("no limit"));
+        assert!(memory_text(&detail).contains("no limit"));
     }
 
     #[test]
@@ -708,43 +674,13 @@ mod tests {
 
     #[test]
     fn test_pid_gauge_bar_not_rendered_when_unlimited() {
-        // When cgroup_pids_max is u64::MAX the gauge bar should NOT be shown.
-        // We verify the condition that gates rendering.
-        let detail = ContainerDetail {
+        let with_limit = |cgroup_pids_max| ContainerDetail {
             pids: 10,
-            cgroup_pids_max: u64::MAX,
+            cgroup_pids_max,
             ..Default::default()
         };
-        let should_render = detail.cgroup_pids_max < u64::MAX && detail.cgroup_pids_max > 0;
-        assert!(
-            !should_render,
-            "gauge should not render when pids_max is unlimited"
-        );
-
-        // Also verify pids_max == 0 suppresses the gauge
-        let detail_zero = ContainerDetail {
-            pids: 10,
-            cgroup_pids_max: 0,
-            ..Default::default()
-        };
-        let should_render_zero =
-            detail_zero.cgroup_pids_max < u64::MAX && detail_zero.cgroup_pids_max > 0;
-        assert!(
-            !should_render_zero,
-            "gauge should not render when pids_max is 0"
-        );
-
-        // Positive, finite limit should render
-        let detail_limited = ContainerDetail {
-            pids: 10,
-            cgroup_pids_max: 4096,
-            ..Default::default()
-        };
-        let should_render_limited =
-            detail_limited.cgroup_pids_max < u64::MAX && detail_limited.cgroup_pids_max > 0;
-        assert!(
-            should_render_limited,
-            "gauge should render when pids_max is finite and > 0"
-        );
+        assert_eq!(pids_gauge_limit(&with_limit(None)), None);
+        assert_eq!(pids_gauge_limit(&with_limit(Some(0))), None);
+        assert_eq!(pids_gauge_limit(&with_limit(Some(4096))), Some(4096));
     }
 }

@@ -60,47 +60,50 @@ pub struct ContainerDetail {
     /// Total memory usage in bytes (sum of all container processes).
     pub memory_bytes: u64,
 
-    /// Memory limit in bytes (from cgroup `memory.max`, 0 = unlimited).
-    pub memory_limit_bytes: u64,
+    /// Memory limit in bytes (from cgroup `memory.max`, `None` = no limit).
+    pub memory_limit_bytes: Option<u64>,
 
-    /// Memory usage percentage relative to the limit.
-    pub memory_percent: f32,
+    /// Memory usage in percent of the limit, `None` without a limit.
+    pub memory_percent: Option<f32>,
 
     /// Number of PIDs inside the container.
     pub pids: u32,
 
     // ─── Cgroup v2 resource limits ───────────────────────────────
-    /// Cgroup memory.max value (bytes, `u64::MAX` if "max" / unlimited).
-    pub cgroup_memory_max: u64,
+    /// Cgroup memory limit in bytes (`memory.max`; `None` = no limit or
+    /// not readable).
+    pub cgroup_memory_max: Option<u64>,
 
-    /// Cgroup memory.current value (bytes).
-    pub cgroup_memory_current: u64,
+    /// Memory charged to the cgroup in bytes (`memory.current`), if readable.
+    pub cgroup_memory_current: Option<u64>,
 
-    /// Cgroup cpu.max value as a string (e.g., "100000 100000" or "max 100000").
-    pub cgroup_cpu_max: String,
+    /// Cgroup CPU bandwidth limit as `<quota> <period>` (e.g. "100000 100000"
+    /// or "max 100000"), if readable.
+    pub cgroup_cpu_max: Option<String>,
 
-    /// Cgroup pids.max value (`u64::MAX` if "max" / unlimited).
-    pub cgroup_pids_max: u64,
+    /// Cgroup task limit (`pids.max`; `None` = no limit or not readable).
+    pub cgroup_pids_max: Option<u64>,
 
-    /// Cgroup pids.current value.
-    pub cgroup_pids_current: u64,
+    /// Tasks in the cgroup (`pids.current`), if readable.
+    pub cgroup_pids_current: Option<u64>,
 
-    /// The raw cgroup path for this container.
+    /// The container's cgroup path, empty if it could not be found.
     pub cgroup_path: String,
 
     // ─── Network I/O ─────────────────────────────────────────────
-    /// Total network RX bytes.
-    pub net_rx_bytes: u64,
+    /// Bytes received on the container's network namespace (`None` when
+    /// unknown or on the host network).
+    pub net_rx_bytes: Option<u64>,
 
-    /// Total network TX bytes.
-    pub net_tx_bytes: u64,
+    /// Bytes sent on the container's network namespace.
+    pub net_tx_bytes: Option<u64>,
 
     // ─── Block I/O ───────────────────────────────────────────────
-    /// Total block read bytes.
-    pub block_read_bytes: u64,
+    /// Bytes the container's cgroup read from block devices, if known.
+    pub block_read_bytes: Option<u64>,
 
-    /// Total block write bytes.
-    pub block_write_bytes: u64,
+    /// Bytes the container's cgroup wrote to block devices, if known.
+    pub block_write_bytes: Option<u64>,
 
     // ─── Per-process breakdown ───────────────────────────────────
     /// Individual processes running inside this container.
@@ -180,19 +183,19 @@ mod tests {
             runtime: ContainerRuntime::Docker,
             cpu_percent: 5.2,
             memory_bytes: 256_000_000,
-            memory_limit_bytes: 512_000_000,
-            memory_percent: 50.0,
+            memory_limit_bytes: Some(512_000_000),
+            memory_percent: Some(50.0),
             pids: 4,
-            cgroup_memory_max: 512_000_000,
-            cgroup_memory_current: 256_000_000,
-            cgroup_cpu_max: "100000 100000".to_string(),
-            cgroup_pids_max: 4096,
-            cgroup_pids_current: 4,
+            cgroup_memory_max: Some(512_000_000),
+            cgroup_memory_current: Some(256_000_000),
+            cgroup_cpu_max: Some("100000 100000".to_string()),
+            cgroup_pids_max: Some(4096),
+            cgroup_pids_current: Some(4),
             cgroup_path: "/system.slice/docker-abc123.scope".to_string(),
-            net_rx_bytes: 1_000_000,
-            net_tx_bytes: 500_000,
-            block_read_bytes: 2_000_000,
-            block_write_bytes: 1_000_000,
+            net_rx_bytes: Some(1_000_000),
+            net_tx_bytes: Some(500_000),
+            block_read_bytes: Some(2_000_000),
+            block_write_bytes: Some(1_000_000),
             processes: vec![
                 ContainerProcess {
                     pid: 1234,

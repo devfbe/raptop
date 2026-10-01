@@ -12,6 +12,8 @@ use crate::models::{
 };
 use crate::sanitize::{sanitize_display, sanitize_string};
 
+use super::cgroup::{self, CgroupPaths};
+
 /// How long container metadata is trusted before the sockets are asked
 /// again — names stay, but state and status move on.
 const METADATA_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -82,27 +84,69 @@ impl MetadataCache {
     }
 }
 
+/// Where the cgroup file systems are mounted.
+const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+
 /// Keeps what container detection learns across refreshes.
 pub(super) struct ContainerTracker {
     /// Docker API socket, tried before the Podman sockets.
     docker_socket: PathBuf,
     /// Container names and images from the runtimes' API sockets.
     meta_cache: MetadataCache,
+    /// Where procfs is mounted (`/proc`).
+    proc_root: PathBuf,
+    /// Where the cgroup file systems are mounted (`/sys/fs/cgroup`).
+    cgroup_root: PathBuf,
 }
 
 /// Cached metadata for a container obtained from the Docker/Podman socket API.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct ContainerMeta {
     name: String,
     image: String,
+    /// `State`, e.g. `running` or `paused`.
+    state: String,
+    /// `Status`, e.g. `Up 3 hours`.
+    status: String,
+    /// `Created`, as a Unix timestamp.
+    created: Option<i64>,
+}
+
+impl ContainerMeta {
+    /// Fill in what the API knows about `container`.
+    fn apply_to(&self, container: &mut Container) {
+        if !self.name.is_empty() {
+            container.name.clone_from(&self.name);
+        }
+        if !self.image.is_empty() {
+            container.image.clone_from(&self.image);
+        }
+        if !self.state.is_empty() {
+            container.state = ContainerState::from_docker_status(&self.state);
+        }
+        if !self.status.is_empty() {
+            container.status.clone_from(&self.status);
+        }
+        container.created = self
+            .created
+            .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0));
+    }
 }
 
 impl ContainerTracker {
     /// A tracker that asks [`DEFAULT_DOCKER_SOCKET`] for metadata.
     pub(super) fn new() -> Self {
+        Self::with_roots(PathBuf::from("/proc"), PathBuf::from(CGROUP_ROOT))
+    }
+
+    /// A tracker reading procfs at `proc_root` and the cgroup file systems
+    /// at `cgroup_root` (for tests).
+    fn with_roots(proc_root: PathBuf, cgroup_root: PathBuf) -> Self {
         Self {
             docker_socket: PathBuf::from(DEFAULT_DOCKER_SOCKET),
             meta_cache: MetadataCache::default(),
+            proc_root,
+            cgroup_root,
         }
     }
 
@@ -120,11 +164,28 @@ impl ContainerTracker {
         }
     }
 
+    /// The containers `processes` run in, with their usage added up, their
+    /// cgroup's limits and I/O, and what the runtimes' API sockets say.
     pub(super) fn collect(&mut self, processes: &[ProcessSnapshot]) -> Vec<Container> {
+        let proc_root = &self.proc_root;
         let mut container_map = aggregate_usage(processes, |proc| {
-            let content = std::fs::read_to_string(format!("/proc/{}/cgroup", proc.pid)).ok()?;
-            container_of_cgroup_file(&content)
+            let content =
+                std::fs::read_to_string(proc_root.join(format!("{}/cgroup", proc.pid))).ok()?;
+            Membership::of_cgroup_file(&content)
         });
+
+        for (container, cgroups) in container_map.values_mut() {
+            let stats = cgroup::read_stats(&self.cgroup_root, cgroups);
+            container.memory_limit_bytes = stats.memory_limit;
+            container.block_read_bytes = stats.io_read_bytes;
+            container.block_write_bytes = stats.io_write_bytes;
+            let net = container
+                .process_pids
+                .first()
+                .and_then(|&pid| cgroup::read_net_totals(&self.proc_root, pid));
+            container.net_rx_bytes = net.map(|(rx, _)| rx);
+            container.net_tx_bytes = net.map(|(_, tx)| tx);
+        }
 
         // Enrich with metadata from Docker/Podman socket API.
         if !container_map.is_empty() {
@@ -139,31 +200,54 @@ impl ContainerTracker {
                     query_container_metadata_from_socket(&sockets)
                 });
 
-            for container in container_map.values_mut() {
+            for (container, _) in container_map.values_mut() {
                 if let Some(meta) = self.meta_cache.get(&container.id) {
-                    if !meta.name.is_empty() {
-                        container.name.clone_from(&meta.name);
-                    }
-                    if !meta.image.is_empty() {
-                        container.image.clone_from(&meta.image);
-                    }
+                    meta.apply_to(container);
                 }
             }
         }
 
-        let mut containers: Vec<Container> = container_map.into_values().collect();
+        let mut containers: Vec<Container> = container_map
+            .into_values()
+            .map(|(container, _)| container)
+            .collect();
         containers.sort_by(|a, b| a.name.cmp(&b.name));
         containers
     }
 }
 
-/// Add up the usage of `processes` per container. `container_of` tells which
-/// container (ID and runtime) a process runs in, if any.
+/// The container a process runs in, and where its cgroup is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Membership {
+    id: String,
+    runtime: ContainerRuntime,
+    cgroups: CgroupPaths,
+}
+
+impl Membership {
+    /// The container a `/proc/<pid>/cgroup` file places its process in: the
+    /// first cgroup line whose path names one.
+    fn of_cgroup_file(content: &str) -> Option<Self> {
+        let (id, runtime) = content.lines().find_map(|line| {
+            let (_, path) = line.split_once(':')?.1.split_once(':')?;
+            extract_container_id(path)
+        })?;
+        Some(Self {
+            id,
+            runtime,
+            cgroups: CgroupPaths::parse(content),
+        })
+    }
+}
+
+/// Add up the usage of `processes` per container, keyed by container ID.
+/// `container_of` tells which container a process runs in, if any; each
+/// container keeps the cgroup paths of its first process.
 fn aggregate_usage(
     processes: &[ProcessSnapshot],
-    mut container_of: impl FnMut(&ProcessSnapshot) -> Option<(String, ContainerRuntime)>,
-) -> HashMap<String, Container> {
-    let mut container_map: HashMap<String, Container> = HashMap::new();
+    mut container_of: impl FnMut(&ProcessSnapshot) -> Option<Membership>,
+) -> HashMap<String, (Container, CgroupPaths)> {
+    let mut container_map: HashMap<String, (Container, CgroupPaths)> = HashMap::new();
 
     for proc in processes {
         // /proc lists every thread like a process, each with the whole
@@ -172,14 +256,18 @@ fn aggregate_usage(
         if proc.is_kernel_thread || proc.is_thread() {
             continue;
         }
-        let Some((id, runtime)) = container_of(proc) else {
+        let Some(Membership {
+            id,
+            runtime,
+            cgroups,
+        }) = container_of(proc)
+        else {
             continue;
         };
 
-        let entry = container_map.entry(id.clone()).or_insert_with(|| {
+        let (entry, _) = container_map.entry(id.clone()).or_insert_with(|| {
             let short_id = id.get(..12).unwrap_or(&id).to_string();
-
-            Container {
+            let container = Container {
                 id: id.clone(),
                 short_id: short_id.clone(),
                 name: short_id,
@@ -188,7 +276,8 @@ fn aggregate_usage(
                 status: "Running".to_string(),
                 runtime,
                 ..Default::default()
-            }
+            };
+            (container, cgroups)
         });
 
         entry.cpu_percent += proc.cpu_percent;
@@ -198,15 +287,6 @@ fn aggregate_usage(
     }
 
     container_map
-}
-
-/// The container a `/proc/<pid>/cgroup` file places its process in: the
-/// first cgroup line whose path names one.
-fn container_of_cgroup_file(content: &str) -> Option<(String, ContainerRuntime)> {
-    content.lines().find_map(|line| {
-        let (_, path) = line.split_once(':')?.1.split_once(':')?;
-        extract_container_id(path)
-    })
 }
 
 /// Prefixes container runtimes give the cgroup of a container, as
@@ -255,21 +335,33 @@ fn is_container_id(id: &str) -> bool {
 
 /// Collect detailed information for a single container.
 ///
-/// Looks up the container by ID in the current snapshot, then reads
-/// cgroup v2 resource controllers (memory.max, memory.current,
-/// cpu.max, pids.max, pids.current) and gathers per-process
-/// breakdowns for all PIDs in the container.
-///
-/// Falls back gracefully with default/zero values when cgroup files
-/// are unavailable.
+/// Looks up the container by ID in `containers`, reads its cgroup's
+/// limits and counters (memory, CPU, PIDs, block I/O — v2 or v1) and lists
+/// its processes. Whatever cannot be read is left `None`.
 pub(super) fn collect_container_detail(
     container_id: &str,
     containers: &[Container],
     processes: &[ProcessSnapshot],
 ) -> ContainerDetail {
-    // Find the container in the current snapshot
-    let container = containers.iter().find(|c| c.id == container_id);
-    let Some(container) = container else {
+    container_detail_at(
+        Path::new("/proc"),
+        Path::new(CGROUP_ROOT),
+        container_id,
+        containers,
+        processes,
+    )
+}
+
+/// [`collect_container_detail`] with procfs at `proc_root` and the cgroup
+/// file systems at `cgroup_root`.
+fn container_detail_at(
+    proc_root: &Path,
+    cgroup_root: &Path,
+    container_id: &str,
+    containers: &[Container],
+    processes: &[ProcessSnapshot],
+) -> ContainerDetail {
+    let Some(container) = containers.iter().find(|c| c.id == container_id) else {
         return ContainerDetail {
             id: container_id.to_string(),
             // `get` instead of indexing: the ID comes from the caller
@@ -281,15 +373,21 @@ pub(super) fn collect_container_detail(
         };
     };
 
-    // ─── Discover the cgroup path for this container ────────
-    let cgroup_path = find_container_cgroup_path(container_id, &container.process_pids);
+    // The cgroup of the first process that can still be looked at.
+    let cgroups = container.process_pids.iter().find_map(|pid| {
+        let content = std::fs::read_to_string(proc_root.join(format!("{pid}/cgroup"))).ok()?;
+        Some(CgroupPaths::parse(&content))
+    });
+    let stats = cgroups
+        .as_ref()
+        .map(|cgroups| cgroup::read_stats(cgroup_root, cgroups))
+        .unwrap_or_default();
+    let cgroup_path = cgroups
+        .as_ref()
+        .and_then(CgroupPaths::display_path)
+        .map(|path| sanitize_display(path).into_owned())
+        .unwrap_or_default();
 
-    // ─── Read cgroup v2 resource limits ─────────────────────
-    let (cgroup_memory_max, cgroup_memory_current) = read_cgroup_memory(&cgroup_path);
-    let cgroup_cpu_max = read_cgroup_cpu_max(&cgroup_path);
-    let (cgroup_pids_max, cgroup_pids_current) = read_cgroup_pids(&cgroup_path);
-
-    // ─── Build per-process list ─────────────────────────────
     let container_processes: Vec<ContainerProcess> = container
         .process_pids
         .iter()
@@ -308,12 +406,6 @@ pub(super) fn collect_container_detail(
         })
         .collect();
 
-    let mem_pct = if container.memory_limit_bytes > 0 {
-        container.memory_bytes as f64 / container.memory_limit_bytes as f64 * 100.0
-    } else {
-        0.0
-    };
-
     ContainerDetail {
         id: container.id.clone(),
         short_id: container.short_id.clone(),
@@ -325,102 +417,20 @@ pub(super) fn collect_container_detail(
         cpu_percent: container.cpu_percent,
         memory_bytes: container.memory_bytes,
         memory_limit_bytes: container.memory_limit_bytes,
-        memory_percent: mem_pct as f32,
+        memory_percent: container.memory_percent(),
         pids: container.pids,
-        cgroup_memory_max,
-        cgroup_memory_current,
-        cgroup_cpu_max,
-        cgroup_pids_max,
-        cgroup_pids_current,
-        cgroup_path: sanitize_string(cgroup_path),
+        cgroup_memory_max: stats.memory_limit,
+        cgroup_memory_current: stats.memory_current,
+        cgroup_cpu_max: stats.cpu_max.map(sanitize_string),
+        cgroup_pids_max: stats.pids_limit,
+        cgroup_pids_current: stats.pids_current,
+        cgroup_path,
         net_rx_bytes: container.net_rx_bytes,
         net_tx_bytes: container.net_tx_bytes,
         block_read_bytes: container.block_read_bytes,
         block_write_bytes: container.block_write_bytes,
         processes: container_processes,
     }
-}
-
-/// Find the cgroup path for a container by scanning its processes.
-///
-/// Reads `/proc/PID/cgroup` for the first available PID and extracts
-/// the cgroup v2 unified path (hierarchy 0).
-fn find_container_cgroup_path(container_id: &str, pids: &[u32]) -> String {
-    for &pid in pids {
-        let cgroup_file = format!("/proc/{pid}/cgroup");
-        let Ok(content) = std::fs::read_to_string(&cgroup_file) else {
-            continue;
-        };
-        for line in content.lines() {
-            let parts: Vec<&str> = line.splitn(3, ':').collect();
-            if parts.len() == 3 && parts[0] == "0" {
-                // cgroup v2 unified hierarchy
-                return parts[2].to_string();
-            }
-        }
-    }
-    // Fallback: construct a plausible path
-    format!("/system.slice/docker-{container_id}.scope")
-}
-
-/// Read cgroup v2 memory limits and current usage.
-///
-/// Returns `(memory_max_bytes, memory_current_bytes)`.
-/// `memory_max` is `u64::MAX` when set to "max" (unlimited).
-fn read_cgroup_memory(cgroup_path: &str) -> (u64, u64) {
-    let base = format!("/sys/fs/cgroup{cgroup_path}");
-
-    let memory_max = std::fs::read_to_string(format!("{base}/memory.max"))
-        .map(|s| {
-            let trimmed = s.trim();
-            if trimmed == "max" {
-                u64::MAX
-            } else {
-                trimmed.parse::<u64>().unwrap_or(0)
-            }
-        })
-        .unwrap_or(0);
-
-    let memory_current = std::fs::read_to_string(format!("{base}/memory.current"))
-        .map(|s| s.trim().parse::<u64>().unwrap_or(0))
-        .unwrap_or(0);
-
-    (memory_max, memory_current)
-}
-
-/// Read cgroup v2 CPU max quota.
-///
-/// Returns the raw content of `cpu.max` (e.g., "100000 100000" or "max 100000").
-fn read_cgroup_cpu_max(cgroup_path: &str) -> String {
-    let base = format!("/sys/fs/cgroup{cgroup_path}");
-    std::fs::read_to_string(format!("{base}/cpu.max"))
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "N/A".to_string())
-}
-
-/// Read cgroup v2 PIDs limit and current count.
-///
-/// Returns `(pids_max, pids_current)`.
-/// `pids_max` is `u64::MAX` when set to "max" (unlimited).
-fn read_cgroup_pids(cgroup_path: &str) -> (u64, u64) {
-    let base = format!("/sys/fs/cgroup{cgroup_path}");
-
-    let pids_max = std::fs::read_to_string(format!("{base}/pids.max"))
-        .map(|s| {
-            let trimmed = s.trim();
-            if trimmed == "max" {
-                u64::MAX
-            } else {
-                trimmed.parse::<u64>().unwrap_or(0)
-            }
-        })
-        .unwrap_or(0);
-
-    let pids_current = std::fs::read_to_string(format!("{base}/pids.current"))
-        .map(|s| s.trim().parse::<u64>().unwrap_or(0))
-        .unwrap_or(0);
-
-    (pids_max, pids_current)
 }
 
 /// Docker API socket used unless the config names another one.
@@ -560,11 +570,22 @@ fn parse_container_json(body: &str) -> std::io::Result<HashMap<String, Container
             .unwrap_or_default()
             .trim_start_matches('/');
 
+        let text = |key: &str| {
+            let value = container
+                .get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            sanitize_display(value).into_owned()
+        };
         map.insert(
             id,
             ContainerMeta {
                 name: sanitize_display(name).into_owned(),
                 image: sanitize_display(image).into_owned(),
+                state: text("State"),
+                status: text("Status"),
+                // Docker sends seconds; Podman's compat API does too.
+                created: container.get("Created").and_then(|v| v.as_i64()),
             },
         );
     }
@@ -596,24 +617,111 @@ mod tests {
             process(101, 100, 1_000_000),
             process(102, 100, 1_000_000),
         ];
-        let containers =
-            aggregate_usage(&processes, |_| Some((id.clone(), ContainerRuntime::Docker)));
+        let containers = aggregate_usage(&processes, |_| {
+            Some(Membership {
+                id: id.clone(),
+                runtime: ContainerRuntime::Docker,
+                cgroups: CgroupPaths::default(),
+            })
+        });
 
-        let container = &containers[&id];
+        let (container, _) = &containers[&id];
         assert_eq!(container.memory_bytes, 1_000_000);
         assert_eq!(container.pids, 1);
         assert_eq!(container.process_pids, vec![100]);
     }
 
     #[test]
+    fn test_collect_fills_limits_and_io_from_the_cgroup() {
+        let id = "c".repeat(64);
+        let proc_root = tempfile::tempdir().unwrap();
+        let cgroup_root = tempfile::tempdir().unwrap();
+        let scope = format!("system.slice/docker-{id}.scope");
+        let write = |path: std::path::PathBuf, content: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        };
+        write(
+            proc_root.path().join("42/cgroup"),
+            &format!("0::/{scope}\n"),
+        );
+        write(
+            proc_root.path().join("42/net/dev"),
+            "h1\nh2\n  eth0: 100 1 0 0 0 0 0 0 200 2 0 0 0 0 0 0\n",
+        );
+        std::fs::create_dir_all(proc_root.path().join("42/ns")).unwrap();
+        std::os::unix::fs::symlink("net:[2]", proc_root.path().join("42/ns/net")).unwrap();
+        std::fs::create_dir_all(proc_root.path().join("self/ns")).unwrap();
+        std::os::unix::fs::symlink("net:[1]", proc_root.path().join("self/ns/net")).unwrap();
+        write(cgroup_root.path().join("cgroup.controllers"), "memory io\n");
+        write(
+            cgroup_root.path().join(&scope).join("memory.max"),
+            "1000000\n",
+        );
+        write(
+            cgroup_root.path().join(&scope).join("io.stat"),
+            "8:0 rbytes=5 wbytes=7\n",
+        );
+
+        let mut tracker = ContainerTracker::with_roots(
+            proc_root.path().to_path_buf(),
+            cgroup_root.path().to_path_buf(),
+        );
+        // No API socket in the test: do not ask the real ones.
+        tracker.set_docker_socket(proc_root.path().join("no.sock"));
+        tracker.meta_cache.last_query = Some(std::time::Instant::now());
+        tracker.meta_cache.unknown.insert(id.clone());
+        let containers = tracker.collect(&[process(42, 42, 250_000)]);
+
+        let container = &containers[0];
+        assert_eq!(container.memory_limit_bytes, Some(1_000_000));
+        assert_eq!(container.memory_percent(), Some(25.0));
+        assert_eq!(container.block_read_bytes, Some(5));
+        assert_eq!(container.block_write_bytes, Some(7));
+        assert_eq!(container.net_rx_bytes, Some(100));
+        assert_eq!(container.net_tx_bytes, Some(200));
+
+        let detail = container_detail_at(
+            proc_root.path(),
+            cgroup_root.path(),
+            &id,
+            &containers,
+            &[process(42, 42, 250_000)],
+        );
+        assert_eq!(detail.memory_percent, Some(25.0));
+        assert_eq!(detail.cgroup_memory_max, Some(1_000_000));
+        assert_eq!(detail.cgroup_pids_max, None);
+        assert_eq!(detail.cgroup_path, format!("/{scope}"));
+        assert_eq!(detail.net_rx_bytes, Some(100));
+    }
+
+    #[test]
+    fn test_container_detail_without_a_readable_cgroup_has_no_path() {
+        let id = "d".repeat(64);
+        let empty = tempfile::tempdir().unwrap();
+        let containers = [Container {
+            id: id.clone(),
+            process_pids: vec![42],
+            ..Default::default()
+        }];
+        let detail = container_detail_at(empty.path(), empty.path(), &id, &containers, &[]);
+        // No guessed docker scope path for a container we could not look at.
+        assert!(detail.cgroup_path.is_empty());
+        assert_eq!(detail.cgroup_memory_max, None);
+    }
+
+    #[test]
     fn test_container_of_cgroup_file_reads_the_unified_line() {
         let id = "b".repeat(64);
         let content = format!("0::/system.slice/docker-{id}.scope\n");
+        let membership = Membership::of_cgroup_file(&content).expect("in a container");
+        assert_eq!(membership.id, id);
+        assert_eq!(membership.runtime, ContainerRuntime::Docker);
         assert_eq!(
-            container_of_cgroup_file(&content),
-            Some((id, ContainerRuntime::Docker))
+            membership.cgroups.unified,
+            Some(format!("/system.slice/docker-{id}.scope"))
         );
-        assert_eq!(container_of_cgroup_file("0::/user.slice\n"), None);
+        assert_eq!(Membership::of_cgroup_file("0::/user.slice\n"), None);
     }
 
     #[test]
@@ -728,7 +836,7 @@ mod tests {
     fn meta(name: &str) -> ContainerMeta {
         ContainerMeta {
             name: name.to_string(),
-            image: String::new(),
+            ..Default::default()
         }
     }
 
@@ -920,6 +1028,20 @@ mod tests {
             .unwrap();
         assert_eq!(nginx.name, "my-nginx"); // Leading / stripped
         assert_eq!(nginx.image, "nginx:latest");
+    }
+
+    #[test]
+    fn test_container_meta_fills_state_status_and_created() {
+        let body = r#"[{"Id": "aa", "Image": "nginx", "Names": ["/web"], "State": "paused", "Status": "Up 3 hours (Paused)", "Created": 1700000000}]"#;
+        let map = parse_container_json(body).unwrap();
+        let mut container = Container::default();
+        map["aa"].apply_to(&mut container);
+        assert_eq!(container.state, ContainerState::Paused);
+        assert_eq!(container.status, "Up 3 hours (Paused)");
+        assert_eq!(
+            container.created.map(|created| created.timestamp()),
+            Some(1_700_000_000)
+        );
     }
 
     #[test]

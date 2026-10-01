@@ -13,11 +13,11 @@ expression: output
 ║╭ Resource Usage ───────────────────────────────╮╭ Cgroup v2 Limits ─────────────────────────────╮║
 ║│         CPU │ 0.0%                            ││     mem.max │ N/A                             │║
 ║│         CPU │ [░░░░░░░░░░░░░░░░░░░░░░░░░] 0.0%││ mem.current │ N/A                             │║
-║│      Memory │ 0 B (no limit)                  ││     cpu.max │                                 │║
+║│      Memory │ 0 B (no limit)                  ││     cpu.max │ N/A                             │║
 ║│        PIDs │ 0                               ││    pids.max │ N/A                             │║
-║│      Net RX │ 0 B                             ││pids.current │ N/A                             │║
-║│      Net TX │ 0 B                             ││ cgroup path │                                 │║
-║│    Blk Read │ 0 B                             ││                                               │║
+║│      Net RX │ N/A                             ││pids.current │ N/A                             │║
+║│      Net TX │ N/A                             ││ cgroup path │                                 │║
+║│    Blk Read │ N/A                             ││                                               │║
 ║╰───────────────────────────────────────────────╯╰───────────────────────────────────────────────╯║
 ║╭ Processes (0) ─────────────────────────────────────────────────────────────────────────────────╮║
 ║│No process data available                                                                       │║

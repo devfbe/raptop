@@ -12,6 +12,7 @@
 //! CPU usage specifically needs two consecutive refreshes with a delay between
 //! them to compute meaningful values. The collector handles this transparently.
 
+mod cgroup;
 mod containers;
 
 use std::collections::VecDeque;
@@ -1580,13 +1581,9 @@ impl SystemCollector {
 
     /// Collect detailed information for a single container.
     ///
-    /// Looks up the container by ID in the current snapshot, then reads
-    /// cgroup v2 resource controllers (memory.max, memory.current,
-    /// cpu.max, pids.max, pids.current) and gathers per-process
-    /// breakdowns for all PIDs in the container.
-    ///
-    /// Falls back gracefully with default/zero values when cgroup files
-    /// are unavailable.
+    /// Looks up the container by ID in `containers`, reads its cgroup's
+    /// limits and counters (memory, CPU, PIDs — v2 or v1) and lists its
+    /// processes. Whatever cannot be read is left `None`.
     pub fn collect_container_detail(
         &self,
         container_id: &str,

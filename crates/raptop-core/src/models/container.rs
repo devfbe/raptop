@@ -71,8 +71,9 @@ pub struct Container {
     pub state: ContainerState,
     /// Container status string (e.g., "Up 3 hours", "Exited (0) 5 minutes ago").
     pub status: String,
-    /// Container creation timestamp.
-    pub created: String,
+    /// When the container was created, as reported by the runtime's API.
+    #[serde(default)]
+    pub created: Option<chrono::DateTime<chrono::Utc>>,
     /// Container runtime (Docker, Podman, Unknown).
     pub runtime: ContainerRuntime,
 
@@ -81,16 +82,18 @@ pub struct Container {
     pub cpu_percent: f32,
     /// Memory usage in bytes.
     pub memory_bytes: u64,
-    /// Memory limit in bytes (0 = unlimited).
-    pub memory_limit_bytes: u64,
-    /// Network RX bytes.
-    pub net_rx_bytes: u64,
-    /// Network TX bytes.
-    pub net_tx_bytes: u64,
-    /// Block I/O read bytes.
-    pub block_read_bytes: u64,
-    /// Block I/O write bytes.
-    pub block_write_bytes: u64,
+    /// Memory limit of the container's cgroup in bytes (`None` = no limit,
+    /// or not readable).
+    pub memory_limit_bytes: Option<u64>,
+    /// Bytes received on the container's own network namespace (`None` when
+    /// unknown, or when the container uses the host network).
+    pub net_rx_bytes: Option<u64>,
+    /// Bytes sent on the container's own network namespace.
+    pub net_tx_bytes: Option<u64>,
+    /// Bytes the container's cgroup read from block devices (`None` = unknown).
+    pub block_read_bytes: Option<u64>,
+    /// Bytes the container's cgroup wrote to block devices.
+    pub block_write_bytes: Option<u64>,
     /// Number of PIDs inside the container.
     pub pids: u32,
 
@@ -102,13 +105,30 @@ pub struct Container {
 pub type DockerContainer = Container;
 
 impl Container {
-    /// Memory usage percentage relative to the limit.
-    pub fn memory_percent(&self) -> f32 {
-        if self.memory_limit_bytes == 0 {
-            return 0.0;
-        }
-        (self.memory_bytes as f64 / self.memory_limit_bytes as f64 * 100.0) as f32
+    /// Memory usage in percent of the limit, `None` without a limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use raptop_core::models::Container;
+    ///
+    /// let limited = Container {
+    ///     memory_bytes: 256,
+    ///     memory_limit_bytes: Some(1024),
+    ///     ..Default::default()
+    /// };
+    /// assert_eq!(limited.memory_percent(), Some(25.0));
+    /// assert_eq!(Container::default().memory_percent(), None);
+    /// ```
+    pub fn memory_percent(&self) -> Option<f32> {
+        memory_percent(self.memory_bytes, self.memory_limit_bytes)
     }
+}
+
+/// `used` in percent of `limit`, `None` without a (non-zero) limit.
+pub(crate) fn memory_percent(used: u64, limit: Option<u64>) -> Option<f32> {
+    let limit = limit.filter(|&limit| limit > 0)?;
+    Some((used as f64 / limit as f64 * 100.0) as f32)
 }
 
 /// 🏃 Container runtime state.
@@ -196,20 +216,20 @@ mod tests {
     fn test_container_memory_percent() {
         let c = Container {
             memory_bytes: 500_000_000,
-            memory_limit_bytes: 1_000_000_000,
+            memory_limit_bytes: Some(1_000_000_000),
             ..Default::default()
         };
-        assert!((c.memory_percent() - 50.0).abs() < 0.1);
+        assert!((c.memory_percent().expect("has a limit") - 50.0).abs() < 0.1);
     }
 
     #[test]
     fn test_container_memory_percent_no_limit() {
         let c = Container {
             memory_bytes: 500_000_000,
-            memory_limit_bytes: 0,
+            memory_limit_bytes: None,
             ..Default::default()
         };
-        assert_eq!(c.memory_percent(), 0.0);
+        assert_eq!(c.memory_percent(), None);
     }
 
     #[test]
@@ -272,7 +292,7 @@ mod tests {
             runtime: ContainerRuntime::Docker,
             cpu_percent: 2.5,
             memory_bytes: 128_000_000,
-            memory_limit_bytes: 512_000_000,
+            memory_limit_bytes: Some(512_000_000),
             pids: 4,
             ..Default::default()
         };

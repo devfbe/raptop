@@ -297,11 +297,10 @@ fn container_cell(c: &Container, column: usize, width: u16, theme: &Theme) -> Ce
                 .add_modifier(Modifier::BOLD),
         ),
         6 => Cell::from(format_bytes(c.memory_bytes)).style(Style::default().fg(theme.mem_used)),
-        7 => Cell::from(if c.memory_limit_bytes > 0 {
-            format!("{:.1}%", c.memory_percent())
-        } else {
-            "\u{2014}".to_string()
-        })
+        7 => Cell::from(c.memory_percent().map_or_else(
+            || "\u{2014}".to_string(),
+            |percent| format!("{percent:.1}%"),
+        ))
         .style(Style::default().fg(theme.fg_dim)),
         _ => Cell::from(c.pids.to_string()).style(Style::default().fg(theme.fg)),
     }
