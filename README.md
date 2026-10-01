@@ -19,6 +19,8 @@ raptop puts CPU, memory, disks, network, processes, connections, containers,
 sensors and cgroups into one keyboard- and mouse-driven dashboard, with a
 detail view for each.
 
+![raptop cycling through its dashboards, the CPU, memory, disk, network, process, hardware health and system views, three themes and the help overlay](docs/demo/raptop.gif)
+
 > **Linux only.** raptop reads `/proc`, `/sys` and the cgroup v2 hierarchy;
 > it does not build for other operating systems.
 
@@ -33,7 +35,7 @@ detail view for each.
   graphs, clock speeds and thermal throttling
 - **Memory** — used, cached, buffers, swap and zram, and the biggest memory
   consumers
-- **Disks** — usage as `df` reports it (reserved blocks count as used), inodes,
+- **Disks** — usage as `df` reports it (blocks reserved for root count as neither used nor available), inodes,
   and per-disk read/write rates with a history chart. Network file systems
   (NFS, CIFS, …) are left out, so a hung server cannot stall the collector
 - **Network** — per-interface rates and totals with RX/TX graphs; a

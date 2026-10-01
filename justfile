@@ -103,6 +103,11 @@ expand MODULE:
 bench:
     cargo run --release -p raptop-core --example refresh_bench
 
+# Re-record docs/demo/raptop.gif (needs vhs, bubblewrap and python3, e.g.
+# `nix shell nixpkgs#vhs nixpkgs#bubblewrap nixpkgs#python3`)
+demo: release
+    vhs docs/demo/demo.tape
+
 # Write the man page and shell completions to target/assets
 assets:
     mkdir -p target/assets/completions

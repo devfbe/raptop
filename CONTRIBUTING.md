@@ -88,6 +88,15 @@ your machine:
 cargo run --release -p raptop-core --example refresh_bench
 ```
 
+## Demo recording
+
+`docs/demo/raptop.gif` in the README is recorded with [VHS](https://github.com/charmbracelet/vhs)
+from `docs/demo/demo.tape`: `just demo` (needs `vhs`, `bubblewrap` and
+`python3`). raptop runs in a bubblewrap sandbox (`docs/demo/sandbox.sh`) with
+its own PID namespace, a neutral hostname and user and an empty home, so the
+recording shows a small demo workload instead of your own processes. Hardware
+data (CPU, sensors, disks, network interfaces) still comes from your machine.
+
 ## Code style
 
 - `rustfmt` (2024 style edition) and clippy without warnings.
