@@ -1,0 +1,10 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🎮  Intel iGPU card1 · i915 ────────────────────╮
+│Busy  █░░░░░░░░░░░░░░░░░░░░░░░░░░░          4.2%│
+│Clock ████████░░░░░░░░░░░░░░░░░░░░  350/1300 MHz│
+│Temp  82°C  CPU package                         │
+│✓ not throttled                                 │
+╰────────────────────────────────────────────────╯

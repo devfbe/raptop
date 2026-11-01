@@ -18,16 +18,17 @@ use ratatui::{Terminal, backend::TestBackend};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, LoadAverage, MemoryMapEntry, MemoryRegion,
-    MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot,
-    ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine, PsiResource,
-    PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuDriver, GpuSnapshot, GpuTemperature,
+    GpuTemperatureSource, GpuThrottle, GpuThrottleReason, LoadAverage, MemoryMapEntry,
+    MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
+    NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine,
+    PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
     widgets::{
-        cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
-        memory, network, process, process_detail, process_tree, sensor, signal_dialog,
+        cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, header, health,
+        help, memory, network, process, process_detail, process_tree, sensor, signal_dialog,
         system_detail,
     },
 };
@@ -1918,4 +1919,98 @@ fn snapshot_container_detail_exited_podman() {
     });
 
     insta::assert_snapshot!("container_detail_exited_podman", output);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  GPU Widget
+// ═══════════════════════════════════════════════════════════════════════
+
+/// An Alder Lake iGPU at a third of its clock, running hot but unthrottled.
+fn integrated_gpu() -> GpuSnapshot {
+    GpuSnapshot {
+        card: "card1".into(),
+        driver: GpuDriver::I915,
+        integrated: true,
+        busy_percent: Some(36.6),
+        frequency_mhz: Some(450),
+        requested_frequency_mhz: Some(500),
+        max_frequency_mhz: Some(1300),
+        throttle: Some(GpuThrottle::default()),
+        temperature: Some(GpuTemperature {
+            celsius: 82.0,
+            source: GpuTemperatureSource::CpuPackage,
+        }),
+    }
+}
+
+#[test]
+fn snapshot_gpu_integrated_not_throttled() {
+    let theme = Theme::cyberpunk();
+    let gpus = [integrated_gpu()];
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+    });
+    insta::assert_snapshot!("gpu_integrated_not_throttled", output);
+}
+
+#[test]
+fn snapshot_gpu_discrete_throttled_with_reasons() {
+    let theme = Theme::cyberpunk();
+    let gpus = [GpuSnapshot {
+        card: "card0".into(),
+        driver: GpuDriver::Xe,
+        integrated: false,
+        busy_percent: Some(99.0),
+        frequency_mhz: Some(2100),
+        requested_frequency_mhz: Some(2850),
+        max_frequency_mhz: Some(2850),
+        throttle: Some(GpuThrottle {
+            active: true,
+            reasons: vec![GpuThrottleReason::Pl1, GpuThrottleReason::Thermal],
+        }),
+        temperature: Some(GpuTemperature {
+            celsius: 91.0,
+            source: GpuTemperatureSource::Gpu,
+        }),
+    }];
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+    });
+    insta::assert_snapshot!("gpu_discrete_throttled_with_reasons", output);
+}
+
+#[test]
+fn snapshot_gpu_first_refresh_without_readings() {
+    let theme = Theme::cyberpunk();
+    let gpus = [GpuSnapshot {
+        card: "card0".into(),
+        integrated: true,
+        ..GpuSnapshot::default()
+    }];
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+    });
+    insta::assert_snapshot!("gpu_first_refresh_without_readings", output);
+}
+
+/// Between frames an idle iGPU sleeps (RC6) and reads 0 MHz; the panel
+/// shows the clock it runs at when awake.
+#[test]
+fn snapshot_gpu_asleep_between_frames() {
+    let theme = Theme::cyberpunk();
+    let gpus = [GpuSnapshot {
+        frequency_mhz: Some(0),
+        requested_frequency_mhz: Some(350),
+        busy_percent: Some(4.2),
+        ..integrated_gpu()
+    }];
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+    });
+    insta::assert_snapshot!("gpu_asleep_between_frames", output);
+}
+
+#[test]
+fn snapshot_gpu_none_takes_no_space() {
+    assert_eq!(gpu::panel_height(&[]), 0);
 }

@@ -32,7 +32,7 @@ use crate::collector_thread::{CollectorThread, Done, Job, run_job};
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::table_layout::contains_ignore_case;
 use crate::widgets::{
-    cgroup_explorer, connections, container_detail, cpu, disk, docker, header, health, help,
+    cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, header, health, help,
     memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
     system_detail,
 };
@@ -1831,6 +1831,7 @@ impl App {
         let left_rows = Layout::vertical([
             Constraint::Min(6), // CPU — takes remaining space
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
+            Constraint::Length(gpu::panel_height(&self.snapshot.gpus)), // GPU — none without an Intel GPU
             Constraint::Length(sensor_height), // Sensors — adaptive to sensor count
         ])
         .split(body_cols[0]);
@@ -1851,9 +1852,11 @@ impl App {
 
         memory::render_memory(frame, left_rows[1], &self.theme, &self.snapshot.memory);
 
+        gpu::render_gpus(frame, left_rows[2], &self.theme, &self.snapshot.gpus);
+
         sensor::render_sensors(
             frame,
-            left_rows[2],
+            left_rows[3],
             &self.theme,
             &self.snapshot.sensors,
             &self.snapshot.cpu,
@@ -1920,7 +1923,7 @@ impl App {
     /// ```text
     /// ┌─ CPU bars ──────┬─ CPU line charts ─┐
     /// ├─ Process table (full width) ────────┤
-    /// ├─ Memory ────────┬─ Disks ──────────┤
+    /// ├─ Memory (+ GPU) ┬─ Disks ──────────┤
     /// ├─ Sensors ───────┬─ Network ────────┤
     /// └─────────────────┴──────────────────┘
     /// ```
@@ -1936,7 +1939,8 @@ impl App {
         let sensor_height = list_panel_height(sensor_count, body.height / 5);
         let net_height = list_panel_height(net_count, body.height / 5);
         // Memory+Sensors left, Disks+Network right — align rows
-        let top_bottom_height = mem_height.max(disk_height);
+        let gpu_height = gpu::panel_height(&self.snapshot.gpus); // stacked below memory
+        let top_bottom_height = (mem_height + gpu_height).max(disk_height);
         let bot_bottom_height = sensor_height.max(net_height);
 
         let body_rows = Layout::vertical([
@@ -2028,7 +2032,10 @@ impl App {
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(body_rows[2]);
 
-        memory::render_memory(frame, row3_cols[0], &self.theme, &self.snapshot.memory);
+        let memory_gpu = Layout::vertical([Constraint::Min(0), Constraint::Length(gpu_height)])
+            .split(row3_cols[0]);
+        memory::render_memory(frame, memory_gpu[0], &self.theme, &self.snapshot.memory);
+        gpu::render_gpus(frame, memory_gpu[1], &self.theme, &self.snapshot.gpus);
 
         self.disk_area = row3_cols[1];
         disk::render_disks(
@@ -4694,6 +4701,46 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(120, 40);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|f| app.draw(f)).unwrap();
+    }
+
+    /// Render the app once and return the whole screen as text.
+    fn screen_text(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| app.draw(f)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn test_dashboards_show_the_gpu_panel_only_with_an_intel_gpu() {
+        for view in [View::Dashboard, View::Dashboard2] {
+            let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+            app.set_view(view);
+            assert!(
+                !screen_text(&mut app, 140, 50).contains("Intel iGPU"),
+                "{view:?} without a GPU"
+            );
+
+            app.apply_snapshot(SystemSnapshot {
+                gpus: vec![raptop_core::models::GpuSnapshot {
+                    card: "card1".into(),
+                    integrated: true,
+                    ..Default::default()
+                }],
+                ..fixture_snapshot()
+            });
+            let screen = screen_text(&mut app, 140, 50);
+            assert!(screen.contains("Intel iGPU"), "{view:?} with a GPU");
+            assert!(screen.contains("Memory"), "{view:?} still shows memory");
+        }
     }
 
     #[test]

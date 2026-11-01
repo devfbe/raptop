@@ -1,0 +1,10 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: output
+---
+╭ 🎮  Intel dGPU card0 · xe  ⚠ THROTTLED ─────────╮
+│Busy  ████████████████████████████         99.0%│
+│Clock █████████████████████░░░░░░░ 2100/2850 MHz│
+│Temp  91°C                                      │
+│⚠ throttled: PL1, thermal                       │
+╰────────────────────────────────────────────────╯
