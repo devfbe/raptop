@@ -5,6 +5,16 @@ All notable changes to raptop are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Intel GPU panel on both dashboards, shown only when an `i915` or `xe` GPU is
+  present: busy share (from RC6 / idle residency), actual and maximum clock,
+  temperature (the CPU package's for integrated graphics) and whether the clock
+  is throttled, with the reasons the firmware reports (PL1, PL2, PL4, PROCHOT,
+  thermal, …).
+
 ## [0.1.0] - 2026-10-01
 
 The first public release.
@@ -95,4 +105,5 @@ Fixes made while preparing the release:
   drops the unsound `lru` 0.12 (RUSTSEC-2026-0002, RUSTSEC-2026-0253) and the
   unmaintained `paste` (RUSTSEC-2024-0436).
 
+[Unreleased]: https://github.com/devfbe/raptop/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/devfbe/raptop/releases/tag/v0.1.0

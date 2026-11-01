@@ -57,6 +57,9 @@ detail view for each.
   limits and the container's processes
 - **Hardware health** — temperatures with the matching core clock, batteries
   (charge, power, health, time remaining), fans and pressure stall information
+- **Intel GPU** — on machines with Intel graphics (`i915` or `xe`), a dashboard
+  panel with how busy the GPU is, its clock, its temperature and whether — and
+  why (power limit, thermal, …) — its clock is being throttled
 - **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process
   counts
 - **Alerts** — CPU, memory and swap usage are rated Ok, Careful, Warning or
@@ -326,7 +329,7 @@ raptop/
     ├── raptop-core/       # data collection and models — no UI dependencies
     │   └── src/
     │       ├── collector.rs, collector/   # SystemCollector: /proc, /sys, cgroups,
-    │       │                              # containers, disks, sensors, topology
+    │       │                              # containers, disks, GPUs, sensors, topology
     │       ├── models/    # SystemSnapshot and everything in it, config, signals
     │       ├── history.rs # ring buffers of recent values for the graphs
     │       ├── alert.rs   # threshold alerts
