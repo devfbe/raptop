@@ -16,6 +16,7 @@ mod battery;
 mod cgroup;
 mod containers;
 mod disks;
+mod gpu;
 mod sensors;
 mod topology;
 
@@ -29,6 +30,7 @@ use crate::sanitize::{sanitize_display, sanitize_string};
 use containers::ContainerTracker;
 pub use containers::DEFAULT_DOCKER_SOCKET;
 use disks::DiskTracker;
+use gpu::GpuTracker;
 use sensors::SensorTracker;
 
 use crate::models::{
@@ -47,6 +49,9 @@ const HWMON_ROOT: &str = "/sys/class/hwmon";
 
 /// Where the kernel lists power supplies.
 const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
+
+/// Where the kernel lists DRM (graphics) devices.
+const DRM_ROOT: &str = "/sys/class/drm";
 
 /// 🔬 The main system data collector.
 ///
@@ -68,6 +73,8 @@ pub struct SystemCollector {
     disks: DiskTracker,
     /// Temperature sensors and their highest readings.
     sensors: SensorTracker,
+    /// Intel GPUs and their previous idle readings.
+    gpus: GpuTracker,
     /// User names by UID, for the process list.
     users: UserNames,
 
@@ -116,6 +123,7 @@ impl SystemCollector {
             networks,
             disks: DiskTracker::default(),
             sensors: SensorTracker::default(),
+            gpus: GpuTracker::default(),
             users,
             system_info: None,
             cpu_topology: None,
@@ -165,6 +173,10 @@ impl SystemCollector {
             Vec::new()
         };
         let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
+        let mut gpus = self
+            .gpus
+            .collect(std::path::Path::new(DRM_ROOT), std::time::Instant::now());
+        gpu::add_package_temperature(&mut gpus, &sensors);
         let fans = Self::collect_fans();
         let containers = self.containers.collect(&processes);
         let load_average = self.collect_load_average();
@@ -190,6 +202,7 @@ impl SystemCollector {
             fans,
             connections,
             batteries,
+            gpus,
             containers,
             load_average,
             uptime_secs,

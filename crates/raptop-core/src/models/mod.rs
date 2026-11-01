@@ -25,6 +25,7 @@ mod container;
 mod container_detail;
 mod cpu;
 mod disk;
+mod gpu;
 mod memory;
 mod network;
 mod pressure;
@@ -47,6 +48,9 @@ pub use cpu::{
     CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot, CpuTopology, ThrottleSnapshot,
 };
 pub use disk::{DiskKind, DiskSnapshot};
+pub use gpu::{
+    GpuDriver, GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason,
+};
 pub use memory::MemorySnapshot;
 pub use network::NetworkSnapshot;
 pub use pressure::{PsiLine, PsiResource, PsiSnapshot};
@@ -109,6 +113,10 @@ pub struct SystemSnapshot {
     /// 🔋 Battery / power supply snapshots (empty on desktops).
     pub batteries: Vec<BatterySnapshot>,
 
+    /// 🎮 Intel GPUs (`i915` / `xe`); empty without one.
+    #[serde(default)]
+    pub gpus: Vec<GpuSnapshot>,
+
     /// 🐳 Containers detected on the system (Docker + Podman).
     pub containers: Vec<Container>,
 
@@ -141,6 +149,7 @@ impl Default for SystemSnapshot {
             fans: Vec::new(),
             connections: Vec::new(),
             batteries: Vec::new(),
+            gpus: Vec::new(),
             containers: Vec::new(),
             load_average: LoadAverage::default(),
             uptime_secs: 0,
