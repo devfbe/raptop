@@ -1,0 +1,12 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_panel(&gpus, Some(8))"
+---
+╭ 🎮  Intel iGPU card1 · i915 ────────────────────╮
+│Busy  ██████████░░░░░░░░░░░░░░░░░░         36.6%│
+│Clock 450 MHz · 82°C                            │
+╰────────────────────────────────────────────────╯
+╭ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia╮
+│Busy  ████████████████████████░░░░         87.0%│
+│VRAM 3.0/8.0 GiB · 71°C                         │
+╰────────────────────────────────────────────────╯

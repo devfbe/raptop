@@ -18,11 +18,11 @@ use ratatui::{Terminal, backend::TestBackend};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuSnapshot, GpuTemperature,
-    GpuTemperatureSource, GpuThrottle, GpuThrottleReason, LoadAverage, MemoryMapEntry,
-    MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
-    NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine,
-    PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuPcieLink, GpuPowerState, GpuSnapshot,
+    GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason, GpuVendor, LoadAverage,
+    MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
+    NetState, NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState,
+    PsiLine, PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
@@ -1994,6 +1994,134 @@ fn snapshot_gpu_first_refresh_without_readings() {
         gpu::render_gpus(frame, frame.area(), &theme, &gpus);
     });
     insta::assert_snapshot!("gpu_first_refresh_without_readings", output);
+}
+
+/// The dev machine's eGPU: an RTX 2080 SUPER rendering, with fan and power
+/// draw the card does not report.
+fn nvidia_gpu() -> GpuSnapshot {
+    GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        name: Some("NVIDIA GeForce RTX 2080 SUPER".into()),
+        card: Some("card0".into()),
+        pci_slot: Some("0000:56:00.0".into()),
+        busy_percent: Some(87.0),
+        vram_used_bytes: Some(3 * 1024 * 1024 * 1024),
+        vram_total_bytes: Some(8 * 1024 * 1024 * 1024),
+        graphics_mhz: Some(1995),
+        graphics_max_mhz: Some(2130),
+        power_watts: Some(212.4),
+        power_limit_watts: Some(250.0),
+        fan_percent: Some(64),
+        temperature: Some(GpuTemperature {
+            celsius: 71.0,
+            source: GpuTemperatureSource::Gpu,
+        }),
+        pcie: Some(GpuPcieLink {
+            generation: Some(3),
+            width: Some(4),
+            max_generation: Some(3),
+            max_width: Some(16),
+        }),
+        throttle: Some(GpuThrottle::default()),
+        ..GpuSnapshot::default()
+    }
+}
+
+/// Render `gpus` 50 columns wide into `height` rows (their full height if
+/// `None`).
+fn render_gpu_panel(gpus: &[GpuSnapshot], height: Option<u16>) -> String {
+    let theme = Theme::cyberpunk();
+    let height = height.unwrap_or_else(|| gpu::panel_height(gpus));
+    render_to_string(50, height, |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, gpus);
+    })
+}
+
+#[test]
+fn snapshot_gpu_nvidia_full() {
+    insta::assert_snapshot!("gpu_nvidia_full", render_gpu_panel(&[nvidia_gpu()], None));
+}
+
+#[test]
+fn snapshot_gpu_nvidia_fan_and_power_missing() {
+    let gpus = [GpuSnapshot {
+        fan_percent: None,
+        power_watts: None,
+        throttle: Some(GpuThrottle {
+            active: true,
+            reasons: vec![GpuThrottleReason::SwPowerCap, GpuThrottleReason::HwThermal],
+        }),
+        ..nvidia_gpu()
+    }];
+    insta::assert_snapshot!(
+        "gpu_nvidia_fan_and_power_missing",
+        render_gpu_panel(&gpus, None)
+    );
+}
+
+#[test]
+fn snapshot_gpu_amd_discrete() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Amd,
+        driver: "amdgpu".into(),
+        card: Some("card1".into()),
+        busy_percent: Some(37.0),
+        vram_used_bytes: Some(2 * 1024 * 1024 * 1024),
+        vram_total_bytes: Some(16 * 1024 * 1024 * 1024),
+        graphics_mhz: Some(1800),
+        graphics_max_mhz: Some(2500),
+        power_watts: Some(120.5),
+        power_limit_watts: Some(220.0),
+        fan_rpm: Some(1450),
+        temperature: Some(GpuTemperature {
+            celsius: 54.0,
+            source: GpuTemperatureSource::Gpu,
+        }),
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_amd_discrete", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_suspended() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        card: Some("card0".into()),
+        power_state: GpuPowerState::Suspended,
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_suspended", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_nvml_unavailable() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        card: Some("card0".into()),
+        nvml_unavailable: true,
+        pcie: Some(GpuPcieLink {
+            generation: Some(1),
+            width: Some(4),
+            ..GpuPcieLink::default()
+        }),
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_nvml_unavailable", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_two_gpus_compact() {
+    let gpus = [integrated_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!("gpu_two_gpus_compact", render_gpu_panel(&gpus, Some(8)));
+}
+
+#[test]
+fn snapshot_gpu_four_gpus_title_only() {
+    let gpus = [integrated_gpu(), nvidia_gpu(), nvidia_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!("gpu_four_gpus_title_only", render_gpu_panel(&gpus, Some(4)));
 }
 
 /// Between frames an idle iGPU sleeps (RC6) and reads 0 MHz; the panel

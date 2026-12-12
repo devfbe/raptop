@@ -1,0 +1,8 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_panel(&gpus, Some(4))"
+---
+ 🎮  Intel iGPU card1 · i915
+ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia
+ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia
+ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia

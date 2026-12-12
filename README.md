@@ -57,9 +57,11 @@ detail view for each.
   limits and the container's processes
 - **Hardware health** — temperatures with the matching core clock, batteries
   (charge, power, health, time remaining), fans and pressure stall information
-- **Intel GPU** — on machines with Intel graphics (`i915` or `xe`), a dashboard
-  panel with how busy the GPU is, its clock, its temperature and whether — and
-  why (power limit, thermal, …) — its clock is being throttled
+- **GPUs** — Intel (`i915`, `xe`), AMD (`amdgpu`) and NVIDIA (through NVML,
+  loaded at runtime): a dashboard panel per GPU with how busy it is, its video
+  memory, clock, temperature, power and fan, and whether — and why (power
+  limit, thermal, …) — its clock is being throttled. A GPU powered down to save
+  energy is left asleep, not woken to be read
 - **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process
   counts
 - **Alerts** — CPU, memory and swap usage are rated Ok, Careful, Warning or

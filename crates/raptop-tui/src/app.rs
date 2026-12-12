@@ -1831,7 +1831,7 @@ impl App {
         let left_rows = Layout::vertical([
             Constraint::Min(6), // CPU — takes remaining space
             Constraint::Length(memory::panel_height(&self.snapshot.memory)), // Memory — grows with swap/zram
-            Constraint::Length(gpu::panel_height(&self.snapshot.gpus)), // GPU — none without an Intel GPU
+            Constraint::Length(gpu::panel_height(&self.snapshot.gpus)), // GPUs — shrink when short of room, none without a GPU
             Constraint::Length(sensor_height), // Sensors — adaptive to sensor count
         ])
         .split(body_cols[0]);
@@ -4720,7 +4720,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dashboards_show_the_gpu_panel_only_with_an_intel_gpu() {
+    fn test_dashboards_show_the_gpu_panel_only_with_a_gpu() {
         for view in [View::Dashboard, View::Dashboard2] {
             let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.set_view(view);
