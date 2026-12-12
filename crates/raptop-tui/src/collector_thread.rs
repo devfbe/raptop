@@ -21,10 +21,14 @@ use crate::widgets::cgroup_explorer::{CgroupNode, read_cgroup_tree};
 /// Work for the collector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Job {
-    /// Take a snapshot; list the network connections if `connections`.
+    /// Take a snapshot; list the network connections if `connections`,
+    /// take the slow GPU readings if `gpu_details`.
     Snapshot {
         /// Whether the snapshot should list the network connections.
         connections: bool,
+        /// Whether the snapshot should have the GPU readings that take
+        /// long (NVIDIA PCIe throughput).
+        gpu_details: bool,
     },
     /// Read the cgroup tree under the cgroup2 mount `root`.
     CgroupTree {
@@ -56,8 +60,12 @@ enum Command {
 /// Carry out `job` with `collector`.
 pub(crate) fn run_job(collector: &mut SystemCollector, job: Job) -> Done {
     match job {
-        Job::Snapshot { connections } => {
+        Job::Snapshot {
+            connections,
+            gpu_details,
+        } => {
             collector.set_collect_connections(connections);
+            collector.set_collect_gpu_details(gpu_details);
             Done::Snapshot(Box::new(collector.refresh()))
         }
         Job::CgroupTree { root } => Done::CgroupTree {
@@ -182,10 +190,16 @@ mod tests {
     #[test]
     fn test_collector_thread_delivers_snapshots() {
         let mut thread = CollectorThread::spawn(SystemCollector::new()).expect("spawn");
-        assert!(thread.submit(Job::Snapshot { connections: false }));
+        assert!(thread.submit(Job::Snapshot {
+            connections: false,
+            gpu_details: false,
+        }));
         assert!(thread.is_busy());
         // One snapshot at a time: a second request waits for the first.
-        assert!(!thread.submit(Job::Snapshot { connections: false }));
+        assert!(!thread.submit(Job::Snapshot {
+            connections: false,
+            gpu_details: false,
+        }));
 
         let Done::Snapshot(snapshot) = wait_for(&mut thread) else {
             panic!("expected a snapshot");
@@ -196,7 +210,10 @@ mod tests {
             "connections were not asked for"
         );
         assert!(!thread.is_busy());
-        assert!(thread.submit(Job::Snapshot { connections: true }));
+        assert!(thread.submit(Job::Snapshot {
+            connections: true,
+            gpu_details: false,
+        }));
     }
 
     #[test]

@@ -4,27 +4,36 @@
 //! draws, filled from one [`SystemSnapshot`] after another.
 //!
 //! Series of things that come and go — network interfaces (every container
-//! adds a veth), mounts — are dropped once they have not been seen for
-//! [`History::FORGET_AFTER`] snapshots, so the buffers do not grow without
-//! bound on a busy host.
+//! adds a veth), mounts, GPUs (an eGPU is unplugged) — are dropped once they
+//! have not been seen for [`History::FORGET_AFTER`] snapshots, so the
+//! buffers do not grow without bound on a busy host.
 
 use std::collections::VecDeque;
 
-use crate::models::SystemSnapshot;
+use crate::models::{GpuSnapshot, SystemSnapshot};
 
 /// Per-key series, e.g. one per network interface.
-#[derive(Debug, Clone, Default)]
-struct KeyedSeries {
+#[derive(Debug, Clone)]
+struct KeyedSeries<T> {
     /// `(key, values)`, in the order the keys first appeared.
-    series: Vec<(String, VecDeque<u64>)>,
+    series: Vec<(String, VecDeque<T>)>,
     /// When each key was last seen, by snapshot number (same order).
     last_seen: Vec<u64>,
 }
 
-impl KeyedSeries {
+impl<T> Default for KeyedSeries<T> {
+    fn default() -> Self {
+        Self {
+            series: Vec::new(),
+            last_seen: Vec::new(),
+        }
+    }
+}
+
+impl<T> KeyedSeries<T> {
     /// Append `value` to the series of `key`, unless snapshot `tick`
     /// already added one to it (two entries sharing a key).
-    fn push(&mut self, key: &str, value: u64, tick: u64, depth: usize) {
+    fn push(&mut self, key: &str, value: T, tick: u64, depth: usize) {
         match self.series.iter().position(|(name, _)| name == key) {
             Some(index) => {
                 if self.last_seen[index] == tick {
@@ -42,6 +51,14 @@ impl KeyedSeries {
         }
     }
 
+    /// The series of `key`.
+    fn get(&self, key: &str) -> Option<&VecDeque<T>> {
+        self.series
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, values)| values)
+    }
+
     /// Drop the series not seen since snapshot `oldest_kept`.
     fn forget_before(&mut self, oldest_kept: u64) {
         let mut index = 0;
@@ -52,6 +69,43 @@ impl KeyedSeries {
             } else {
                 index += 1;
             }
+        }
+    }
+}
+
+/// 🎮 One GPU's readings at one snapshot, for its charts. All `None` while
+/// the GPU sleeps, so a chart shows a gap rather than a made-up zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GpuSample {
+    /// How busy the GPU was, in percent.
+    pub busy: Option<f32>,
+    /// Video memory in use, in percent of the total.
+    pub vram_percent: Option<f32>,
+    /// Temperature in °C.
+    pub temperature: Option<f32>,
+    /// Power draw in watts.
+    pub power_watts: Option<f32>,
+    /// Graphics clock in MHz, while awake ([`GpuSnapshot::awake_mhz`]).
+    pub graphics_mhz: Option<f32>,
+}
+
+impl GpuSample {
+    /// The sample of `gpu`'s readings.
+    pub fn of(gpu: &GpuSnapshot) -> Self {
+        if gpu.is_asleep() {
+            return Self::default();
+        }
+        Self {
+            busy: gpu.busy_percent,
+            vram_percent: match (gpu.vram_used_bytes, gpu.vram_total_bytes) {
+                (Some(used), Some(total)) if total > 0 => {
+                    Some((used as f64 * 100.0 / total as f64) as f32)
+                }
+                _ => None,
+            },
+            temperature: gpu.temperature.map(|temperature| temperature.celsius),
+            power_watts: gpu.power_watts,
+            graphics_mhz: gpu.awake_mhz().map(|mhz| mhz as f32),
         }
     }
 }
@@ -89,14 +143,15 @@ pub struct History {
     idle: VecDeque<f32>,
     iowait: VecDeque<f32>,
     steal: VecDeque<f32>,
-    net_rx: KeyedSeries,
-    net_tx: KeyedSeries,
-    disk_read: KeyedSeries,
-    disk_write: KeyedSeries,
+    net_rx: KeyedSeries<u64>,
+    net_tx: KeyedSeries<u64>,
+    disk_read: KeyedSeries<u64>,
+    disk_write: KeyedSeries<u64>,
+    gpus: KeyedSeries<GpuSample>,
 }
 
 impl History {
-    /// How many snapshots a network interface or mount may be missing
+    /// How many snapshots a network interface, mount or GPU may be missing
     /// before its series is dropped.
     pub const FORGET_AFTER: u64 = 30;
 
@@ -115,6 +170,7 @@ impl History {
             net_tx: KeyedSeries::default(),
             disk_read: KeyedSeries::default(),
             disk_write: KeyedSeries::default(),
+            gpus: KeyedSeries::default(),
         }
     }
 
@@ -149,6 +205,11 @@ impl History {
                 .push(mount, disk.write_bytes_per_sec, tick, depth);
         }
 
+        for gpu in &snapshot.gpus {
+            self.gpus
+                .push(gpu.history_key(), GpuSample::of(gpu), tick, depth);
+        }
+
         let oldest_kept = tick.saturating_sub(Self::FORGET_AFTER);
         for series in [
             &mut self.net_rx,
@@ -158,6 +219,7 @@ impl History {
         ] {
             series.forget_before(oldest_kept);
         }
+        self.gpus.forget_before(oldest_kept);
     }
 
     /// Overall CPU usage in percent.
@@ -209,12 +271,44 @@ impl History {
     pub fn disk_write(&self) -> &[(String, VecDeque<u64>)] {
         &self.disk_write.series
     }
+
+    /// The samples of the GPU with [`GpuSnapshot::history_key`] `key`,
+    /// oldest first.
+    pub fn gpu(&self, key: &str) -> Option<&VecDeque<GpuSample>> {
+        self.gpus.get(key)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{DiskSnapshot, NetworkSnapshot};
+    use crate::models::{
+        DiskSnapshot, GpuPowerState, GpuSnapshot, GpuTemperature, GpuTemperatureSource,
+        NetworkSnapshot,
+    };
+
+    fn gpu(slot: &str, busy: f32) -> GpuSnapshot {
+        GpuSnapshot {
+            pci_slot: Some(slot.to_string()),
+            busy_percent: Some(busy),
+            vram_used_bytes: Some(2),
+            vram_total_bytes: Some(8),
+            temperature: Some(GpuTemperature {
+                celsius: 61.0,
+                source: GpuTemperatureSource::Gpu,
+            }),
+            power_watts: Some(120.0),
+            graphics_mhz: Some(1800),
+            ..GpuSnapshot::default()
+        }
+    }
+
+    fn with_gpus(gpus: Vec<GpuSnapshot>) -> SystemSnapshot {
+        SystemSnapshot {
+            gpus,
+            ..Default::default()
+        }
+    }
 
     fn with_interfaces(names: &[&str]) -> SystemSnapshot {
         SystemSnapshot {
@@ -257,6 +351,52 @@ mod tests {
         history.record(&with_interfaces(&["eth0"]));
         assert_eq!(names(history.net_rx()), vec!["eth0"]);
         assert_eq!(names(history.net_tx()), vec!["eth0"]);
+    }
+
+    #[test]
+    fn test_gpu_history_records_a_sample_per_snapshot() {
+        let mut history = History::new(300);
+        history.record(&with_gpus(vec![gpu("0000:01:00.0", 10.0)]));
+        history.record(&with_gpus(vec![gpu("0000:01:00.0", 90.0)]));
+        let samples = history.gpu("0000:01:00.0").expect("series");
+        assert_eq!(samples.len(), 2);
+        let last = samples.back().expect("sample");
+        assert_eq!(last.busy, Some(90.0));
+        assert_eq!(last.vram_percent, Some(25.0));
+        assert_eq!(last.temperature, Some(61.0));
+        assert_eq!(last.power_watts, Some(120.0));
+        assert_eq!(last.graphics_mhz, Some(1800.0));
+    }
+
+    #[test]
+    fn test_gpu_history_takes_the_requested_clock_when_caught_in_rc6() {
+        // An idle Intel iGPU naps between frames and reads 0 MHz; the
+        // clock it runs at while awake is the requested one.
+        let mut napping = gpu("0000:00:02.0", 3.0);
+        napping.graphics_mhz = Some(0);
+        napping.requested_mhz = Some(500);
+        assert_eq!(GpuSample::of(&napping).graphics_mhz, Some(500.0));
+    }
+
+    #[test]
+    fn test_gpu_history_records_a_gap_while_asleep() {
+        let mut history = History::new(300);
+        let mut asleep = gpu("0000:01:00.0", 10.0);
+        asleep.power_state = GpuPowerState::Suspended;
+        history.record(&with_gpus(vec![asleep]));
+        let samples = history.gpu("0000:01:00.0").expect("series");
+        assert_eq!(samples.back(), Some(&GpuSample::default()));
+    }
+
+    #[test]
+    fn test_gpu_history_forgets_gpus_that_are_gone() {
+        let mut history = History::new(300);
+        history.record(&with_gpus(vec![gpu("a", 1.0), gpu("b", 1.0)]));
+        for _ in 0..=History::FORGET_AFTER {
+            history.record(&with_gpus(vec![gpu("a", 1.0)]));
+        }
+        assert!(history.gpu("a").is_some());
+        assert!(history.gpu("b").is_none());
     }
 
     #[test]

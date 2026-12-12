@@ -1,0 +1,9 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_view(&[], 60, 5)"
+---
+╭ 🎮  GPUs ─────────────────────────────────────────────────╮
+│No GPU found (Intel i915/xe, AMD amdgpu or NVIDIA).       │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯

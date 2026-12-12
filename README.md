@@ -57,9 +57,15 @@ detail view for each.
   limits and the container's processes
 - **Hardware health** — temperatures with the matching core clock, batteries
   (charge, power, health, time remaining), fans and pressure stall information
-- **Intel GPU** — on machines with Intel graphics (`i915` or `xe`), a dashboard
-  panel with how busy the GPU is, its clock, its temperature and whether — and
-  why (power limit, thermal, …) — its clock is being throttled
+- **GPUs** — Intel (`i915`, `xe`), AMD (`amdgpu`) and NVIDIA (through NVML,
+  loaded at runtime): a dashboard panel per GPU with how busy it is (now and
+  as a sparkline), its video memory, clock, temperature, power and fan, and
+  whether — and why (power limit, thermal, …) — its clock is being throttled.
+  The GPU view (`g`) gives each GPU its own panel with charts of load, video
+  memory, temperature, power and clock, every reading and the processes
+  using it. A GPU powered down to save
+  energy is left asleep, not woken to be read, and an idle one that may power
+  down is read only every 30 refreshes, so raptop does not keep it awake
 - **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process
   counts
 - **Alerts** — CPU, memory and swap usage are rated Ok, Careful, Warning or
@@ -86,13 +92,19 @@ detail view for each.
 
 ### Release binaries
 
-Every [release](https://github.com/devfbe/raptop/releases) has fully static
-binaries for x86_64 and aarch64 Linux, with the man page and shell completions:
+Every [release](https://github.com/devfbe/raptop/releases) has binaries for
+x86_64 and aarch64 Linux, with the man page and shell completions, in two
+flavours:
+
+- `…-linux-musl` — fully static, runs on any Linux. It cannot load NVIDIA's
+  management library, so NVIDIA GPUs show no readings.
+- `…-linux-gnu` — linked against glibc 2.35 or newer; shows NVIDIA GPUs.
+  Take this one if you have an NVIDIA GPU.
 
 ```bash
-sha256sum -c raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz.sha256
-tar xzf raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz
-install -Dm755 raptop-v0.1.0-x86_64-unknown-linux-musl/raptop ~/.local/bin/raptop
+sha256sum -c raptop-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar xzf raptop-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 raptop-v0.2.0-x86_64-unknown-linux-gnu/raptop ~/.local/bin/raptop
 ```
 
 ### With Cargo
@@ -120,7 +132,8 @@ cargo build --release      # → target/release/raptop
 
 A fully static musl binary: `just static` (or `just static aarch64-unknown-linux-musl`),
 which needs the musl target and a matching `<target>-gcc`; the Nix dev shell
-provides both for its own architecture.
+provides both for its own architecture. Like the musl release binaries, it
+shows no NVIDIA readings.
 
 ### Man page and completions
 
@@ -160,7 +173,7 @@ Press `?` in raptop for the same overview.
 | `q` / `Q` | Quit |
 | `Ctrl+C` | Quit — also from dialogs and text fields |
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes) |
-| `Esc` | Close an overlay, clear an applied filter, or leave a detail view; from Health, System, Cgroups, Connections and Containers go back to the dashboard; otherwise quit |
+| `Esc` | Close an overlay, clear an applied filter, or leave a detail view; from Health, GPUs, System, Cgroups, Connections and Containers go back to the dashboard; otherwise quit |
 | `?` / `F1` | Help overlay (`j`/`k`/`g`/`G` scroll it) |
 | `F2` | Settings overlay |
 | `t` / `F3` | Next theme |
@@ -184,6 +197,7 @@ Press `?` in raptop for the same overview.
 | `5` | Network |
 | `6` | Processes |
 | `7` / `B` | Hardware health: sensors, batteries, fans, pressure |
+| `g` | GPUs: every reading (load, memory, clocks, power, PCIe, throttling, driver) and the processes using each GPU |
 | `8` | System information (neofetch-style) |
 | `9` | Cgroup explorer |
 | `0` | Network connections |
@@ -197,7 +211,7 @@ Press `?` in raptop for the same overview.
 | Key | Action |
 |-----|--------|
 | `j` / `↓`, `k` / `↑` | Next / previous row |
-| `g` / `Home`, `G` / `End` | First / last row |
+| `Home`, `G` / `End` | First / last row |
 | `←` / `→` | Scroll the columns of a table that does not fit |
 
 ### Process table

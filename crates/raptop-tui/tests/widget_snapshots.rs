@@ -15,21 +15,23 @@ use std::collections::VecDeque;
 
 use ratatui::{Terminal, backend::TestBackend};
 
+use raptop_core::history::History;
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuDriver, GpuSnapshot, GpuTemperature,
-    GpuTemperatureSource, GpuThrottle, GpuThrottleReason, LoadAverage, MemoryMapEntry,
-    MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
-    NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine,
-    PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuPcieLink, GpuPowerState, GpuProcess,
+    GpuProcessKind, GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle,
+    GpuThrottleReason, GpuVendor, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot,
+    NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail,
+    ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
+    SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
     widgets::{
-        cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, header, health,
-        help, memory, network, process, process_detail, process_tree, sensor, signal_dialog,
-        system_detail,
+        cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, gpu_detail, header,
+        health, help, memory, network, process, process_detail, process_tree, sensor,
+        signal_dialog, system_detail,
     },
 };
 
@@ -1928,18 +1930,19 @@ fn snapshot_container_detail_exited_podman() {
 /// An Alder Lake iGPU at a third of its clock, running hot but unthrottled.
 fn integrated_gpu() -> GpuSnapshot {
     GpuSnapshot {
-        card: "card1".into(),
-        driver: GpuDriver::I915,
+        card: Some("card1".into()),
+        driver: "i915".into(),
         integrated: true,
         busy_percent: Some(36.6),
-        frequency_mhz: Some(450),
-        requested_frequency_mhz: Some(500),
-        max_frequency_mhz: Some(1300),
+        graphics_mhz: Some(450),
+        requested_mhz: Some(500),
+        graphics_max_mhz: Some(1300),
         throttle: Some(GpuThrottle::default()),
         temperature: Some(GpuTemperature {
             celsius: 82.0,
             source: GpuTemperatureSource::CpuPackage,
         }),
+        ..GpuSnapshot::default()
     }
 }
 
@@ -1948,7 +1951,7 @@ fn snapshot_gpu_integrated_not_throttled() {
     let theme = Theme::cyberpunk();
     let gpus = [integrated_gpu()];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_integrated_not_throttled", output);
 }
@@ -1957,13 +1960,13 @@ fn snapshot_gpu_integrated_not_throttled() {
 fn snapshot_gpu_discrete_throttled_with_reasons() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        card: "card0".into(),
-        driver: GpuDriver::Xe,
+        card: Some("card0".into()),
+        driver: "xe".into(),
         integrated: false,
         busy_percent: Some(99.0),
-        frequency_mhz: Some(2100),
-        requested_frequency_mhz: Some(2850),
-        max_frequency_mhz: Some(2850),
+        graphics_mhz: Some(2100),
+        requested_mhz: Some(2850),
+        graphics_max_mhz: Some(2850),
         throttle: Some(GpuThrottle {
             active: true,
             reasons: vec![GpuThrottleReason::Pl1, GpuThrottleReason::Thermal],
@@ -1972,9 +1975,10 @@ fn snapshot_gpu_discrete_throttled_with_reasons() {
             celsius: 91.0,
             source: GpuTemperatureSource::Gpu,
         }),
+        ..GpuSnapshot::default()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_discrete_throttled_with_reasons", output);
 }
@@ -1983,14 +1987,269 @@ fn snapshot_gpu_discrete_throttled_with_reasons() {
 fn snapshot_gpu_first_refresh_without_readings() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        card: "card0".into(),
+        card: Some("card0".into()),
+        driver: "i915".into(),
         integrated: true,
         ..GpuSnapshot::default()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_first_refresh_without_readings", output);
+}
+
+/// The dev machine's eGPU: an RTX 2080 SUPER rendering, with fan and power
+/// draw the card does not report.
+fn nvidia_gpu() -> GpuSnapshot {
+    GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        name: Some("NVIDIA GeForce RTX 2080 SUPER".into()),
+        card: Some("card0".into()),
+        pci_slot: Some("0000:56:00.0".into()),
+        busy_percent: Some(87.0),
+        vram_used_bytes: Some(3 * 1024 * 1024 * 1024),
+        vram_total_bytes: Some(8 * 1024 * 1024 * 1024),
+        graphics_mhz: Some(1995),
+        graphics_max_mhz: Some(2130),
+        power_watts: Some(212.4),
+        power_limit_watts: Some(250.0),
+        fan_percent: Some(64),
+        temperature: Some(GpuTemperature {
+            celsius: 71.0,
+            source: GpuTemperatureSource::Gpu,
+        }),
+        pcie: Some(GpuPcieLink {
+            generation: Some(3),
+            width: Some(4),
+            max_generation: Some(3),
+            max_width: Some(16),
+        }),
+        throttle: Some(GpuThrottle::default()),
+        ..GpuSnapshot::default()
+    }
+}
+
+/// Render `gpus` 50 columns wide into `height` rows (their full height if
+/// `None`).
+fn render_gpu_panel(gpus: &[GpuSnapshot], height: Option<u16>) -> String {
+    let theme = Theme::cyberpunk();
+    let height = height.unwrap_or_else(|| gpu::panel_height(gpus));
+    render_to_string(50, height, |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, gpus, &History::new(60));
+    })
+}
+
+#[test]
+fn snapshot_gpu_nvidia_full() {
+    insta::assert_snapshot!("gpu_nvidia_full", render_gpu_panel(&[nvidia_gpu()], None));
+}
+
+#[test]
+fn snapshot_gpu_nvidia_with_load_history() {
+    // Ramping up, five refreshes asleep, then busy again.
+    let mut history = History::new(60);
+    for tick in 0..40_u16 {
+        let mut gpu = nvidia_gpu();
+        gpu.busy_percent = Some(f32::from(tick * 5 % 101));
+        if (20..25).contains(&tick) {
+            gpu.power_state = GpuPowerState::Suspended;
+        }
+        history.record(&raptop_core::models::SystemSnapshot {
+            gpus: vec![gpu],
+            ..Default::default()
+        });
+    }
+    let gpus = [nvidia_gpu()];
+    let theme = Theme::cyberpunk();
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &history);
+    });
+    insta::assert_snapshot!("gpu_nvidia_with_load_history", output);
+}
+
+#[test]
+fn snapshot_gpu_nvidia_fan_and_power_missing() {
+    let gpus = [GpuSnapshot {
+        fan_percent: None,
+        power_watts: None,
+        throttle: Some(GpuThrottle {
+            active: true,
+            reasons: vec![GpuThrottleReason::SwPowerCap, GpuThrottleReason::HwThermal],
+        }),
+        ..nvidia_gpu()
+    }];
+    insta::assert_snapshot!(
+        "gpu_nvidia_fan_and_power_missing",
+        render_gpu_panel(&gpus, None)
+    );
+}
+
+#[test]
+fn snapshot_gpu_amd_discrete() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Amd,
+        driver: "amdgpu".into(),
+        card: Some("card1".into()),
+        busy_percent: Some(37.0),
+        vram_used_bytes: Some(2 * 1024 * 1024 * 1024),
+        vram_total_bytes: Some(16 * 1024 * 1024 * 1024),
+        graphics_mhz: Some(1800),
+        graphics_max_mhz: Some(2500),
+        power_watts: Some(120.5),
+        power_limit_watts: Some(220.0),
+        fan_rpm: Some(1450),
+        temperature: Some(GpuTemperature {
+            celsius: 54.0,
+            source: GpuTemperatureSource::Gpu,
+        }),
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_amd_discrete", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_suspended() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        card: Some("card0".into()),
+        power_state: GpuPowerState::Suspended,
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_suspended", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_nvml_unavailable() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Nvidia,
+        driver: "nvidia".into(),
+        card: Some("card0".into()),
+        nvml_unavailable: true,
+        pcie: Some(GpuPcieLink {
+            generation: Some(1),
+            width: Some(4),
+            ..GpuPcieLink::default()
+        }),
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_nvml_unavailable", render_gpu_panel(&gpus, None));
+}
+
+#[test]
+fn snapshot_gpu_two_gpus_compact() {
+    let gpus = [integrated_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!("gpu_two_gpus_compact", render_gpu_panel(&gpus, Some(8)));
+}
+
+#[test]
+fn snapshot_gpu_four_gpus_title_only() {
+    let gpus = [integrated_gpu(), nvidia_gpu(), nvidia_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!("gpu_four_gpus_title_only", render_gpu_panel(&gpus, Some(4)));
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  GPU view
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Render the GPU view `width`×`height` without history, scrolled to the
+/// top.
+fn render_gpu_view(gpus: &[GpuSnapshot], width: u16, height: u16) -> String {
+    render_gpu_view_with(gpus, &History::new(60), width, height)
+}
+
+/// Render the GPU view `width`×`height` with `history`, scrolled to the top.
+fn render_gpu_view_with(
+    gpus: &[GpuSnapshot],
+    history: &History,
+    width: u16,
+    height: u16,
+) -> String {
+    let theme = Theme::cyberpunk();
+    let mut scroll = 0;
+    render_to_string(width, height, |frame| {
+        gpu_detail::render_gpu_detail(frame, frame.area(), &theme, gpus, history, &mut scroll);
+    })
+}
+
+#[test]
+fn snapshot_gpu_detail_intel_and_nvidia() {
+    let nvidia = GpuSnapshot {
+        driver_version: Some("595.104.02".into()),
+        cuda_version: Some("13.2".into()),
+        memory_controller_percent: Some(12.0),
+        encoder_percent: Some(0.0),
+        decoder_percent: Some(3.0),
+        sm_mhz: Some(1995),
+        memory_mhz: Some(7500),
+        memory_max_mhz: Some(7751),
+        performance_state: Some("P2".into()),
+        pcie_rx_bytes_per_sec: Some(250_000),
+        pcie_tx_bytes_per_sec: Some(1_200_000),
+        processes: vec![
+            GpuProcess {
+                pid: 409_427,
+                name: ".blender-wrappe".into(),
+                kind: GpuProcessKind::Graphics,
+                vram_bytes: Some(371_134_464),
+            },
+            GpuProcess {
+                pid: 509_012,
+                name: ".colmap-wrapped".into(),
+                kind: GpuProcessKind::Compute,
+                vram_bytes: Some(467_664_896),
+            },
+        ],
+        ..nvidia_gpu()
+    };
+    insta::assert_snapshot!(
+        "gpu_detail_intel_and_nvidia",
+        render_gpu_view(&[integrated_gpu(), nvidia], 80, 70)
+    );
+}
+
+#[test]
+fn snapshot_gpu_detail_amd_suspended() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Amd,
+        driver: "amdgpu".into(),
+        card: Some("card1".into()),
+        pci_slot: Some("0000:03:00.0".into()),
+        power_state: GpuPowerState::Suspended,
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_detail_amd_suspended", render_gpu_view(&gpus, 60, 8));
+}
+
+#[test]
+fn snapshot_gpu_detail_side_by_side_with_charts_and_a_nap() {
+    // 40 refreshes: the iGPU idles along, the eGPU ramps up, sleeps for
+    // ten refreshes, then renders.
+    let mut history = History::new(300);
+    for tick in 0..40_u16 {
+        let mut nvidia = nvidia_gpu();
+        nvidia.busy_percent = Some(f32::from(tick * 2));
+        if (15..25).contains(&tick) {
+            nvidia.power_state = GpuPowerState::Suspended;
+        }
+        let mut intel = integrated_gpu();
+        intel.busy_percent = Some(f32::from(tick % 5));
+        history.record(&raptop_core::models::SystemSnapshot {
+            gpus: vec![intel, nvidia],
+            ..Default::default()
+        });
+    }
+    let gpus = [integrated_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!(
+        "gpu_detail_side_by_side_with_charts",
+        render_gpu_view_with(&gpus, &history, 140, 24)
+    );
+}
+
+#[test]
+fn snapshot_gpu_detail_without_gpus() {
+    insta::assert_snapshot!("gpu_detail_without_gpus", render_gpu_view(&[], 60, 5));
 }
 
 /// Between frames an idle iGPU sleeps (RC6) and reads 0 MHz; the panel
@@ -1999,13 +2258,13 @@ fn snapshot_gpu_first_refresh_without_readings() {
 fn snapshot_gpu_asleep_between_frames() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        frequency_mhz: Some(0),
-        requested_frequency_mhz: Some(350),
+        graphics_mhz: Some(0),
+        requested_mhz: Some(350),
         busy_percent: Some(4.2),
         ..integrated_gpu()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_asleep_between_frames", output);
 }

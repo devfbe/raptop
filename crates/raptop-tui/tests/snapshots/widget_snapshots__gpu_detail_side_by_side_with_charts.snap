@@ -1,0 +1,28 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_view_with(&gpus, &history, 140, 24)"
+---
+╭ 🎮  Intel iGPU  card1 · i915 ───────────────────────────────────────╮╭ 🎮  NVIDIA GeForce RTX 2080 SUPER  card0 · nvidia ──────────────────╮
+│┌ Load 37% ───────────┐┌ Temp 82°C ─────────┐┌ Clock 450 MHz ──────┐││┌ Load 87% ─────┐┌ VRAM 38% ─────┐┌ Temp 71°C ────┐┌ Power 212 W ──┐│
+││                     ││⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀││                     ││││              ⢀││               ││               ││⠤⠤⠄    ⠠⠤⠤⠤⠤⠤⠤⠤││
+││                     ││                    ││                     ││││        ⣀⡠⠤⠒⠒⠉⠁││               ││⠉⠉⠁    ⠈⠉⠉⠉⠉⠉⠉⠉││               ││
+││                     ││                    ││ ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤││││ ⣀⡀    ⠈       ││⠒⠒⠂    ⠐⠒⠒⠒⠒⠒⠒⠒││               ││               ││
+││ ⣀⣀⢄⣀⡠⣀⣀⢄⣀⡠⣀⣀⢄⣀⡠⣀⣀⢄⣀⡠││                    ││                     ││││⠉              ││               ││               ││               ││
+│└─────────────────────┘└────────────────────┘└─────────────────────┘││└───────────────┘└───────────────┘└───────────────┘└───────────────┘│
+│Load                                                                ││Load                                                                │
+│  GPU                36.6%                                          ││  GPU                87.0%                                          │
+│  Memory controller  —                                              ││  Memory controller  —                                              │
+│  Encoder            —                                              ││  Encoder            —                                              │
+│  Decoder            —                                              ││  Decoder            —                                              │
+│Memory                                                              ││Memory                                                              │
+│  VRAM               —                                              ││  VRAM               3.0 GiB / 8.0 GiB (38%)                        │
+│  GTT                —                                              ││  GTT                —                                              │
+│Clocks                                                              ││Clocks                                                              │
+│  Graphics           450 / 1300 MHz                                 ││  Graphics           1995 / 2130 MHz                                │
+│  Requested          500 MHz                                        ││  Requested          —                                              │
+│  SM                 —                                              ││  SM                 —                                              │
+│  Memory             —                                              ││  Memory             —                                              │
+│Power & thermal                                                     ││Power & thermal                                                     │
+│  Temperature        82°C (CPU package)                             ││  Temperature        71°C                                           │
+│  Power              —                                              ││  Power              212 W of 250 W                                 │
+╰────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────╯

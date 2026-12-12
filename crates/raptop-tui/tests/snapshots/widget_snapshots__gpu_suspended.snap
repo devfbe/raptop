@@ -1,0 +1,7 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_panel(&gpus, None)"
+---
+╭ 🎮  NVIDIA dGPU card0 · nvidia  💤  ─────────────╮
+│💤  asleep — powered down, not read              │
+╰────────────────────────────────────────────────╯

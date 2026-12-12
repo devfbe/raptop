@@ -1,0 +1,12 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_panel(&[nvidia_gpu()], None)"
+---
+╭ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia╮
+│Busy  ████████████████████████░░░░         87.0%│
+│                                                │
+│VRAM  ███████████░░░░░░░░░░░░░░░░░   3.0/8.0 GiB│
+│Clock ██████████████████████████░░ 1995/2130 MHz│
+│Temp  71°C · 212/250 W · Fan 64%                │
+│✓ not throttled                                 │
+╰────────────────────────────────────────────────╯

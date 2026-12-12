@@ -1,0 +1,11 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_panel(&gpus, None)"
+---
+╭ 🎮  AMD dGPU card1 · amdgpu ────────────────────╮
+│Busy  ██████████░░░░░░░░░░░░░░░░░░         37.0%│
+│                                                │
+│VRAM  ████░░░░░░░░░░░░░░░░░░░░░░░░  2.0/16.0 GiB│
+│Clock ████████████████████░░░░░░░░ 1800/2500 MHz│
+│Temp  54°C · 120/220 W · Fan 1450 rpm           │
+╰────────────────────────────────────────────────╯

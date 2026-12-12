@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/raptop-core", "crates/raptop-tui", "."]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # ratatui 0.30 needs 1.88; so do the let chains in our own code.
 rust-version = "1.88"
@@ -16,12 +16,14 @@ description = "A terminal system monitor for Linux, inspired by btop, htop and g
 
 [workspace.dependencies]
 # Our own crates (the version is what `cargo publish` uses).
-raptop-core = { path = "crates/raptop-core", version = "0.1.0" }
-raptop-tui = { path = "crates/raptop-tui", version = "0.1.0" }
+raptop-core = { path = "crates/raptop-core", version = "0.2.0" }
+raptop-tui = { path = "crates/raptop-tui", version = "0.2.0" }
 
 # Core system info
 sysinfo = "0.34"
 libc = "0.2"
+# NVIDIA GPUs: NVML, loaded at runtime (no link-time dependency on the driver)
+nvml-wrapper = "0.13"
 
 # Serialization (for config, snapshots, export)
 serde = { version = "1", features = ["derive"] }
@@ -37,7 +39,9 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # TUI
 ratatui = "0.30"
-crossterm = "0.29"
+# use-dev-tty: a level-triggered poll(2) reader. The default mio reader is
+# edge-triggered and spins forever on read() == 0 once the terminal is gone.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # The version ratatui itself uses, so cell widths agree with what it draws.
 unicode-width = "0.2.0"
 

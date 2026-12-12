@@ -1,512 +1,386 @@
-//! # 🎮 Intel GPUs
+//! # 🎮 GPUs
 //!
-//! Reads the Intel GPUs among the DRM cards under `/sys/class/drm`: those
-//! driven by `i915` or `xe`. Both drivers offer the same readings under
-//! different paths:
+//! Collects every GPU the machine has into vendor-neutral
+//! [`GpuSnapshot`]s. The DRM cards under `/sys/class/drm` and the PCI
+//! devices bound to `nvidia` are listed now and then; each vendor's
+//! submodule reads the GPUs of its drivers:
 //!
-//! | Reading        | `i915` (below `cardN/`)                          | `xe` (below `cardN/device/tile0/gt0/`) |
-//! |----------------|--------------------------------------------------|----------------------------------------|
-//! | idle residency | `gt/gt0/rc6_residency_ms`, `power/rc6_residency_ms` | `gtidle/idle_residency_ms`          |
-//! | clocks         | `gt/gt0/rps_{act,cur,RP0}_freq_mhz`, `gt_{act,cur,RP0}_freq_mhz` | `freq0/{act,cur,rp0}_freq` |
-//! | throttling     | `gt/gt0/throttle_reason_{status,pl1,…}`          | `freq0/throttle/{status,reason_pl1,…}` |
+//! - [`intel`] — `i915` and `xe`
+//! - [`amd`] — `amdgpu`
+//! - [`nvidia`] — `nvidia`, through NVML
 //!
-//! How busy a GPU is follows from its idle residency: the milliseconds it
-//! spent asleep since the previous refresh, against the time that passed.
-//! Integrated graphics have no temperature sensor of their own; they get
-//! the CPU package's, which they share a die with.
+//! The result lists integrated GPUs first, then the others by PCI slot.
 
+mod amd;
+mod intel;
+mod nvidia;
+mod sysfs;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::models::{
-    GpuDriver, GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason,
-    SensorSnapshot,
-};
+use crate::models::{GpuSnapshot, ProcessSnapshot};
 use crate::sanitize::sanitize_display;
+
+pub(super) use intel::add_package_temperature;
 
 /// How many refreshes the list of cards is reused before `/sys/class/drm`
 /// is listed again.
 const RESCAN_EVERY: u32 = 30;
 
-/// The PCI slot of the graphics built into Intel CPUs.
-const INTEGRATED_PCI_SLOT: &str = ":00:02.0";
+/// Idle readings in a row after which a dGPU that runtime PM may power
+/// down is read less often.
+const IDLE_READINGS_BEFORE_BACKOFF: u32 = 3;
 
-/// The sysfs files of one GPU, found when listing the cards.
-#[derive(Debug, Clone, Default, PartialEq)]
-struct GpuFiles {
-    /// Milliseconds spent idle (RC6 / gt-idle) since boot.
-    idle_residency_ms: Option<PathBuf>,
-    /// Actual clock.
-    actual_frequency: Option<PathBuf>,
-    /// Requested clock.
-    requested_frequency: Option<PathBuf>,
-    /// Highest hardware clock (RP0).
-    max_frequency: Option<PathBuf>,
-    /// `1` while the clock is held back.
-    throttle_status: Option<PathBuf>,
-    /// One `0`/`1` file per limit.
-    throttle_reasons: Vec<(GpuThrottleReason, PathBuf)>,
-    /// The GPU's own temperature input, in millidegrees.
-    temperature: Option<PathBuf>,
-}
+/// How often, in refreshes, an idle dGPU that runtime PM may power down is
+/// read: reading it every second would keep it from ever powering down.
+const IDLE_READ_EVERY: u32 = 30;
 
-/// One Intel GPU and its previous idle reading.
+/// Where the GPUs are listed in sysfs.
 #[derive(Debug, Clone)]
-struct GpuCard {
-    card: String,
-    driver: GpuDriver,
-    integrated: bool,
-    files: GpuFiles,
-    /// Idle residency and when it was read, at the previous refresh.
-    previous_idle: Option<(u64, Instant)>,
+pub(super) struct GpuRoots {
+    /// The DRM cards: `/sys/class/drm`.
+    pub(super) drm: PathBuf,
+    /// The PCI devices bound to `nvidia`: `/sys/bus/pci/drivers/nvidia`.
+    pub(super) nvidia_driver: PathBuf,
 }
 
-/// Keeps the list of Intel GPUs and their previous idle readings.
+/// Keeps the list of DRM cards and each vendor's state between refreshes.
 #[derive(Debug, Default)]
 pub(super) struct GpuTracker {
-    cards: Vec<GpuCard>,
+    intel: intel::IntelTracker,
+    /// The cards driven by `amdgpu`.
+    amd: Vec<sysfs::DrmCard>,
+    /// The PCI devices bound to `nvidia`.
+    nvidia_gpus: Vec<sysfs::PciGpu>,
+    nvidia: nvidia::NvidiaTracker,
+    /// Spaces out the readings of idle dGPUs that may power down.
+    idle: IdleBackoff,
     /// Refreshes left until the cards are listed again.
     until_rescan: u32,
 }
 
+/// Spaces out the readings of an idle dGPU whose runtime PM may power it
+/// down (`power/control` is `auto`): every sysfs or NVML reading counts as
+/// use and restarts its autosuspend timer, so reading it every refresh
+/// would keep it awake for good. Once it has been idle (busy under 1 %, no
+/// processes) for [`IDLE_READINGS_BEFORE_BACKOFF`] readings, it is read
+/// every [`IDLE_READ_EVERY`] refreshes, and its last reading stands in
+/// between. Whether it went to sleep is checked every refresh: that file
+/// does not wake it.
+#[derive(Debug, Default)]
+struct IdleBackoff {
+    /// By PCI slot.
+    gpus: HashMap<String, IdleState>,
+}
+
+/// One dGPU's idle streak and last reading.
+#[derive(Debug, Default)]
+struct IdleState {
+    /// Idle readings in a row.
+    streak: u32,
+    /// Refreshes left in which the last reading stands in.
+    skip: u32,
+    last: GpuSnapshot,
+}
+
+impl IdleBackoff {
+    /// The last reading of the dGPU at `slot`, if it is not to be read
+    /// this refresh.
+    fn stand_in(&mut self, slot: &str, device_dir: &Path) -> Option<GpuSnapshot> {
+        let state = self.gpus.get_mut(slot)?;
+        if state.skip == 0 || sysfs::is_suspended(device_dir) || !sysfs::may_power_down(device_dir)
+        {
+            return None;
+        }
+        state.skip -= 1;
+        Some(state.last.clone())
+    }
+
+    /// Take a fresh reading of the dGPU at `slot`.
+    fn record(&mut self, slot: &str, gpu: &GpuSnapshot) {
+        let state = self.gpus.entry(slot.to_string()).or_default();
+        let idle = !gpu.is_asleep()
+            && gpu.busy_percent.is_none_or(|busy| busy < 1.0)
+            && gpu.processes.is_empty();
+        state.streak = if idle {
+            state.streak.saturating_add(1)
+        } else {
+            0
+        };
+        state.skip = if state.streak >= IDLE_READINGS_BEFORE_BACKOFF {
+            IDLE_READ_EVERY - 1
+        } else {
+            0
+        };
+        state.last = gpu.clone();
+    }
+
+    /// Forget the dGPUs not among `slots`.
+    fn keep_only(&mut self, slots: &[&str]) {
+        self.gpus.retain(|slot, _| slots.contains(&slot.as_str()));
+    }
+}
+
 impl GpuTracker {
-    /// Read every Intel GPU under `drm_root` (`/sys/class/drm`) at `now`.
-    pub(super) fn collect(&mut self, drm_root: &Path, now: Instant) -> Vec<GpuSnapshot> {
+    /// A tracker reading NVIDIA GPUs through `source` instead of NVML.
+    #[cfg(test)]
+    fn with_nvidia_source(source: Box<dyn nvidia::NvidiaSource>) -> Self {
+        Self {
+            nvidia: nvidia::NvidiaTracker::new(source),
+            ..Self::default()
+        }
+    }
+
+    /// Read every GPU found under `roots` at `now`.
+    /// `details` adds the readings that take long (NVIDIA PCIe throughput).
+    pub(super) fn collect(
+        &mut self,
+        roots: &GpuRoots,
+        now: Instant,
+        details: bool,
+    ) -> Vec<GpuSnapshot> {
         if self.until_rescan == 0 {
-            let previous = std::mem::take(&mut self.cards);
-            self.cards = list_cards(drm_root);
-            // A card that is still there keeps its idle reading.
-            for card in &mut self.cards {
-                card.previous_idle = previous
-                    .iter()
-                    .find(|old| old.card == card.card && old.files == card.files)
-                    .and_then(|old| old.previous_idle);
-            }
+            let cards = sysfs::list_drm_cards(&roots.drm);
+            self.intel.update(&cards);
+            self.amd = cards
+                .iter()
+                .filter(|card| card.driver == "amdgpu")
+                .cloned()
+                .collect();
+            self.nvidia_gpus = sysfs::list_bound_devices(&roots.nvidia_driver, "nvidia", &cards);
+            let slots: Vec<&str> = self
+                .amd
+                .iter()
+                .filter_map(|card| card.pci_slot.as_deref())
+                .chain(self.nvidia_gpus.iter().map(|gpu| gpu.slot.as_str()))
+                .collect();
+            self.idle.keep_only(&slots);
             self.until_rescan = RESCAN_EVERY;
         }
         self.until_rescan -= 1;
 
-        self.cards.iter_mut().map(|card| card.read(now)).collect()
+        let mut gpus = self.intel.collect(now);
+        for card in &self.amd {
+            let slot = card.pci_slot.as_deref().unwrap_or(card.name.as_str());
+            match self.idle.stand_in(slot, &card.dir.join("device")) {
+                Some(last) => gpus.push(last),
+                None => {
+                    let gpu = amd::read(card);
+                    self.idle.record(slot, &gpu);
+                    gpus.push(gpu);
+                }
+            }
+        }
+
+        let mut due = Vec::with_capacity(self.nvidia_gpus.len());
+        for gpu in &self.nvidia_gpus {
+            match self.idle.stand_in(&gpu.slot, &gpu.device_dir) {
+                Some(last) => gpus.push(last),
+                None => due.push(gpu.clone()),
+            }
+        }
+        // With every NVIDIA GPU standing in, leave NVML as it is.
+        if !due.is_empty() || self.nvidia_gpus.is_empty() {
+            for gpu in self.nvidia.collect(&due, details) {
+                if let Some(slot) = gpu.pci_slot.as_deref() {
+                    self.idle.record(slot, &gpu);
+                }
+                gpus.push(gpu);
+            }
+        }
+        gpus.sort_by(|a, b| (!a.integrated, &a.pci_slot).cmp(&(!b.integrated, &b.pci_slot)));
+        gpus
     }
 }
 
-impl GpuCard {
-    /// Take this refresh's readings.
-    fn read(&mut self, now: Instant) -> GpuSnapshot {
-        let files = &self.files;
-        let idle = files.idle_residency_ms.as_deref().and_then(read_number);
-        let busy_percent = match (self.previous_idle, idle) {
-            (Some(previous), Some(idle)) => busy_percent(previous, (idle, now)),
-            _ => None,
-        };
-        self.previous_idle = idle.map(|idle| (idle, now));
-
-        let frequency = |path: &Option<PathBuf>| {
-            path.as_deref()
-                .and_then(read_number)
-                .and_then(|mhz| u32::try_from(mhz).ok())
-        };
-        let throttle = files
-            .throttle_status
-            .as_deref()
-            .and_then(read_number)
-            .map(|status| GpuThrottle {
-                active: status != 0,
-                reasons: files
-                    .throttle_reasons
-                    .iter()
-                    .filter(|(_, path)| read_number(path).is_some_and(|flag| flag != 0))
-                    .map(|(reason, _)| *reason)
-                    .collect(),
-            });
-        let temperature = files
-            .temperature
-            .as_deref()
-            .and_then(read_trimmed)
-            .and_then(|text| text.parse::<i64>().ok())
-            .map(|millidegrees| GpuTemperature {
-                celsius: millidegrees as f32 / 1000.0,
-                source: GpuTemperatureSource::Gpu,
-            });
-
-        GpuSnapshot {
-            card: self.card.clone(),
-            driver: self.driver,
-            integrated: self.integrated,
-            busy_percent,
-            frequency_mhz: frequency(&files.actual_frequency),
-            requested_frequency_mhz: frequency(&files.requested_frequency),
-            max_frequency_mhz: frequency(&files.max_frequency),
-            throttle,
-            temperature,
+/// Name the processes using each GPU after the process list, by PID.
+pub(super) fn add_process_names(gpus: &mut [GpuSnapshot], processes: &[ProcessSnapshot]) {
+    for process in gpus.iter_mut().flat_map(|gpu| gpu.processes.iter_mut()) {
+        if let Some(known) = processes.iter().find(|known| known.pid == process.pid) {
+            process.name = sanitize_display(&known.name).into_owned();
         }
     }
-}
-
-/// Give integrated GPUs without a temperature the CPU package's, from
-/// the `coretemp` sensor `Package id 0`.
-pub(super) fn add_package_temperature(gpus: &mut [GpuSnapshot], sensors: &[SensorSnapshot]) {
-    let Some(package) = sensors.iter().find(|sensor| sensor.label == "Package id 0") else {
-        return;
-    };
-    for gpu in gpus
-        .iter_mut()
-        .filter(|gpu| gpu.integrated && gpu.temperature.is_none())
-    {
-        gpu.temperature = Some(GpuTemperature {
-            celsius: package.temperature_celsius,
-            source: GpuTemperatureSource::CpuPackage,
-        });
-    }
-}
-
-/// The share of the time between two idle readings `(ms idle, when)` the
-/// GPU was awake, `None` if the counter went backwards or no time passed.
-fn busy_percent(previous: (u64, Instant), current: (u64, Instant)) -> Option<f32> {
-    let idle_ms = current.0.checked_sub(previous.0)? as f64;
-    let elapsed_ms = current.1.checked_duration_since(previous.1)?.as_secs_f64() * 1000.0;
-    if elapsed_ms <= 0.0 {
-        return None;
-    }
-    Some(((1.0 - idle_ms / elapsed_ms) * 100.0).clamp(0.0, 100.0) as f32)
-}
-
-/// The Intel GPUs among the DRM cards under `drm_root`, by card number.
-fn list_cards(drm_root: &Path) -> Vec<GpuCard> {
-    let Ok(entries) = std::fs::read_dir(drm_root) else {
-        return Vec::new();
-    };
-    let mut cards: Vec<(u32, GpuCard)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // `card1`, not the connectors `card1-eDP-1` or `renderD128`.
-            let number: u32 = name.strip_prefix("card")?.parse().ok()?;
-            let dir = entry.path();
-            let driver = match driver_name(&dir)?.as_str() {
-                "i915" => GpuDriver::I915,
-                "xe" => GpuDriver::Xe,
-                _ => return None,
-            };
-            let integrated = std::fs::canonicalize(dir.join("device"))
-                .ok()
-                .and_then(|device| {
-                    Some(device.file_name()?.to_str()?.ends_with(INTEGRATED_PCI_SLOT))
-                })
-                .unwrap_or(false);
-            let files = match driver {
-                GpuDriver::I915 => i915_files(&dir),
-                GpuDriver::Xe => xe_files(&dir),
-            };
-            Some((
-                number,
-                GpuCard {
-                    card: sanitize_display(name).into_owned(),
-                    driver,
-                    integrated,
-                    files,
-                    previous_idle: None,
-                },
-            ))
-        })
-        .collect();
-    cards.sort_by_key(|(number, _)| *number);
-    cards.into_iter().map(|(_, card)| card).collect()
-}
-
-/// The name of the driver bound to a card's device.
-fn driver_name(card_dir: &Path) -> Option<String> {
-    let driver = std::fs::read_link(card_dir.join("device/driver")).ok()?;
-    Some(driver.file_name()?.to_str()?.to_string())
-}
-
-/// The files of an `i915` card. Newer kernels have one directory per GT
-/// (`gt/gt0`); older ones only the card-level files.
-fn i915_files(card_dir: &Path) -> GpuFiles {
-    let gt = card_dir.join("gt/gt0");
-    GpuFiles {
-        idle_residency_ms: first_existing(&[
-            gt.join("rc6_residency_ms"),
-            card_dir.join("power/rc6_residency_ms"),
-        ]),
-        actual_frequency: first_existing(&[
-            gt.join("rps_act_freq_mhz"),
-            card_dir.join("gt_act_freq_mhz"),
-        ]),
-        requested_frequency: first_existing(&[
-            gt.join("rps_cur_freq_mhz"),
-            card_dir.join("gt_cur_freq_mhz"),
-        ]),
-        max_frequency: first_existing(&[
-            gt.join("rps_RP0_freq_mhz"),
-            card_dir.join("gt_RP0_freq_mhz"),
-        ]),
-        throttle_status: first_existing(&[gt.join("throttle_reason_status")]),
-        throttle_reasons: existing_reasons(|suffix| gt.join(format!("throttle_reason_{suffix}"))),
-        temperature: hwmon_temperature(card_dir),
-    }
-}
-
-/// The files of an `xe` card, from its first tile's primary (render) GT.
-fn xe_files(card_dir: &Path) -> GpuFiles {
-    let gt = card_dir.join("device/tile0/gt0");
-    let freq = gt.join("freq0");
-    GpuFiles {
-        idle_residency_ms: first_existing(&[gt.join("gtidle/idle_residency_ms")]),
-        actual_frequency: first_existing(&[freq.join("act_freq")]),
-        requested_frequency: first_existing(&[freq.join("cur_freq")]),
-        max_frequency: first_existing(&[freq.join("rp0_freq")]),
-        throttle_status: first_existing(&[freq.join("throttle/status")]),
-        throttle_reasons: existing_reasons(|suffix| freq.join(format!("throttle/reason_{suffix}"))),
-        temperature: hwmon_temperature(card_dir),
-    }
-}
-
-/// The throttle reasons whose file exists, at the paths `path_of` gives.
-fn existing_reasons(path_of: impl Fn(&str) -> PathBuf) -> Vec<(GpuThrottleReason, PathBuf)> {
-    GpuThrottleReason::ALL
-        .iter()
-        .map(|reason| (*reason, path_of(reason.sysfs_suffix())))
-        .filter(|(_, path)| path.exists())
-        .collect()
-}
-
-/// The temperature input of the card's own hwmon device (discrete cards
-/// have one): the one labelled `pkg` if there is one, else the first.
-fn hwmon_temperature(card_dir: &Path) -> Option<PathBuf> {
-    let devices = std::fs::read_dir(card_dir.join("device/hwmon")).ok()?;
-    let mut inputs: Vec<(u32, PathBuf)> = devices
-        .flatten()
-        .filter_map(|device| std::fs::read_dir(device.path()).ok())
-        .flat_map(|files| files.flatten())
-        .filter_map(|file| {
-            let name = file.file_name();
-            let number = name
-                .to_str()?
-                .strip_prefix("temp")?
-                .strip_suffix("_input")?
-                .parse()
-                .ok()?;
-            Some((number, file.path()))
-        })
-        .collect();
-    inputs.sort();
-    let label_of = |input: &Path| {
-        let name = input.file_name()?.to_str()?.replace("_input", "_label");
-        read_trimmed(&input.with_file_name(name))
-    };
-    inputs
-        .iter()
-        .find(|(_, input)| label_of(input).as_deref() == Some("pkg"))
-        .or_else(|| inputs.first())
-        .map(|(_, input)| input.clone())
-}
-
-/// The first of `candidates` that exists.
-fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|path| path.exists()).cloned()
-}
-
-/// A file's trimmed contents, `None` if it cannot be read or is empty.
-fn read_trimmed(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-/// A file holding a single unsigned number.
-fn read_number(path: &Path) -> Option<u64> {
-    read_trimmed(path)?.parse().ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
+    use super::sysfs::testing::{card, pci_device, roots, write};
     use super::*;
+    use crate::models::{GpuProcess, GpuProcessKind, GpuVendor, ProcessSnapshot};
 
-    /// Write `contents` to `root/relative`, creating its directories.
-    fn write(root: &Path, relative: &str, contents: &str) {
-        let path = root.join(relative);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        std::fs::write(path, format!("{contents}\n")).expect("write");
+    #[test]
+    fn test_amd_cards_are_collected_after_the_integrated_gpu() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let amd = card(root.path(), "card0", "0000:03:00.0", "amdgpu");
+        write(&amd, "device/gpu_busy_percent", "10");
+        card(root.path(), "card1", "0000:00:02.0", "i915");
+
+        let gpus = GpuTracker::default().collect(&roots(root.path()), Instant::now(), false);
+
+        let vendors: Vec<_> = gpus
+            .iter()
+            .map(|gpu| (gpu.vendor, gpu.integrated))
+            .collect();
+        assert_eq!(vendors, [(GpuVendor::Intel, true), (GpuVendor::Amd, false)]);
+        assert_eq!(gpus[1].busy_percent, Some(10.0));
     }
 
-    /// A DRM card `card` whose device is the PCI device `slot` bound to
-    /// `driver`, laid out like sysfs: `cardN/device` and
-    /// `device/driver` are symlinks.
-    fn card(root: &Path, card: &str, slot: &str, driver: &str) -> PathBuf {
-        let devices = root.join("devices");
-        let drivers = root.join("drivers");
-        std::fs::create_dir_all(devices.join(slot)).expect("mkdir");
-        std::fs::create_dir_all(drivers.join(driver)).expect("mkdir");
-        let drm = root.join("drm");
-        let dir = drm.join(card);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        std::os::unix::fs::symlink(devices.join(slot), dir.join("device")).expect("symlink");
-        std::os::unix::fs::symlink(drivers.join(driver), devices.join(slot).join("driver"))
-            .expect("symlink");
-        dir
-    }
+    /// An NVIDIA source whose library never loads.
+    struct MissingNvml;
 
-    /// An `i915` integrated GPU as on Alder Lake.
-    fn alder_lake(root: &Path) -> PathBuf {
-        let dir = card(root, "card1", "0000:00:02.0", "i915");
-        write(&dir, "gt/gt0/rc6_residency_ms", "1000");
-        write(&dir, "gt/gt0/rps_act_freq_mhz", "450");
-        write(&dir, "gt/gt0/rps_cur_freq_mhz", "500");
-        write(&dir, "gt/gt0/rps_RP0_freq_mhz", "1300");
-        write(&dir, "gt/gt0/throttle_reason_status", "0");
-        for reason in GpuThrottleReason::ALL {
-            write(
-                &dir,
-                &format!("gt/gt0/throttle_reason_{}", reason.sysfs_suffix()),
-                "0",
-            );
+    impl nvidia::NvidiaSource for MissingNvml {
+        fn open(&mut self) -> Result<(), String> {
+            Err("not installed".into())
         }
-        // A connector of the card and a render node: not cards.
-        std::fs::create_dir_all(root.join("drm/card1-eDP-1")).expect("mkdir");
-        std::fs::create_dir_all(root.join("drm/renderD128")).expect("mkdir");
-        dir
+        fn close(&mut self) {}
+        fn is_open(&self) -> bool {
+            false
+        }
+        fn read(&mut self, _: &str, _: bool) -> Option<GpuSnapshot> {
+            None
+        }
     }
 
     #[test]
-    fn test_i915_integrated_gpu_is_found_with_its_clocks() {
+    fn test_nvidia_cards_are_collected_after_the_integrated_gpu() {
         let root = tempfile::tempdir().expect("tempdir");
-        alder_lake(root.path());
+        card(root.path(), "card0", "0000:56:00.0", "nvidia");
+        card(root.path(), "card1", "0000:00:02.0", "i915");
+        let mut tracker = GpuTracker::with_nvidia_source(Box::new(MissingNvml));
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = tracker.collect(&roots(root.path()), Instant::now(), false);
+
+        let vendors: Vec<_> = gpus.iter().map(|gpu| gpu.vendor).collect();
+        assert_eq!(vendors, [GpuVendor::Intel, GpuVendor::Nvidia]);
+        assert!(gpus[1].nvml_unavailable);
+    }
+
+    #[test]
+    fn test_nvidia_gpus_without_a_drm_card_are_collected() {
+        // A headless CUDA server: `nvidia` is bound, `nvidia_drm` is not
+        // loaded, so there is no DRM card.
+        let root = tempfile::tempdir().expect("tempdir");
+        pci_device(root.path(), "0000:65:00.0", "nvidia");
+        let mut tracker = GpuTracker::with_nvidia_source(Box::new(MissingNvml));
+
+        let gpus = tracker.collect(&roots(root.path()), Instant::now(), false);
 
         assert_eq!(gpus.len(), 1);
-        let gpu = &gpus[0];
-        assert_eq!(gpu.card, "card1");
-        assert_eq!(gpu.driver, GpuDriver::I915);
-        assert!(gpu.integrated);
-        assert_eq!(gpu.frequency_mhz, Some(450));
-        assert_eq!(gpu.requested_frequency_mhz, Some(500));
-        assert_eq!(gpu.max_frequency_mhz, Some(1300));
-        assert_eq!(gpu.throttle, Some(GpuThrottle::default()));
-        assert_eq!(
-            gpu.busy_percent, None,
-            "no busy figure on the first refresh"
-        );
+        assert_eq!(gpus[0].vendor, GpuVendor::Nvidia);
+        assert_eq!(gpus[0].pci_slot.as_deref(), Some("0000:65:00.0"));
+        assert_eq!(gpus[0].card, None);
+    }
+
+    /// An idle AMD dGPU at `0000:03:00.0` whose runtime PM is `control`.
+    fn idle_amd(root: &std::path::Path, control: &str) -> std::path::PathBuf {
+        let dir = card(root, "card0", "0000:03:00.0", "amdgpu");
+        write(&dir, "device/gpu_busy_percent", "0");
+        write(&dir, "device/power/control", control);
+        write(&dir, "device/power/runtime_status", "active");
+        dir
+    }
+
+    /// The busy share the tracker reports for the only GPU.
+    fn busy(tracker: &mut GpuTracker, root: &std::path::Path) -> Option<f32> {
+        tracker.collect(&roots(root), Instant::now(), false)[0].busy_percent
     }
 
     #[test]
-    fn test_gpu_busy_is_the_share_of_time_not_spent_idle() {
+    fn test_idle_dgpu_that_can_power_down_is_read_less_often() {
         let root = tempfile::tempdir().expect("tempdir");
-        let dir = alder_lake(root.path());
-        let drm = root.path().join("drm");
+        let dir = idle_amd(root.path(), "auto");
         let mut tracker = GpuTracker::default();
-        let start = Instant::now();
+        for _ in 0..IDLE_READINGS_BEFORE_BACKOFF {
+            assert_eq!(busy(&mut tracker, root.path()), Some(0.0));
+        }
 
-        tracker.collect(&drm, start);
-        // 250 ms idle out of 1000 ms.
-        write(&dir, "gt/gt0/rc6_residency_ms", "1250");
-        let gpus = tracker.collect(&drm, start + Duration::from_secs(1));
-
-        let busy = gpus[0].busy_percent.expect("busy");
-        assert!((busy - 75.0).abs() < 0.01, "busy = {busy}");
+        write(&dir, "device/gpu_busy_percent", "50");
+        for refresh in 1..IDLE_READ_EVERY {
+            assert_eq!(
+                busy(&mut tracker, root.path()),
+                Some(0.0),
+                "refresh {refresh} shows the last reading"
+            );
+        }
+        assert_eq!(busy(&mut tracker, root.path()), Some(50.0), "read again");
+        assert_eq!(
+            busy(&mut tracker, root.path()),
+            Some(50.0),
+            "busy: every refresh"
+        );
     }
 
     #[test]
-    fn test_gpu_busy_is_unknown_when_the_idle_counter_goes_backwards() {
+    fn test_idle_dgpu_without_runtime_pm_is_read_every_refresh() {
         let root = tempfile::tempdir().expect("tempdir");
-        let dir = alder_lake(root.path());
-        let drm = root.path().join("drm");
+        let dir = idle_amd(root.path(), "on");
         let mut tracker = GpuTracker::default();
-        let start = Instant::now();
+        for _ in 0..IDLE_READINGS_BEFORE_BACKOFF {
+            busy(&mut tracker, root.path());
+        }
 
-        tracker.collect(&drm, start);
-        write(&dir, "gt/gt0/rc6_residency_ms", "10");
-        let gpus = tracker.collect(&drm, start + Duration::from_secs(1));
+        write(&dir, "device/gpu_busy_percent", "50");
 
-        assert_eq!(gpus[0].busy_percent, None);
+        assert_eq!(busy(&mut tracker, root.path()), Some(50.0));
     }
 
     #[test]
-    fn test_gpu_throttle_lists_the_active_reasons() {
+    fn test_idle_dgpu_going_to_sleep_shows_asleep_right_away() {
         let root = tempfile::tempdir().expect("tempdir");
-        let dir = alder_lake(root.path());
-        write(&dir, "gt/gt0/throttle_reason_status", "1");
-        write(&dir, "gt/gt0/throttle_reason_thermal", "1");
-        write(&dir, "gt/gt0/throttle_reason_pl1", "1");
+        let dir = idle_amd(root.path(), "auto");
+        let mut tracker = GpuTracker::default();
+        for _ in 0..IDLE_READINGS_BEFORE_BACKOFF {
+            busy(&mut tracker, root.path());
+        }
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        write(&dir, "device/power/runtime_status", "suspended");
+        let gpus = tracker.collect(&roots(root.path()), Instant::now(), false);
 
-        assert!(gpus[0].is_throttled());
-        assert_eq!(
-            gpus[0].throttle.as_ref().map(|t| t.reasons.clone()),
-            Some(vec![GpuThrottleReason::Pl1, GpuThrottleReason::Thermal])
-        );
+        assert!(gpus[0].is_asleep());
     }
 
     #[test]
-    fn test_older_i915_falls_back_to_card_level_files() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let dir = card(root.path(), "card0", "0000:00:02.0", "i915");
-        write(&dir, "power/rc6_residency_ms", "5");
-        write(&dir, "gt_act_freq_mhz", "300");
-        write(&dir, "gt_RP0_freq_mhz", "1100");
+    fn test_gpu_process_names_come_from_the_process_list_sanitised() {
+        let mut gpus = vec![GpuSnapshot {
+            processes: vec![
+                GpuProcess {
+                    pid: 42,
+                    name: String::new(),
+                    kind: GpuProcessKind::Graphics,
+                    vram_bytes: Some(1),
+                },
+                GpuProcess {
+                    pid: 7,
+                    name: String::new(),
+                    kind: GpuProcessKind::Compute,
+                    vram_bytes: None,
+                },
+            ],
+            ..GpuSnapshot::default()
+        }];
+        let processes = [ProcessSnapshot {
+            pid: 42,
+            name: "evil\x1b[2Jname".into(),
+            ..ProcessSnapshot::default()
+        }];
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        add_process_names(&mut gpus, &processes);
 
-        assert_eq!(gpus[0].frequency_mhz, Some(300));
-        assert_eq!(gpus[0].max_frequency_mhz, Some(1100));
-        assert_eq!(
-            gpus[0].throttle, None,
-            "no throttle files, no throttle reading"
-        );
+        let names: Vec<_> = gpus[0].processes.iter().map(|p| p.name.as_str()).collect();
+        assert!(!names[0].contains('\x1b'), "{:?}", names[0]);
+        assert!(names[0].starts_with("evil"), "{:?}", names[0]);
+        assert_eq!(names[1], "", "unknown PID keeps no name");
     }
 
     #[test]
-    fn test_xe_discrete_gpu_reads_its_tile_and_hwmon() {
+    fn test_cards_of_unknown_drivers_are_left_out() {
         let root = tempfile::tempdir().expect("tempdir");
-        let dir = card(root.path(), "card0", "0000:03:00.0", "xe");
-        let gt = "device/tile0/gt0";
-        write(&dir, &format!("{gt}/gtidle/idle_residency_ms"), "0");
-        write(&dir, &format!("{gt}/freq0/act_freq"), "2400");
-        write(&dir, &format!("{gt}/freq0/cur_freq"), "2850");
-        write(&dir, &format!("{gt}/freq0/rp0_freq"), "2850");
-        write(&dir, &format!("{gt}/freq0/throttle/status"), "1");
-        write(&dir, &format!("{gt}/freq0/throttle/reason_pl2"), "1");
-        write(&dir, &format!("{gt}/freq0/throttle/reason_thermal"), "0");
-        write(&dir, "device/hwmon/hwmon9/temp1_input", "40000");
-        write(&dir, "device/hwmon/hwmon9/temp1_label", "mctrl");
-        write(&dir, "device/hwmon/hwmon9/temp2_input", "61500");
-        write(&dir, "device/hwmon/hwmon9/temp2_label", "pkg");
+        card(root.path(), "card0", "0000:01:00.0", "nouveau");
+        card(root.path(), "card1", "0000:02:00.0", "simpledrm");
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
-
-        let gpu = &gpus[0];
-        assert_eq!(gpu.driver, GpuDriver::Xe);
-        assert!(!gpu.integrated);
-        assert_eq!(gpu.frequency_mhz, Some(2400));
-        assert_eq!(gpu.max_frequency_mhz, Some(2850));
-        assert_eq!(
-            gpu.throttle,
-            Some(GpuThrottle {
-                active: true,
-                reasons: vec![GpuThrottleReason::Pl2],
-            })
-        );
-        assert_eq!(
-            gpu.temperature,
-            Some(GpuTemperature {
-                celsius: 61.5,
-                source: GpuTemperatureSource::Gpu,
-            })
-        );
-    }
-
-    #[test]
-    fn test_cards_of_other_drivers_are_left_out() {
-        let root = tempfile::tempdir().expect("tempdir");
-        card(root.path(), "card0", "0000:01:00.0", "amdgpu");
-        card(root.path(), "card1", "0000:02:00.0", "nvidia");
-
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&roots(root.path()), Instant::now(), false);
 
         assert!(gpus.is_empty());
     }
@@ -514,44 +388,14 @@ mod tests {
     #[test]
     fn test_missing_drm_directory_means_no_gpus() {
         let root = tempfile::tempdir().expect("tempdir");
-        let gpus = GpuTracker::default().collect(&root.path().join("nope"), Instant::now());
+        let gpus = GpuTracker::default().collect(
+            &GpuRoots {
+                drm: root.path().join("nope"),
+                nvidia_driver: root.path().join("nope"),
+            },
+            Instant::now(),
+            false,
+        );
         assert!(gpus.is_empty());
-    }
-
-    #[test]
-    fn test_integrated_gpu_gets_the_cpu_package_temperature() {
-        let mut gpus = vec![
-            GpuSnapshot {
-                integrated: true,
-                ..GpuSnapshot::default()
-            },
-            GpuSnapshot::default(),
-        ];
-        let sensors = [
-            SensorSnapshot {
-                label: "Core 0".into(),
-                temperature_celsius: 70.0,
-                ..SensorSnapshot::default()
-            },
-            SensorSnapshot {
-                label: "Package id 0".into(),
-                temperature_celsius: 82.0,
-                ..SensorSnapshot::default()
-            },
-        ];
-
-        add_package_temperature(&mut gpus, &sensors);
-
-        assert_eq!(
-            gpus[0].temperature,
-            Some(GpuTemperature {
-                celsius: 82.0,
-                source: GpuTemperatureSource::CpuPackage,
-            })
-        );
-        assert_eq!(
-            gpus[1].temperature, None,
-            "a discrete card is not on the CPU die"
-        );
     }
 }
