@@ -17,10 +17,22 @@ jobs:
       fail-fast: true
       matrix:
         include:
+          # Static: runs anywhere, but cannot load libnvidia-ml.so at
+          # runtime, so NVIDIA GPUs show no readings.
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
+            static: true
           - target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
+            static: true
+          # Linked against glibc, built on the oldest supported runner so it
+          # runs on glibc 2.35 and newer; loads NVML for NVIDIA GPUs.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+            static: false
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+            static: false
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
@@ -28,6 +40,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Install musl tools
+        if: matrix.static
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Check that the tag matches the version
@@ -46,7 +59,11 @@ jobs:
         run: |
           bin=target/${{ matrix.target }}/release/raptop
           file "$bin"
-          file "$bin" | grep -Eq 'statically linked|static-pie linked'
+          if [ "${{ matrix.static }}" = true ]; then
+            file "$bin" | grep -Eq 'statically linked|static-pie linked'
+          else
+            file "$bin" | grep -q 'dynamically linked'
+          fi
 
           name=raptop-${GITHUB_REF_NAME}-${{ matrix.target }}
           mkdir -p "dist/$name/completions"

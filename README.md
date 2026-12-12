@@ -92,13 +92,19 @@ detail view for each.
 
 ### Release binaries
 
-Every [release](https://github.com/devfbe/raptop/releases) has fully static
-binaries for x86_64 and aarch64 Linux, with the man page and shell completions:
+Every [release](https://github.com/devfbe/raptop/releases) has binaries for
+x86_64 and aarch64 Linux, with the man page and shell completions, in two
+flavours:
+
+- `…-linux-musl` — fully static, runs on any Linux. It cannot load NVIDIA's
+  management library, so NVIDIA GPUs show no readings.
+- `…-linux-gnu` — linked against glibc 2.35 or newer; shows NVIDIA GPUs.
+  Take this one if you have an NVIDIA GPU.
 
 ```bash
-sha256sum -c raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz.sha256
-tar xzf raptop-v0.1.0-x86_64-unknown-linux-musl.tar.gz
-install -Dm755 raptop-v0.1.0-x86_64-unknown-linux-musl/raptop ~/.local/bin/raptop
+sha256sum -c raptop-v0.2.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar xzf raptop-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 raptop-v0.2.0-x86_64-unknown-linux-gnu/raptop ~/.local/bin/raptop
 ```
 
 ### With Cargo
@@ -126,7 +132,8 @@ cargo build --release      # → target/release/raptop
 
 A fully static musl binary: `just static` (or `just static aarch64-unknown-linux-musl`),
 which needs the musl target and a matching `<target>-gcc`; the Nix dev shell
-provides both for its own architecture.
+provides both for its own architecture. Like the musl release binaries, it
+shows no NVIDIA readings.
 
 ### Man page and completions
 
