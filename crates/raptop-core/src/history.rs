@@ -85,7 +85,7 @@ pub struct GpuSample {
     pub temperature: Option<f32>,
     /// Power draw in watts.
     pub power_watts: Option<f32>,
-    /// Graphics clock in MHz.
+    /// Graphics clock in MHz, while awake ([`GpuSnapshot::awake_mhz`]).
     pub graphics_mhz: Option<f32>,
 }
 
@@ -105,7 +105,7 @@ impl GpuSample {
             },
             temperature: gpu.temperature.map(|temperature| temperature.celsius),
             power_watts: gpu.power_watts,
-            graphics_mhz: gpu.graphics_mhz.map(|mhz| mhz as f32),
+            graphics_mhz: gpu.awake_mhz().map(|mhz| mhz as f32),
         }
     }
 }
@@ -366,6 +366,16 @@ mod tests {
         assert_eq!(last.temperature, Some(61.0));
         assert_eq!(last.power_watts, Some(120.0));
         assert_eq!(last.graphics_mhz, Some(1800.0));
+    }
+
+    #[test]
+    fn test_gpu_history_takes_the_requested_clock_when_caught_in_rc6() {
+        // An idle Intel iGPU naps between frames and reads 0 MHz; the
+        // clock it runs at while awake is the requested one.
+        let mut napping = gpu("0000:00:02.0", 3.0);
+        napping.graphics_mhz = Some(0);
+        napping.requested_mhz = Some(500);
+        assert_eq!(GpuSample::of(&napping).graphics_mhz, Some(500.0));
     }
 
     #[test]

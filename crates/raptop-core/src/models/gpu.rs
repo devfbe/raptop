@@ -121,6 +121,16 @@ impl GpuSnapshot {
         self.power_state == GpuPowerState::Suspended
     }
 
+    /// The graphics clock the GPU runs at while awake, in MHz: the actual
+    /// clock, or the requested one when the reading caught an Intel GPU
+    /// napping between frames (RC6, 0 MHz).
+    pub fn awake_mhz(&self) -> Option<u32> {
+        match self.graphics_mhz {
+            Some(0) => self.requested_mhz.or(Some(0)),
+            actual => actual,
+        }
+    }
+
     /// What identifies this GPU from one snapshot to the next: its PCI
     /// slot, else its DRM card, else its name (empty without any).
     pub fn history_key(&self) -> &str {

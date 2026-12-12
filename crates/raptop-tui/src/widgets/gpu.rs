@@ -270,7 +270,7 @@ fn compact_lines<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Vec<Line
     let mut parts = Vec::with_capacity(2);
     if let (Some(used), Some(total)) = (gpu.vram_used_bytes, gpu.vram_total_bytes) {
         parts.push(format!("VRAM {}", gib_pair(used, total)));
-    } else if let Some(clock) = awake_clock(gpu) {
+    } else if let Some(clock) = gpu.awake_mhz() {
         parts.push(format!("Clock {clock} MHz"));
     }
     if let Some(temperature) = gpu.temperature {
@@ -343,7 +343,7 @@ fn busy_line<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Line<'a> {
 /// it runs at the requested clock unless throttled (which the throttle
 /// line shows), so a 0 reading shows the requested clock instead.
 fn clock_line<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Line<'a> {
-    let clock = awake_clock(gpu);
+    let clock = gpu.awake_mhz();
     let max = gpu.graphics_max_mhz.filter(|max| *max > 0);
     let (fraction, value) = match (clock, max) {
         (Some(clock), Some(max)) => (
@@ -361,15 +361,6 @@ fn clock_line<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Line<'a> {
         value,
         width,
     )
-}
-
-/// The graphics clock the GPU runs at while awake: the requested clock
-/// for an Intel GPU whose actual clock read 0 because it slept (RC6).
-fn awake_clock(gpu: &GpuSnapshot) -> Option<u32> {
-    match gpu.graphics_mhz {
-        Some(0) => gpu.requested_mhz.or(Some(0)),
-        actual => actual,
-    }
 }
 
 /// `Temp  98°C  CPU package` or `Temp  71°C · 212/250 W · Fan 64%`
