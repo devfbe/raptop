@@ -61,7 +61,8 @@ detail view for each.
   loaded at runtime): a dashboard panel per GPU with how busy it is, its video
   memory, clock, temperature, power and fan, and whether — and why (power
   limit, thermal, …) — its clock is being throttled. A GPU powered down to save
-  energy is left asleep, not woken to be read
+  energy is left asleep, not woken to be read, and an idle one that may power
+  down is read only every 30 refreshes, so raptop does not keep it awake
 - **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process
   counts
 - **Alerts** — CPU, memory and swap usage are rated Ok, Careful, Warning or

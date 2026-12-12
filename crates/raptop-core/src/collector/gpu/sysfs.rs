@@ -51,6 +51,57 @@ pub(super) fn list_drm_cards(drm_root: &Path) -> Vec<DrmCard> {
     cards.into_iter().map(|(_, card)| card).collect()
 }
 
+/// A PCI device bound to a GPU driver, with its DRM card if it has one
+/// (an NVIDIA GPU has none while `nvidia_drm` is not loaded).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PciGpu {
+    /// The PCI slot, e.g. `0000:56:00.0`.
+    pub(super) slot: String,
+    /// The device's sysfs directory.
+    pub(super) device_dir: PathBuf,
+    /// The kernel driver.
+    pub(super) driver: String,
+    /// The DRM card of the device, e.g. `card0`.
+    pub(super) card: Option<String>,
+}
+
+/// The PCI devices bound to `driver`, listed in its sysfs directory
+/// `driver_dir` (`/sys/bus/pci/drivers/<driver>`), by slot, each with its
+/// DRM card among `cards`.
+pub(super) fn list_bound_devices(
+    driver_dir: &Path,
+    driver: &str,
+    cards: &[DrmCard],
+) -> Vec<PciGpu> {
+    let Ok(entries) = std::fs::read_dir(driver_dir) else {
+        return Vec::new();
+    };
+    let mut devices: Vec<PciGpu> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            // `0000:56:00.0`, not `bind`, `module` or `new_id`.
+            if !name.contains(':') || !name.contains('.') {
+                return None;
+            }
+            let slot = sanitize_display(name).into_owned();
+            let card = cards
+                .iter()
+                .find(|card| card.pci_slot.as_deref() == Some(slot.as_str()))
+                .map(|card| card.name.clone());
+            Some(PciGpu {
+                device_dir: entry.path(),
+                driver: driver.to_string(),
+                card,
+                slot,
+            })
+        })
+        .collect();
+    devices.sort_by(|a, b| a.slot.cmp(&b.slot));
+    devices
+}
+
 /// The name of the driver bound to a card's device.
 fn driver_name(card_dir: &Path) -> Option<String> {
     let driver = std::fs::read_link(card_dir.join("device/driver")).ok()?;
@@ -63,20 +114,25 @@ fn pci_slot(card_dir: &Path) -> Option<String> {
     Some(sanitize_display(device.file_name()?.to_str()?).into_owned())
 }
 
-/// Whether runtime power management has powered the card's device down
-/// (`suspended`) or is doing so (`suspending`). Reading this file does not
-/// wake the device; a missing file means it is awake.
-pub(super) fn is_suspended(card_dir: &Path) -> bool {
+/// Whether runtime power management has powered the PCI device at
+/// `device_dir` down (`suspended`) or is doing so (`suspending`). Reading
+/// this file does not wake the device; a missing file means it is awake.
+pub(super) fn is_suspended(device_dir: &Path) -> bool {
     matches!(
-        read_trimmed(&card_dir.join("device/power/runtime_status")).as_deref(),
+        read_trimmed(&device_dir.join("power/runtime_status")).as_deref(),
         Some("suspended" | "suspending")
     )
 }
 
-/// The PCIe link of a card's device, `None` if it reports none (e.g.
-/// integrated graphics).
-pub(super) fn pcie_link(card_dir: &Path) -> Option<GpuPcieLink> {
-    let device = card_dir.join("device");
+/// Whether runtime power management may power the PCI device at
+/// `device_dir` down when idle (`power/control` is `auto`, not `on`).
+pub(super) fn may_power_down(device_dir: &Path) -> bool {
+    read_trimmed(&device_dir.join("power/control")).as_deref() == Some("auto")
+}
+
+/// The PCIe link of the PCI device at `device`, `None` if it reports
+/// none (e.g. integrated graphics).
+pub(super) fn pcie_link(device: &Path) -> Option<GpuPcieLink> {
     let generation = |file: &str| pcie_generation(&read_trimmed(&device.join(file))?);
     let width = |file: &str| read_trimmed(&device.join(file))?.parse().ok();
     let link = GpuPcieLink {
@@ -126,19 +182,34 @@ pub(super) mod testing {
         std::fs::write(path, format!("{contents}\n")).expect("write");
     }
 
+    /// The roots of a fixture tree under `root`.
+    pub(in crate::collector) fn roots(root: &Path) -> super::super::GpuRoots {
+        super::super::GpuRoots {
+            drm: root.join("drm"),
+            nvidia_driver: root.join("drivers/nvidia"),
+        }
+    }
+
+    /// A PCI device `slot` bound to `driver`, without a DRM card:
+    /// `drivers/<driver>/<slot>` links to `devices/<slot>`, and back.
+    pub(in crate::collector) fn pci_device(root: &Path, slot: &str, driver: &str) -> PathBuf {
+        let device = root.join("devices").join(slot);
+        let driver_dir = root.join("drivers").join(driver);
+        std::fs::create_dir_all(&device).expect("mkdir");
+        std::fs::create_dir_all(&driver_dir).expect("mkdir");
+        std::os::unix::fs::symlink(&driver_dir, device.join("driver")).expect("symlink");
+        std::os::unix::fs::symlink(&device, driver_dir.join(slot)).expect("symlink");
+        device
+    }
+
     /// A DRM card `card` whose device is the PCI device `slot` bound to
     /// `driver`, laid out like sysfs: `cardN/device` and
     /// `device/driver` are symlinks. The DRM root is `root/drm`.
     pub(in crate::collector) fn card(root: &Path, card: &str, slot: &str, driver: &str) -> PathBuf {
-        let devices = root.join("devices");
-        let drivers = root.join("drivers");
-        std::fs::create_dir_all(devices.join(slot)).expect("mkdir");
-        std::fs::create_dir_all(drivers.join(driver)).expect("mkdir");
+        let device = pci_device(root, slot, driver);
         let dir = root.join("drm").join(card);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        std::os::unix::fs::symlink(devices.join(slot), dir.join("device")).expect("symlink");
-        std::os::unix::fs::symlink(drivers.join(driver), devices.join(slot).join("driver"))
-            .expect("symlink");
+        std::os::unix::fs::symlink(device, dir.join("device")).expect("symlink");
         dir
     }
 }
@@ -175,7 +246,7 @@ mod tests {
         write(&dir, "device/max_link_width", "16");
 
         assert_eq!(
-            pcie_link(&dir),
+            pcie_link(&dir.join("device")),
             Some(GpuPcieLink {
                 generation: Some(1),
                 width: Some(4),
@@ -189,14 +260,17 @@ mod tests {
     fn test_pcie_link_is_none_without_link_files() {
         let root = tempfile::tempdir().expect("tempdir");
         let dir = card(root.path(), "card0", "0000:00:02.0", "i915");
-        assert_eq!(pcie_link(&dir), None);
+        assert_eq!(pcie_link(&dir.join("device")), None);
     }
 
     #[test]
     fn test_runtime_status_tells_whether_a_card_is_suspended() {
         let root = tempfile::tempdir().expect("tempdir");
         let dir = card(root.path(), "card0", "0000:56:00.0", "nvidia");
-        assert!(!is_suspended(&dir), "no runtime_status means awake");
+        assert!(
+            !is_suspended(&dir.join("device")),
+            "no runtime_status means awake"
+        );
         for (status, suspended) in [
             ("active", false),
             ("resuming", false),
@@ -204,8 +278,19 @@ mod tests {
             ("suspending", true),
         ] {
             write(&dir, "device/power/runtime_status", status);
-            assert_eq!(is_suspended(&dir), suspended, "{status}");
+            assert_eq!(is_suspended(&dir.join("device")), suspended, "{status}");
         }
+    }
+
+    #[test]
+    fn test_only_devices_with_runtime_pm_on_auto_may_power_down() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let device = card(root.path(), "card0", "0000:03:00.0", "amdgpu").join("device");
+        assert!(!may_power_down(&device), "no control file");
+        write(&device, "power/control", "on");
+        assert!(!may_power_down(&device));
+        write(&device, "power/control", "auto");
+        assert!(may_power_down(&device));
     }
 
     #[test]

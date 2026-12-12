@@ -5,8 +5,9 @@
 //! uses), loaded at runtime by `nvml-wrapper`. Machines without the
 //! driver simply have no NVIDIA GPUs.
 //!
-//! The DRM cards bound to `nvidia` say which GPUs exist and where (their
-//! PCI slot). A GPU that runtime power management has powered down is not
+//! The PCI devices bound to `nvidia` (`/sys/bus/pci/drivers/nvidia`) say
+//! which GPUs exist and where; they have a DRM card only while
+//! `nvidia_drm` is loaded. A GPU that runtime power management has powered down is not
 //! read: any NVML call would wake it. While every NVIDIA GPU sleeps, NVML
 //! is shut down, and it is loaded again once one wakes up. If NVML cannot
 //! be loaded, the GPUs are reported with what sysfs knows, and loading is
@@ -21,7 +22,7 @@ use crate::models::{
 };
 use crate::sanitize::sanitize_display;
 
-use super::sysfs::{DrmCard, is_suspended, pcie_link};
+use super::sysfs::{PciGpu, is_suspended, pcie_link};
 
 /// How many refreshes to wait before trying again to load NVML.
 const RETRY_EVERY: u32 = 30;
@@ -84,20 +85,22 @@ impl NvidiaTracker {
         }
     }
 
-    /// Read the NVIDIA GPUs on `cards` (the DRM cards bound to `nvidia`).
-    pub(super) fn collect(&mut self, cards: &[DrmCard], details: bool) -> Vec<GpuSnapshot> {
-        let awake: Vec<bool> = cards.iter().map(|card| !is_suspended(&card.dir)).collect();
+    /// Read the NVIDIA GPUs `gpus` (the PCI devices bound to `nvidia`).
+    pub(super) fn collect(&mut self, gpus: &[PciGpu], details: bool) -> Vec<GpuSnapshot> {
+        let awake: Vec<bool> = gpus
+            .iter()
+            .map(|gpu| !is_suspended(&gpu.device_dir))
+            .collect();
         if awake.iter().any(|awake| *awake) {
             self.ensure_open();
         } else if self.source.is_open() {
             self.source.close();
         }
 
-        cards
-            .iter()
+        gpus.iter()
             .zip(awake)
-            .filter_map(|(card, awake)| {
-                let identity = identity(card);
+            .filter_map(|(gpu, awake)| {
+                let identity = identity(gpu);
                 if !awake {
                     return Some(GpuSnapshot {
                         power_state: GpuPowerState::Suspended,
@@ -107,11 +110,11 @@ impl NvidiaTracker {
                 if !self.source.is_open() {
                     return Some(GpuSnapshot {
                         nvml_unavailable: true,
-                        pcie: pcie_link(&card.dir),
+                        pcie: pcie_link(&gpu.device_dir),
                         ..identity
                     });
                 }
-                let reading = self.source.read(card.pci_slot.as_deref()?, details)?;
+                let reading = self.source.read(&gpu.slot, details)?;
                 Some(GpuSnapshot {
                     vendor: identity.vendor,
                     driver: identity.driver,
@@ -149,13 +152,13 @@ impl NvidiaTracker {
     }
 }
 
-/// What sysfs says about the NVIDIA GPU on `card`.
-fn identity(card: &DrmCard) -> GpuSnapshot {
+/// What sysfs says about the NVIDIA GPU `gpu`.
+fn identity(gpu: &PciGpu) -> GpuSnapshot {
     GpuSnapshot {
         vendor: GpuVendor::Nvidia,
-        driver: card.driver.clone(),
-        card: Some(card.name.clone()),
-        pci_slot: card.pci_slot.clone(),
+        driver: gpu.driver.clone(),
+        card: gpu.card.clone(),
+        pci_slot: Some(gpu.slot.clone()),
         ..GpuSnapshot::default()
     }
 }
@@ -368,8 +371,8 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    use super::super::sysfs::list_drm_cards;
     use super::super::sysfs::testing::{card, write};
+    use super::super::sysfs::{list_bound_devices, list_drm_cards};
     use std::path::PathBuf;
 
     use super::*;
@@ -440,14 +443,23 @@ mod tests {
         (NvidiaTracker::new(Box::new(source)), calls)
     }
 
-    /// An eGPU on Thunderbolt, as on the dev machine; returns the DRM root
-    /// and the card's directory.
-    fn egpu(root: &std::path::Path) -> (PathBuf, PathBuf) {
+    /// The NVIDIA GPUs of the fixture tree under `root`.
+    fn nvidia_gpus(root: &std::path::Path) -> Vec<PciGpu> {
+        list_bound_devices(
+            &root.join("drivers/nvidia"),
+            "nvidia",
+            &list_drm_cards(&root.join("drm")),
+        )
+    }
+
+    /// An eGPU on Thunderbolt, as on the dev machine; returns its card's
+    /// directory.
+    fn egpu(root: &std::path::Path) -> PathBuf {
         let dir = card(root, "card0", "0000:56:00.0", "nvidia");
         write(&dir, "device/power/runtime_status", "active");
         write(&dir, "device/current_link_speed", "2.5 GT/s PCIe");
         write(&dir, "device/current_link_width", "4");
-        (root.join("drm"), dir)
+        dir
     }
 
     #[test]
@@ -482,10 +494,10 @@ mod tests {
     #[test]
     fn test_awake_card_is_read_through_nvml() {
         let root = tempfile::tempdir().expect("tempdir");
-        let (drm, _) = egpu(root.path());
+        egpu(root.path());
         let (mut tracker, calls) = tracker(false);
 
-        let gpus = tracker.collect(&list_drm_cards(&drm), true);
+        let gpus = tracker.collect(&nvidia_gpus(root.path()), true);
 
         assert_eq!(gpus.len(), 1);
         let gpu = &gpus[0];
@@ -505,16 +517,16 @@ mod tests {
     #[test]
     fn test_sleeping_cards_close_nvml_and_are_not_read() {
         let root = tempfile::tempdir().expect("tempdir");
-        let (drm, dir) = egpu(root.path());
+        let dir = egpu(root.path());
         let (mut tracker, calls) = tracker(false);
         let set_status = |status: &str| write(&dir, "device/power/runtime_status", status);
 
         set_status("suspended");
-        let asleep = tracker.collect(&list_drm_cards(&drm), false);
+        let asleep = tracker.collect(&nvidia_gpus(root.path()), false);
         set_status("active");
-        let awake = tracker.collect(&list_drm_cards(&drm), false);
+        let awake = tracker.collect(&nvidia_gpus(root.path()), false);
         set_status("suspended");
-        let asleep_again = tracker.collect(&list_drm_cards(&drm), false);
+        let asleep_again = tracker.collect(&nvidia_gpus(root.path()), false);
 
         for gpus in [&asleep, &asleep_again] {
             assert_eq!(gpus.len(), 1);
@@ -532,8 +544,8 @@ mod tests {
     #[test]
     fn test_failed_nvml_load_is_retried_after_thirty_refreshes() {
         let root = tempfile::tempdir().expect("tempdir");
-        let (drm, _) = egpu(root.path());
-        let cards = list_drm_cards(&drm);
+        egpu(root.path());
+        let cards = nvidia_gpus(root.path());
         let (mut tracker, calls) = tracker(true);
 
         let gpus = tracker.collect(&cards, false);
@@ -564,7 +576,7 @@ mod tests {
         card(root.path(), "card3", "0000:99:00.0", "nvidia");
         let (mut tracker, _) = tracker(false);
 
-        let gpus = tracker.collect(&list_drm_cards(&root.path().join("drm")), false);
+        let gpus = tracker.collect(&nvidia_gpus(root.path()), false);
 
         assert!(gpus.is_empty());
     }

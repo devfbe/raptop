@@ -36,14 +36,14 @@ pub(super) fn read(card: &DrmCard) -> GpuSnapshot {
         pci_slot: card.pci_slot.clone(),
         ..GpuSnapshot::default()
     };
-    if is_suspended(&card.dir) {
+    let device = card.dir.join("device");
+    if is_suspended(&device) {
         return GpuSnapshot {
             power_state: GpuPowerState::Suspended,
             ..identity
         };
     }
 
-    let device = card.dir.join("device");
     let number = |file: &str| read_number(&device.join(file));
     let percent = |file: &str| number(file).map(|value| value as f32);
     let (graphics_mhz, graphics_max_mhz) = dpm_clocks(&device.join("pp_dpm_sclk"));
@@ -76,7 +76,7 @@ pub(super) fn read(card: &DrmCard) -> GpuSnapshot {
         fan_rpm: hwmon_number("fan1_input").and_then(|rpm| u32::try_from(rpm).ok()),
         fan_percent: hwmon_number("pwm1")
             .map(|pwm| ((pwm.min(255) as f32 * 100.0 / 255.0).round()) as u8),
-        pcie: pcie_link(&card.dir),
+        pcie: pcie_link(&device),
         ..identity
     }
 }

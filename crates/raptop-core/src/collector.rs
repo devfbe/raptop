@@ -53,6 +53,9 @@ const POWER_SUPPLY_ROOT: &str = "/sys/class/power_supply";
 /// Where the kernel lists DRM (graphics) devices.
 const DRM_ROOT: &str = "/sys/class/drm";
 
+/// The PCI devices bound to the NVIDIA driver.
+const NVIDIA_DRIVER_ROOT: &str = "/sys/bus/pci/drivers/nvidia";
+
 /// 🔬 The main system data collector.
 ///
 /// Wraps `sysinfo` types and produces [`SystemSnapshot`] instances.
@@ -178,7 +181,10 @@ impl SystemCollector {
         };
         let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
         let mut gpus = self.gpus.collect(
-            std::path::Path::new(DRM_ROOT),
+            &gpu::GpuRoots {
+                drm: DRM_ROOT.into(),
+                nvidia_driver: NVIDIA_DRIVER_ROOT.into(),
+            },
             std::time::Instant::now(),
             self.collect_gpu_details,
         );
