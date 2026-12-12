@@ -2,73 +2,73 @@
 source: crates/raptop-tui/tests/widget_snapshots.rs
 expression: "render_gpu_view(&[integrated_gpu(), nvidia], 80, 70)"
 ---
-╭ 🎮  GPUs ─────────────────────────────────────────────────────────────────────╮
-│🎮  Intel iGPU  card1 · i915                                                   │
-│  Load                                                                        │
-│    GPU                36.6%                                                  │
-│    Memory controller  —                                                      │
-│    Encoder            —                                                      │
-│    Decoder            —                                                      │
-│  Memory                                                                      │
-│    VRAM               —                                                      │
-│    GTT                —                                                      │
-│  Clocks                                                                      │
-│    Graphics           450 / 1300 MHz                                         │
-│    Requested          500 MHz                                                │
-│    SM                 —                                                      │
-│    Memory             —                                                      │
-│  Power & thermal                                                             │
-│    Temperature        82°C (CPU package)                                     │
-│    Power              —                                                      │
-│    Fan                —                                                      │
-│    Performance state  —                                                      │
-│  PCIe                                                                        │
-│    Link               —                                                      │
-│    Throughput RX / TX —                                                      │
-│  Throttle                                                                    │
-│    State              ✓ not throttled                                        │
-│  Driver                                                                      │
-│    Driver             i915                                                   │
-│    CUDA               —                                                      │
-│    PCI slot           —                                                      │
-│    DRM card           card1                                                  │
-│                                                                              │
-│🎮  NVIDIA GeForce RTX 2080 SUPER  card0 · nvidia                              │
-│  Load                                                                        │
-│    GPU                87.0%                                                  │
-│    Memory controller  12.0%                                                  │
-│    Encoder            0.0%                                                   │
-│    Decoder            3.0%                                                   │
-│  Memory                                                                      │
-│    VRAM               3.0 GiB / 8.0 GiB (38%)                                │
-│    GTT                —                                                      │
-│  Clocks                                                                      │
-│    Graphics           1995 / 2130 MHz                                        │
-│    Requested          —                                                      │
-│    SM                 1995 MHz                                               │
-│    Memory             7500 / 7751 MHz                                        │
-│  Power & thermal                                                             │
-│    Temperature        71°C                                                   │
-│    Power              212 W of 250 W                                         │
-│    Fan                64%                                                    │
-│    Performance state  P2                                                     │
-│  PCIe                                                                        │
-│    Link               Gen3 x4 (max Gen3 x16)                                 │
-│    Throughput RX / TX 244.1 KiB/s / 1.1 MiB/s                                │
-│  Throttle                                                                    │
-│    State              ✓ not throttled                                        │
-│  Driver                                                                      │
-│    Driver             nvidia 595.104.02                                      │
-│    CUDA               13.2                                                   │
-│    PCI slot           0000:56:00.0                                           │
-│    DRM card           card0                                                  │
-│  Processes                                                                   │
-│    PID      Name                 Type            VRAM                        │
-│    509012   .colmap-wrapped      Compute    446.0 MiB                        │
-│    409427   .blender-wrappe      Graphics   353.9 MiB                        │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
+╭ 🎮  Intel iGPU  card1 · i915 ─────────────────────────────────────────────────╮
+│┌ Load 37% ──────────────┐┌ Temp 82°C ─────────────┐┌ Clock 450 MHz ─────────┐│
+││                        ││                        ││                        ││
+││                        ││                        ││                        ││
+││                        ││                        ││                        ││
+││                        ││                        ││                        ││
+│└────────────────────────┘└────────────────────────┘└────────────────────────┘│
+│Load                                                                          │
+│  GPU                36.6%                                                    │
+│  Memory controller  —                                                        │
+│  Encoder            —                                                        │
+│  Decoder            —                                                        │
+│Memory                                                                        │
+│  VRAM               —                                                        │
+│  GTT                —                                                        │
+│Clocks                                                                        │
+│  Graphics           450 / 1300 MHz                                           │
+│  Requested          500 MHz                                                  │
+│  SM                 —                                                        │
+│  Memory             —                                                        │
+│Power & thermal                                                               │
+│  Temperature        82°C (CPU package)                                       │
+│  Power              —                                                        │
+│  Fan                —                                                        │
+│  Performance state  —                                                        │
+│PCIe                                                                          │
+│  Link               —                                                        │
+│  Throughput RX / TX —                                                        │
+│Throttle                                                                      │
+│  State              ✓ not throttled                                          │
+│Driver                                                                        │
+│  Driver             i915                                                     │
+│  CUDA               —                                                        │
+│  PCI slot           —                                                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ 🎮  NVIDIA GeForce RTX 2080 SUPER  card0 · nvidia ────────────────────────────╮
+│┌ Load 87% ────────┐┌ VRAM 38% ───────┐┌ Temp 71°C ───────┐┌ Power 212 W ────┐│
+││                  ││                 ││                  ││                 ││
+││                  ││                 ││                  ││                 ││
+││                  ││                 ││                  ││                 ││
+││                  ││                 ││                  ││                 ││
+│└──────────────────┘└─────────────────┘└──────────────────┘└─────────────────┘│
+│Load                                                                          │
+│  GPU                87.0%                                                    │
+│  Memory controller  12.0%                                                    │
+│  Encoder            0.0%                                                     │
+│  Decoder            3.0%                                                     │
+│Memory                                                                        │
+│  VRAM               3.0 GiB / 8.0 GiB (38%)                                  │
+│  GTT                —                                                        │
+│Clocks                                                                        │
+│  Graphics           1995 / 2130 MHz                                          │
+│  Requested          —                                                        │
+│  SM                 1995 MHz                                                 │
+│  Memory             7500 / 7751 MHz                                          │
+│Power & thermal                                                               │
+│  Temperature        71°C                                                     │
+│  Power              212 W of 250 W                                           │
+│  Fan                64%                                                      │
+│  Performance state  P2                                                       │
+│PCIe                                                                          │
+│  Link               Gen3 x4 (max Gen3 x16)                                   │
+│  Throughput RX / TX 244.1 KiB/s / 1.1 MiB/s                                  │
+│Throttle                                                                      │
+│  State              ✓ not throttled                                          │
+│Driver                                                                        │
+│  Driver             nvidia 595.104.02                                        │
+│  CUDA               13.2                                                     │
+│  PCI slot           0000:56:00.0                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯

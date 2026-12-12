@@ -1815,6 +1815,7 @@ impl App {
                 body,
                 &self.theme,
                 &self.snapshot.gpus,
+                &self.history,
                 &mut self.gpu_scroll,
             ),
             View::System => self.draw_system_view(frame, body),
@@ -4267,16 +4268,10 @@ mod tests {
             app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         }
         screen_text(&mut app, 100, 30);
-        let lines = gpu_detail::line_count(&app.snapshot.gpus);
-        assert!(
-            lines > 30,
-            "content must be taller than the screen: {lines}"
-        );
+        // Three stacked panels on 30 rows: each shows about 8 of its ~30
+        // reading lines.
         let max = app.gpu_scroll;
-        assert!(
-            max > 0 && usize::from(max) < lines,
-            "scroll {max} of {lines}"
-        );
+        assert!(max > 0 && max < 30, "scroll {max}");
 
         app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         screen_text(&mut app, 100, 30);

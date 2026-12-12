@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 
 use ratatui::{Terminal, backend::TestBackend};
 
+use raptop_core::history::History;
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
@@ -2129,12 +2130,23 @@ fn snapshot_gpu_four_gpus_title_only() {
 //  GPU view
 // ═══════════════════════════════════════════════════════════════════════
 
-/// Render the GPU view `width`×`height`, scrolled to the top.
+/// Render the GPU view `width`×`height` without history, scrolled to the
+/// top.
 fn render_gpu_view(gpus: &[GpuSnapshot], width: u16, height: u16) -> String {
+    render_gpu_view_with(gpus, &History::new(60), width, height)
+}
+
+/// Render the GPU view `width`×`height` with `history`, scrolled to the top.
+fn render_gpu_view_with(
+    gpus: &[GpuSnapshot],
+    history: &History,
+    width: u16,
+    height: u16,
+) -> String {
     let theme = Theme::cyberpunk();
     let mut scroll = 0;
     render_to_string(width, height, |frame| {
-        gpu_detail::render_gpu_detail(frame, frame.area(), &theme, gpus, &mut scroll);
+        gpu_detail::render_gpu_detail(frame, frame.area(), &theme, gpus, history, &mut scroll);
     })
 }
 
@@ -2185,6 +2197,31 @@ fn snapshot_gpu_detail_amd_suspended() {
         ..GpuSnapshot::default()
     }];
     insta::assert_snapshot!("gpu_detail_amd_suspended", render_gpu_view(&gpus, 60, 8));
+}
+
+#[test]
+fn snapshot_gpu_detail_side_by_side_with_charts_and_a_nap() {
+    // 40 refreshes: the iGPU idles along, the eGPU ramps up, sleeps for
+    // ten refreshes, then renders.
+    let mut history = History::new(300);
+    for tick in 0..40_u16 {
+        let mut nvidia = nvidia_gpu();
+        nvidia.busy_percent = Some(f32::from(tick * 2));
+        if (15..25).contains(&tick) {
+            nvidia.power_state = GpuPowerState::Suspended;
+        }
+        let mut intel = integrated_gpu();
+        intel.busy_percent = Some(f32::from(tick % 5));
+        history.record(&raptop_core::models::SystemSnapshot {
+            gpus: vec![intel, nvidia],
+            ..Default::default()
+        });
+    }
+    let gpus = [integrated_gpu(), nvidia_gpu()];
+    insta::assert_snapshot!(
+        "gpu_detail_side_by_side_with_charts",
+        render_gpu_view_with(&gpus, &history, 140, 24)
+    );
 }
 
 #[test]
