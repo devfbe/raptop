@@ -187,7 +187,7 @@ Press `?` in raptop for the same overview.
 | `5` | Network |
 | `6` | Processes |
 | `7` / `B` | Hardware health: sensors, batteries, fans, pressure |
-| `a` | GPUs: every reading (load, memory, clocks, power, PCIe, throttling, driver) and the processes using each GPU |
+| `g` | GPUs: every reading (load, memory, clocks, power, PCIe, throttling, driver) and the processes using each GPU |
 | `8` | System information (neofetch-style) |
 | `9` | Cgroup explorer |
 | `0` | Network connections |
@@ -201,7 +201,7 @@ Press `?` in raptop for the same overview.
 | Key | Action |
 |-----|--------|
 | `j` / `↓`, `k` / `↑` | Next / previous row |
-| `g` / `Home`, `G` / `End` | First / last row |
+| `Home`, `G` / `End` | First / last row |
 | `←` / `→` | Scroll the columns of a table that does not fit |
 
 ### Process table

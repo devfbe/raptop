@@ -42,7 +42,7 @@
 //!
 //! ## Interactions
 //!
-//! Read-only — the GPU view (`a`) has every reading.
+//! Read-only — the GPU view (`g`) has every reading.
 
 use ratatui::{
     Frame,

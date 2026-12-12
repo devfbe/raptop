@@ -27,7 +27,7 @@
 //!
 //! ## Interactions
 //!
-//! `↑`/`↓` (`k`/`j`) scroll, `Home`/`End` (`g`/`G`) jump to the top or the
+//! `↑`/`↓` (`k`/`j`) scroll, `Home` / `End` (`G`) jump to the top or the
 //! end. Read-only otherwise.
 
 use ratatui::{

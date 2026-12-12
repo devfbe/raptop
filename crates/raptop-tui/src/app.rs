@@ -910,7 +910,7 @@ impl App {
             KeyCode::Char('8') => self.set_view(View::System),
             KeyCode::Char('9') => self.set_view(View::CgroupExplorer),
             KeyCode::Char('0') => self.set_view(View::Connections),
-            KeyCode::Char('a') => self.set_view(View::Gpu),
+            KeyCode::Char('g') => self.set_view(View::Gpu),
             KeyCode::Tab => self.set_view(self.view.next()),
             KeyCode::BackTab => {
                 // Shift+Tab: cycle focused panel within Dashboard or ProcessDetail view
@@ -1062,7 +1062,8 @@ impl App {
                 View::Gpu => self.gpu_scroll = self.gpu_scroll.saturating_sub(1),
                 _ => {}
             },
-            KeyCode::Home | KeyCode::Char('g') => match self.view {
+            // `g` opens the GPU view; only `Home` jumps to the first row.
+            KeyCode::Home => match self.view {
                 View::CgroupExplorer => {
                     self.cgroup_state.selected = 0;
                     self.cgroup_state.scroll_offset = 0;
@@ -2404,7 +2405,7 @@ impl App {
             (View::Network, "Net", "5"),
             (View::Process, "Proc", "6"),
             (View::Health, "Health", "7"),
-            (View::Gpu, "GPU", "a"),
+            (View::Gpu, "GPU", "g"),
             (View::System, "Sys", "8"),
             (View::CgroupExplorer, "Cgrp", "9"),
             (View::Connections, "Conn", "0"),
@@ -4220,7 +4221,7 @@ mod tests {
             ('8', View::System),
             ('9', View::CgroupExplorer),
             ('0', View::Connections),
-            ('a', View::Gpu),
+            ('g', View::Gpu),
         ];
         for (key, view) in expected {
             let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
@@ -4239,7 +4240,7 @@ mod tests {
                 gpu_details: false,
             }
         );
-        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
         assert_eq!(
             app.snapshot_job(),
             Job::Snapshot {
@@ -4261,7 +4262,7 @@ mod tests {
             gpus: vec![gpu.clone(), gpu.clone(), gpu],
             ..fixture_snapshot()
         });
-        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
         for _ in 0..500 {
             app.handle_key(KeyCode::Down, KeyModifiers::NONE);
         }
@@ -4291,10 +4292,30 @@ mod tests {
     #[test]
     fn test_esc_leaves_the_gpu_view_for_the_dashboard() {
         let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
-        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
         assert_eq!(app.view, View::Dashboard);
         assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn test_g_opens_the_gpu_view_from_a_list_view() {
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('6'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
+        assert_eq!(app.view, View::Gpu);
+    }
+
+    #[test]
+    fn test_home_still_jumps_to_the_first_process() {
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('6'), KeyModifiers::NONE);
+        screen_text(&mut app, 100, 30); // counts the visible rows
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        assert_ne!(app.process_state.table_state.selected(), Some(0));
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(app.process_state.table_state.selected(), Some(0));
+        assert_eq!(app.view, View::Process);
     }
 
     #[test]
