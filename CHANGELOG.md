@@ -7,13 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
+GPUs: every GPU in the machine — Intel, AMD and NVIDIA — on the dashboards
+and in a view of its own.
+
 ### Added
 
-- Intel GPU panel on both dashboards, shown only when an `i915` or `xe` GPU is
-  present: busy share (from RC6 / idle residency), actual and maximum clock,
-  temperature (the CPU package's for integrated graphics) and whether the clock
-  is throttled, with the reasons the firmware reports (PL1, PL2, PL4, PROCHOT,
-  thermal, …).
+- GPU panel on both dashboards, one per GPU, shown only when a GPU is present:
+  Intel (`i915`, `xe`), AMD (`amdgpu`) and NVIDIA (through NVML, loaded at
+  runtime). It shows how busy the GPU is, now and as a sparkline of the last
+  refreshes, its video memory, clock, temperature, power draw and fan, and
+  whether — and why (PL1, PL2, PL4, PROCHOT, power cap, thermal, …) — its clock
+  is throttled. When space is short the panels shrink to two rows, then to
+  their title.
+- GPU view (`g`): one panel per GPU with charts of load, video memory,
+  temperature, power and clock, and every reading the driver hands out without
+  root (encoder and decoder load, memory clock, performance state, PCIe link
+  and throughput, driver and CUDA version, …), plus the processes using the
+  GPU with their video memory.
+- A GPU powered down by runtime power management is shown as asleep, not woken
+  up to be read; an idle one that may power down is read only every 30
+  refreshes, so raptop does not keep it awake. Its charts show a gap while it
+  slept.
+- Release binaries for glibc (`x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu`) next to the static musl ones. Only these show
+  NVIDIA GPUs: a static binary cannot load NVIDIA's management library.
+
+### Changed
+
+- `g` opens the GPU view; in lists, `Home` jumps to the first row (`G` and
+  `End` still jump to the last).
+
+### Fixed
+
+- raptop no longer keeps running at full CPU after its terminal goes away (a
+  closed window, a dropped SSH connection, a killed tmux pane), deaf even to
+  `SIGTERM`; it quits.
+- `serde_json` updated to 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659).
 
 ## [0.1.0] - 2026-10-01
 
@@ -105,5 +137,6 @@ Fixes made while preparing the release:
   drops the unsound `lru` 0.12 (RUSTSEC-2026-0002, RUSTSEC-2026-0253) and the
   unmaintained `paste` (RUSTSEC-2024-0436).
 
-[Unreleased]: https://github.com/devfbe/raptop/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/devfbe/raptop/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/devfbe/raptop/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/devfbe/raptop/releases/tag/v0.1.0
