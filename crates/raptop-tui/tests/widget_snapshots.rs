@@ -18,7 +18,7 @@ use ratatui::{Terminal, backend::TestBackend};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuDriver, GpuSnapshot, GpuTemperature,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuSnapshot, GpuTemperature,
     GpuTemperatureSource, GpuThrottle, GpuThrottleReason, LoadAverage, MemoryMapEntry,
     MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol, NetState,
     NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine,
@@ -1928,18 +1928,19 @@ fn snapshot_container_detail_exited_podman() {
 /// An Alder Lake iGPU at a third of its clock, running hot but unthrottled.
 fn integrated_gpu() -> GpuSnapshot {
     GpuSnapshot {
-        card: "card1".into(),
-        driver: GpuDriver::I915,
+        card: Some("card1".into()),
+        driver: "i915".into(),
         integrated: true,
         busy_percent: Some(36.6),
-        frequency_mhz: Some(450),
-        requested_frequency_mhz: Some(500),
-        max_frequency_mhz: Some(1300),
+        graphics_mhz: Some(450),
+        requested_mhz: Some(500),
+        graphics_max_mhz: Some(1300),
         throttle: Some(GpuThrottle::default()),
         temperature: Some(GpuTemperature {
             celsius: 82.0,
             source: GpuTemperatureSource::CpuPackage,
         }),
+        ..GpuSnapshot::default()
     }
 }
 
@@ -1957,13 +1958,13 @@ fn snapshot_gpu_integrated_not_throttled() {
 fn snapshot_gpu_discrete_throttled_with_reasons() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        card: "card0".into(),
-        driver: GpuDriver::Xe,
+        card: Some("card0".into()),
+        driver: "xe".into(),
         integrated: false,
         busy_percent: Some(99.0),
-        frequency_mhz: Some(2100),
-        requested_frequency_mhz: Some(2850),
-        max_frequency_mhz: Some(2850),
+        graphics_mhz: Some(2100),
+        requested_mhz: Some(2850),
+        graphics_max_mhz: Some(2850),
         throttle: Some(GpuThrottle {
             active: true,
             reasons: vec![GpuThrottleReason::Pl1, GpuThrottleReason::Thermal],
@@ -1972,6 +1973,7 @@ fn snapshot_gpu_discrete_throttled_with_reasons() {
             celsius: 91.0,
             source: GpuTemperatureSource::Gpu,
         }),
+        ..GpuSnapshot::default()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
         gpu::render_gpus(frame, frame.area(), &theme, &gpus);
@@ -1983,7 +1985,8 @@ fn snapshot_gpu_discrete_throttled_with_reasons() {
 fn snapshot_gpu_first_refresh_without_readings() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        card: "card0".into(),
+        card: Some("card0".into()),
+        driver: "i915".into(),
         integrated: true,
         ..GpuSnapshot::default()
     }];
@@ -1999,8 +2002,8 @@ fn snapshot_gpu_first_refresh_without_readings() {
 fn snapshot_gpu_asleep_between_frames() {
     let theme = Theme::cyberpunk();
     let gpus = [GpuSnapshot {
-        frequency_mhz: Some(0),
-        requested_frequency_mhz: Some(350),
+        graphics_mhz: Some(0),
+        requested_mhz: Some(350),
         busy_percent: Some(4.2),
         ..integrated_gpu()
     }];

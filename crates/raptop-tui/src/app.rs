@@ -4731,7 +4731,7 @@ mod tests {
 
             app.apply_snapshot(SystemSnapshot {
                 gpus: vec![raptop_core::models::GpuSnapshot {
-                    card: "card1".into(),
+                    card: Some("card1".into()),
                     integrated: true,
                     ..Default::default()
                 }],

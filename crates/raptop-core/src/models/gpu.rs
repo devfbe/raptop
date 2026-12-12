@@ -1,51 +1,111 @@
 //! # 🎮 GPU Models
 //!
-//! Data structures for Intel graphics, read from the DRM devices under
-//! `/sys/class/drm/` that are driven by `i915` or `xe`: how busy the GPU
-//! is, its clock, whether its clock is being held back and why, and its
-//! temperature.
+//! Vendor-neutral data structures for GPUs: Intel graphics (`i915`, `xe`)
+//! and AMD (`amdgpu`) read from `/sys/class/drm`, NVIDIA read through NVML.
+//! How busy a GPU is, its memory, clocks, power, temperature and fan,
+//! its PCIe link, whether its clock is held back and why, and the
+//! processes using it. Which of these a GPU reports depends on its
+//! vendor, driver and hardware, so every reading is optional.
 
 use serde::{Deserialize, Serialize};
 
-/// 🎮 Snapshot of one Intel GPU.
+/// 🎮 Snapshot of one GPU.
 ///
-/// Every reading is optional: which files a driver offers depends on the
-/// driver (`i915` or `xe`), the kernel version and the hardware.
+/// Every reading is optional: which values a driver offers depends on the
+/// vendor, the driver, the kernel version and the hardware. A reading the
+/// driver does not support is `None`, never `0`.
 ///
 /// # Examples
 ///
 /// ```
-/// use raptop_core::models::{GpuDriver, GpuSnapshot};
+/// use raptop_core::models::{GpuSnapshot, GpuVendor};
 ///
 /// let gpu = GpuSnapshot::default();
-/// assert_eq!(gpu.driver, GpuDriver::I915);
+/// assert_eq!(gpu.vendor, GpuVendor::Intel);
 /// assert!(gpu.busy_percent.is_none());
 /// assert!(!gpu.is_throttled());
+/// assert!(!gpu.is_asleep());
 /// ```
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GpuSnapshot {
+    /// Who made the GPU.
+    pub vendor: GpuVendor,
+    /// The kernel driver: `i915`, `xe`, `amdgpu` or `nvidia`.
+    pub driver: String,
+    /// The product name, where the driver reports one (NVIDIA).
+    pub name: Option<String>,
     /// The DRM card, e.g. `card1`.
-    pub card: String,
-    /// The kernel driver.
-    pub driver: GpuDriver,
-    /// `true` for the graphics built into the CPU (PCI slot `00:02.0`),
-    /// `false` for a discrete card.
+    pub card: Option<String>,
+    /// The PCI slot in sysfs form, e.g. `0000:56:00.0`.
+    pub pci_slot: Option<String>,
+    /// `true` for graphics built into the CPU, `false` for a discrete card.
     pub integrated: bool,
-    /// Share of the last refresh interval the GPU was awake (not in its
-    /// RC6 / idle power state), `0.0..=100.0`. `None` on the first refresh
-    /// and when the driver does not report idle residency.
+    /// Whether the GPU is awake or powered down by runtime power
+    /// management. A suspended GPU is not read, so it has no readings.
+    pub power_state: GpuPowerState,
+    /// `true` for an NVIDIA GPU whose management library (NVML) could
+    /// not be loaded: only what sysfs knows about it is reported.
+    pub nvml_unavailable: bool,
+    /// The version of the kernel driver, where reported (NVIDIA).
+    pub driver_version: Option<String>,
+    /// The CUDA version the driver supports, e.g. `12.9` (NVIDIA).
+    pub cuda_version: Option<String>,
+    /// How busy the GPU was, `0.0..=100.0`. For Intel: the share of the
+    /// last refresh interval it was awake (not in RC6 / idle); `None` on
+    /// the first refresh.
     pub busy_percent: Option<f32>,
-    /// The clock the GPU actually runs at, in MHz (0 while it sleeps).
-    pub frequency_mhz: Option<u32>,
-    /// The clock the driver asked for, in MHz.
-    pub requested_frequency_mhz: Option<u32>,
-    /// The highest clock the hardware supports (`RP0`), in MHz.
-    pub max_frequency_mhz: Option<u32>,
-    /// Whether the clock is held below the requested one, and why.
-    /// `None` when the driver does not report it.
-    pub throttle: Option<GpuThrottle>,
+    /// How busy the memory controller was, `0.0..=100.0`.
+    pub memory_controller_percent: Option<f32>,
+    /// How busy the video encoder was, `0.0..=100.0`.
+    pub encoder_percent: Option<f32>,
+    /// How busy the video decoder was, `0.0..=100.0`.
+    pub decoder_percent: Option<f32>,
+    /// Video memory in use, in bytes.
+    pub vram_used_bytes: Option<u64>,
+    /// Video memory in total, in bytes.
+    pub vram_total_bytes: Option<u64>,
+    /// System memory mapped for the GPU (GTT) in use, in bytes (AMD).
+    pub gtt_used_bytes: Option<u64>,
+    /// System memory the GPU may map (GTT), in bytes (AMD).
+    pub gtt_total_bytes: Option<u64>,
+    /// The graphics clock, in MHz. Intel reports 0 while the GPU sleeps.
+    pub graphics_mhz: Option<u32>,
+    /// The graphics clock the driver asked for, in MHz (Intel).
+    pub requested_mhz: Option<u32>,
+    /// The highest graphics clock the hardware supports, in MHz.
+    pub graphics_max_mhz: Option<u32>,
+    /// The streaming multiprocessor clock, in MHz (NVIDIA).
+    pub sm_mhz: Option<u32>,
+    /// The memory clock, in MHz.
+    pub memory_mhz: Option<u32>,
+    /// The highest memory clock, in MHz.
+    pub memory_max_mhz: Option<u32>,
+    /// Power drawn, in watts.
+    pub power_watts: Option<f32>,
+    /// The power limit in effect, in watts.
+    pub power_limit_watts: Option<f32>,
+    /// The performance state: `P0`–`P15` (NVIDIA) or the DPM level, e.g.
+    /// `auto` (AMD).
+    pub performance_state: Option<String>,
     /// The GPU's temperature, if known.
     pub temperature: Option<GpuTemperature>,
+    /// Fan speed, as a share of its maximum, `0..=100`.
+    pub fan_percent: Option<u8>,
+    /// Fan speed, in revolutions per minute.
+    pub fan_rpm: Option<u32>,
+    /// The PCIe link the GPU sits on.
+    pub pcie: Option<GpuPcieLink>,
+    /// PCIe traffic to the GPU, in bytes per second (NVIDIA; only read
+    /// on request, it takes tens of milliseconds).
+    pub pcie_rx_bytes_per_sec: Option<u64>,
+    /// PCIe traffic from the GPU, in bytes per second (NVIDIA; see
+    /// [`Self::pcie_rx_bytes_per_sec`]).
+    pub pcie_tx_bytes_per_sec: Option<u64>,
+    /// Whether the clock is held back, and why. `None` when the driver
+    /// does not report it.
+    pub throttle: Option<GpuThrottle>,
+    /// The processes using the GPU, where the driver reports them (NVIDIA).
+    pub processes: Vec<GpuProcess>,
 }
 
 impl GpuSnapshot {
@@ -55,26 +115,79 @@ impl GpuSnapshot {
             .as_ref()
             .is_some_and(|throttle| throttle.active)
     }
+
+    /// Whether runtime power management has powered the GPU down.
+    pub fn is_asleep(&self) -> bool {
+        self.power_state == GpuPowerState::Suspended
+    }
 }
 
-/// 🧩 The kernel driver of an Intel GPU.
+/// 🏭 Who made a GPU.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum GpuDriver {
-    /// `i915` — Intel graphics up to Meteor Lake and Arc Alchemist.
+pub enum GpuVendor {
+    /// Intel graphics (`i915`, `xe`).
     #[default]
-    I915,
-    /// `xe` — Lunar Lake, Arc Battlemage and newer.
-    Xe,
+    Intel,
+    /// NVIDIA, with the proprietary driver.
+    Nvidia,
+    /// AMD (`amdgpu`).
+    Amd,
 }
 
-impl GpuDriver {
-    /// The driver's kernel module name.
+impl GpuVendor {
+    /// The vendor's name for display.
     pub fn name(self) -> &'static str {
         match self {
-            Self::I915 => "i915",
-            Self::Xe => "xe",
+            Self::Intel => "Intel",
+            Self::Nvidia => "NVIDIA",
+            Self::Amd => "AMD",
         }
     }
+}
+
+/// 💤 Whether a GPU is powered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GpuPowerState {
+    /// Powered and readable.
+    #[default]
+    Active,
+    /// Powered down by runtime power management; reading it would wake it.
+    Suspended,
+}
+
+/// 🔌 The PCIe link of a GPU.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuPcieLink {
+    /// The PCIe generation the link runs at now (1–6).
+    pub generation: Option<u8>,
+    /// The lanes the link uses now.
+    pub width: Option<u8>,
+    /// The highest generation the link supports.
+    pub max_generation: Option<u8>,
+    /// The most lanes the link supports.
+    pub max_width: Option<u8>,
+}
+
+/// ⚙️ A process using a GPU.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuProcess {
+    /// Process ID.
+    pub pid: u32,
+    /// Process name, empty if the process is not (or no longer) known.
+    pub name: String,
+    /// What the process uses the GPU for.
+    pub kind: GpuProcessKind,
+    /// Video memory it uses, in bytes, if reported.
+    pub vram_bytes: Option<u64>,
+}
+
+/// 🧮 What a process uses a GPU for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GpuProcessKind {
+    /// Compute (CUDA, OpenCL …).
+    Compute,
+    /// Graphics (a display server, a game …).
+    Graphics,
 }
 
 /// 🐢 Whether, and why, the GPU's clock is held back.
@@ -106,11 +219,21 @@ pub enum GpuThrottleReason {
     VrTdc,
     /// Voltage regulator thermal alert.
     VrThermalert,
+    /// NVIDIA: the software power cap (the power limit).
+    SwPowerCap,
+    /// NVIDIA: hardware slowdown (temperature or power brake signal).
+    HwSlowdown,
+    /// NVIDIA: the software thermal limit.
+    SwThermal,
+    /// NVIDIA: the hardware thermal limit.
+    HwThermal,
+    /// NVIDIA: the external power brake signal.
+    HwPowerBrake,
 }
 
 impl GpuThrottleReason {
-    /// Every reason, in display order.
-    pub const ALL: [Self; 8] = [
+    /// The reasons Intel GPUs report, in display order.
+    pub const INTEL: [Self; 8] = [
         Self::Pl1,
         Self::Pl2,
         Self::Pl4,
@@ -121,18 +244,24 @@ impl GpuThrottleReason {
         Self::VrThermalert,
     ];
 
-    /// The suffix of the reason's sysfs file: `throttle_reason_<suffix>`
-    /// (`i915`) or `throttle/reason_<suffix>` (`xe`).
-    pub fn sysfs_suffix(self) -> &'static str {
+    /// The suffix of the reason's Intel sysfs file:
+    /// `throttle_reason_<suffix>` (`i915`) or `throttle/reason_<suffix>`
+    /// (`xe`). `None` for the reasons only NVIDIA reports.
+    pub fn intel_sysfs_suffix(self) -> Option<&'static str> {
         match self {
-            Self::Pl1 => "pl1",
-            Self::Pl2 => "pl2",
-            Self::Pl4 => "pl4",
-            Self::Prochot => "prochot",
-            Self::Ratl => "ratl",
-            Self::Thermal => "thermal",
-            Self::VrTdc => "vr_tdc",
-            Self::VrThermalert => "vr_thermalert",
+            Self::Pl1 => Some("pl1"),
+            Self::Pl2 => Some("pl2"),
+            Self::Pl4 => Some("pl4"),
+            Self::Prochot => Some("prochot"),
+            Self::Ratl => Some("ratl"),
+            Self::Thermal => Some("thermal"),
+            Self::VrTdc => Some("vr_tdc"),
+            Self::VrThermalert => Some("vr_thermalert"),
+            Self::SwPowerCap
+            | Self::HwSlowdown
+            | Self::SwThermal
+            | Self::HwThermal
+            | Self::HwPowerBrake => None,
         }
     }
 
@@ -147,6 +276,11 @@ impl GpuThrottleReason {
             Self::Thermal => "thermal",
             Self::VrTdc => "VR current",
             Self::VrThermalert => "VR thermal",
+            Self::SwPowerCap => "power cap",
+            Self::HwSlowdown => "HW slowdown",
+            Self::SwThermal => "SW thermal",
+            Self::HwThermal => "HW thermal",
+            Self::HwPowerBrake => "power brake",
         }
     }
 }
@@ -185,5 +319,13 @@ mod tests {
             reasons: vec![GpuThrottleReason::Pl1],
         });
         assert!(gpu.is_throttled());
+    }
+
+    #[test]
+    fn test_gpu_is_asleep_only_when_suspended() {
+        let mut gpu = GpuSnapshot::default();
+        assert!(!gpu.is_asleep());
+        gpu.power_state = GpuPowerState::Suspended;
+        assert!(gpu.is_asleep());
     }
 }

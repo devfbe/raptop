@@ -85,7 +85,7 @@ fn render_gpu(frame: &mut Frame, area: Rect, theme: &Theme, gpu: &GpuSnapshot) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("{} · {} ", gpu.card, gpu.driver.name()),
+            format!("{} · {} ", gpu.card.as_deref().unwrap_or("?"), gpu.driver),
             Style::default().fg(theme.fg_dim),
         ),
     ];
@@ -139,11 +139,11 @@ fn busy_line<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Line<'a> {
 /// it runs at the requested clock unless throttled (which the throttle
 /// line shows), so a 0 reading shows the requested clock instead.
 fn clock_line<'a>(theme: &Theme, gpu: &GpuSnapshot, width: usize) -> Line<'a> {
-    let clock = match gpu.frequency_mhz {
-        Some(0) => gpu.requested_frequency_mhz.or(Some(0)),
+    let clock = match gpu.graphics_mhz {
+        Some(0) => gpu.requested_mhz.or(Some(0)),
         actual => actual,
     };
-    let max = gpu.max_frequency_mhz.filter(|max| *max > 0);
+    let max = gpu.graphics_max_mhz.filter(|max| *max > 0);
     let (fraction, value) = match (clock, max) {
         (Some(clock), Some(max)) => (
             f64::from(clock) / f64::from(max),
@@ -284,9 +284,9 @@ mod tests {
     #[test]
     fn test_clock_of_a_gpu_caught_asleep_is_the_requested_clock() {
         let gpu = GpuSnapshot {
-            frequency_mhz: Some(0),
-            requested_frequency_mhz: Some(350),
-            max_frequency_mhz: Some(1300),
+            graphics_mhz: Some(0),
+            requested_mhz: Some(350),
+            graphics_max_mhz: Some(1300),
             ..GpuSnapshot::default()
         };
         let line = text(&clock_line(&Theme::cyberpunk(), &gpu, 60));
@@ -296,9 +296,9 @@ mod tests {
     #[test]
     fn test_clock_of_an_awake_gpu_shows_actual_against_max() {
         let gpu = GpuSnapshot {
-            frequency_mhz: Some(600),
-            requested_frequency_mhz: Some(350),
-            max_frequency_mhz: Some(1300),
+            graphics_mhz: Some(600),
+            requested_mhz: Some(350),
+            graphics_max_mhz: Some(1300),
             ..GpuSnapshot::default()
         };
         let line = text(&clock_line(&Theme::cyberpunk(), &gpu, 60));

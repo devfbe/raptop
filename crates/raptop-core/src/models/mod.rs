@@ -49,7 +49,8 @@ pub use cpu::{
 };
 pub use disk::{DiskKind, DiskSnapshot};
 pub use gpu::{
-    GpuDriver, GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason,
+    GpuPcieLink, GpuPowerState, GpuProcess, GpuProcessKind, GpuSnapshot, GpuTemperature,
+    GpuTemperatureSource, GpuThrottle, GpuThrottleReason, GpuVendor,
 };
 pub use memory::MemorySnapshot;
 pub use network::NetworkSnapshot;
