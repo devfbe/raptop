@@ -18,15 +18,11 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use super::sysfs::{DrmCard, first_existing, read_number, read_trimmed};
 use crate::models::{
     GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason, GpuVendor,
     SensorSnapshot,
 };
-use crate::sanitize::sanitize_display;
-
-/// How many refreshes the list of cards is reused before `/sys/class/drm`
-/// is listed again.
-const RESCAN_EVERY: u32 = 30;
 
 /// The PCI slot of the graphics built into Intel CPUs.
 const INTEGRATED_PCI_SLOT: &str = ":00:02.0";
@@ -83,33 +79,26 @@ struct GpuCard {
 
 /// Keeps the list of Intel GPUs and their previous idle readings.
 #[derive(Debug, Default)]
-pub(in crate::collector) struct GpuTracker {
+pub(super) struct IntelTracker {
     cards: Vec<GpuCard>,
-    /// Refreshes left until the cards are listed again.
-    until_rescan: u32,
 }
 
-impl GpuTracker {
-    /// Read every Intel GPU under `drm_root` (`/sys/class/drm`) at `now`.
-    pub(in crate::collector) fn collect(
-        &mut self,
-        drm_root: &Path,
-        now: Instant,
-    ) -> Vec<GpuSnapshot> {
-        if self.until_rescan == 0 {
-            let previous = std::mem::take(&mut self.cards);
-            self.cards = list_cards(drm_root);
-            // A card that is still there keeps its idle reading.
-            for card in &mut self.cards {
-                card.previous_idle = previous
-                    .iter()
-                    .find(|old| old.card == card.card && old.files == card.files)
-                    .and_then(|old| old.previous_idle);
-            }
-            self.until_rescan = RESCAN_EVERY;
+impl IntelTracker {
+    /// Take the Intel GPUs among `cards`; a card that is still there keeps
+    /// its idle reading.
+    pub(super) fn update(&mut self, cards: &[DrmCard]) {
+        let previous = std::mem::take(&mut self.cards);
+        self.cards = cards.iter().filter_map(intel_card).collect();
+        for card in &mut self.cards {
+            card.previous_idle = previous
+                .iter()
+                .find(|old| old.card == card.card && old.files == card.files)
+                .and_then(|old| old.previous_idle);
         }
-        self.until_rescan -= 1;
+    }
 
+    /// Read every Intel GPU at `now`.
+    pub(super) fn collect(&mut self, now: Instant) -> Vec<GpuSnapshot> {
         self.cards.iter_mut().map(|card| card.read(now)).collect()
     }
 }
@@ -201,56 +190,29 @@ fn busy_percent(previous: (u64, Instant), current: (u64, Instant)) -> Option<f32
     Some(((1.0 - idle_ms / elapsed_ms) * 100.0).clamp(0.0, 100.0) as f32)
 }
 
-/// The Intel GPUs among the DRM cards under `drm_root`, by card number.
-fn list_cards(drm_root: &Path) -> Vec<GpuCard> {
-    let Ok(entries) = std::fs::read_dir(drm_root) else {
-        return Vec::new();
+/// The Intel GPU on `card`, if it is driven by `i915` or `xe`.
+fn intel_card(card: &DrmCard) -> Option<GpuCard> {
+    let driver = match card.driver.as_str() {
+        "i915" => IntelDriver::I915,
+        "xe" => IntelDriver::Xe,
+        _ => return None,
     };
-    let mut cards: Vec<(u32, GpuCard)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            // `card1`, not the connectors `card1-eDP-1` or `renderD128`.
-            let number: u32 = name.strip_prefix("card")?.parse().ok()?;
-            let dir = entry.path();
-            let driver = match driver_name(&dir)?.as_str() {
-                "i915" => IntelDriver::I915,
-                "xe" => IntelDriver::Xe,
-                _ => return None,
-            };
-            let pci_slot = std::fs::canonicalize(dir.join("device"))
-                .ok()
-                .and_then(|device| Some(device.file_name()?.to_str()?.to_string()))
-                .map(|slot| sanitize_display(&slot).into_owned());
-            let integrated = pci_slot
-                .as_deref()
-                .is_some_and(|slot| slot.ends_with(INTEGRATED_PCI_SLOT));
-            let files = match driver {
-                IntelDriver::I915 => i915_files(&dir),
-                IntelDriver::Xe => xe_files(&dir),
-            };
-            Some((
-                number,
-                GpuCard {
-                    card: sanitize_display(name).into_owned(),
-                    driver,
-                    pci_slot,
-                    integrated,
-                    files,
-                    previous_idle: None,
-                },
-            ))
-        })
-        .collect();
-    cards.sort_by_key(|(number, _)| *number);
-    cards.into_iter().map(|(_, card)| card).collect()
-}
-
-/// The name of the driver bound to a card's device.
-fn driver_name(card_dir: &Path) -> Option<String> {
-    let driver = std::fs::read_link(card_dir.join("device/driver")).ok()?;
-    Some(driver.file_name()?.to_str()?.to_string())
+    let integrated = card
+        .pci_slot
+        .as_deref()
+        .is_some_and(|slot| slot.ends_with(INTEGRATED_PCI_SLOT));
+    let files = match driver {
+        IntelDriver::I915 => i915_files(&card.dir),
+        IntelDriver::Xe => xe_files(&card.dir),
+    };
+    Some(GpuCard {
+        card: card.name.clone(),
+        driver,
+        pci_slot: card.pci_slot.clone(),
+        integrated,
+        files,
+        previous_idle: None,
+    })
 }
 
 /// The files of an `i915` card. Newer kernels have one directory per GT
@@ -335,53 +297,14 @@ fn hwmon_temperature(card_dir: &Path) -> Option<PathBuf> {
         .map(|(_, input)| input.clone())
 }
 
-/// The first of `candidates` that exists.
-fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
-    candidates.iter().find(|path| path.exists()).cloned()
-}
-
-/// A file's trimmed contents, `None` if it cannot be read or is empty.
-fn read_trimmed(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-/// A file holding a single unsigned number.
-fn read_number(path: &Path) -> Option<u64> {
-    read_trimmed(path)?.parse().ok()
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use super::super::GpuTracker;
+    use super::super::sysfs::testing::{card, write};
     use super::*;
     use crate::models::GpuVendor;
-
-    /// Write `contents` to `root/relative`, creating its directories.
-    fn write(root: &Path, relative: &str, contents: &str) {
-        let path = root.join(relative);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        std::fs::write(path, format!("{contents}\n")).expect("write");
-    }
-
-    /// A DRM card `card` whose device is the PCI device `slot` bound to
-    /// `driver`, laid out like sysfs: `cardN/device` and
-    /// `device/driver` are symlinks.
-    fn card(root: &Path, card: &str, slot: &str, driver: &str) -> PathBuf {
-        let devices = root.join("devices");
-        let drivers = root.join("drivers");
-        std::fs::create_dir_all(devices.join(slot)).expect("mkdir");
-        std::fs::create_dir_all(drivers.join(driver)).expect("mkdir");
-        let drm = root.join("drm");
-        let dir = drm.join(card);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        std::os::unix::fs::symlink(devices.join(slot), dir.join("device")).expect("symlink");
-        std::os::unix::fs::symlink(drivers.join(driver), devices.join(slot).join("driver"))
-            .expect("symlink");
-        dir
-    }
 
     /// An `i915` integrated GPU as on Alder Lake.
     fn alder_lake(root: &Path) -> PathBuf {
@@ -542,24 +465,6 @@ mod tests {
                 source: GpuTemperatureSource::Gpu,
             })
         );
-    }
-
-    #[test]
-    fn test_cards_of_other_drivers_are_left_out() {
-        let root = tempfile::tempdir().expect("tempdir");
-        card(root.path(), "card0", "0000:01:00.0", "amdgpu");
-        card(root.path(), "card1", "0000:02:00.0", "nvidia");
-
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
-
-        assert!(gpus.is_empty());
-    }
-
-    #[test]
-    fn test_missing_drm_directory_means_no_gpus() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let gpus = GpuTracker::default().collect(&root.path().join("nope"), Instant::now());
-        assert!(gpus.is_empty());
     }
 
     #[test]
