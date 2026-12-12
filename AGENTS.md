@@ -97,6 +97,25 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
   the need before adding a crate.
 - Prefer well-maintained, documented crates; `cargo audit` must stay clean.
 
+### Supply chain
+Nothing should ship that slipped in through a dependency. That covers crates,
+GitHub Actions, CI tools (`NEXTEST_VERSION`, `CARGO_AUDIT_VERSION`,
+`NIX_VERSION` in `ci.yml`) and the flake inputs.
+
+- Avoid external dependencies as far as reasonably possible. Before adding
+  one, say why the standard library, an existing dependency or a few lines of
+  our own code are not enough.
+- Workflows use only actions published by GitHub (`actions/*`); everything
+  else is a plain `run:` step. Downloads in CI are pinned to a version and,
+  where the project publishes no signature, to a checksum.
+- Every bump gets a short code review of what changed, not only the
+  changelog: for a crate, diff the old and new source in
+  `~/.cargo/registry/src/` (including `build.rs` and proc macros); for an
+  action, tool or flake input, read the diff between the two tags or revs.
+  Look for network access, process spawning, file access outside the build,
+  obfuscated or minified code and new transitive dependencies. Write what
+  was reviewed into the commit message.
+
 ## Commits
 
 Conventional commits (`fix(tui): …`, `feat(core): …`, `docs: …`), small and
