@@ -4,6 +4,7 @@ expression: "render_gpu_panel(&gpus, None)"
 ---
 ╭ 🎮  NVIDIA GeForce RTX 2080 SUPER card0 · nvidia╮
 │Busy  ████████████████████████░░░░         87.0%│
+│                                                │
 │VRAM  ███████████░░░░░░░░░░░░░░░░░   3.0/8.0 GiB│
 │Clock ██████████████████████████░░ 1995/2130 MHz│
 │Temp  71°C                                      │

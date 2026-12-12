@@ -20,7 +20,7 @@
 //!           ├── header::render_header          — 🏠 Top bar (host, CPU, memory, load, uptime)
 //!           ├── cpu::render_cpu                — 🔥 CPU panel (per-core bars + history graphs)
 //!           ├── memory::render_memory          — 🧠 Memory panel (used | cached | buffers | free)
-//!           ├── gpu::render_gpus               — 🎮 GPU panels (Intel, AMD, NVIDIA: busy, VRAM, clock, temp, power, throttling)
+//!           ├── gpu::render_gpus               — 🎮 GPU panels (Intel, AMD, NVIDIA: busy + history, VRAM, clock, temp, power, throttling)
 //!           ├── gpu_detail::render_gpu_detail  — 🎮 GPU view: every reading, GPU processes
 //!           ├── disk::render_disks             — 💾 Disk table (sortable)
 //!           ├── disk::render_disk_io_chart     — 📈 Per-disk I/O chart (Disk view)

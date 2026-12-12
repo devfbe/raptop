@@ -1951,7 +1951,7 @@ fn snapshot_gpu_integrated_not_throttled() {
     let theme = Theme::cyberpunk();
     let gpus = [integrated_gpu()];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_integrated_not_throttled", output);
 }
@@ -1978,7 +1978,7 @@ fn snapshot_gpu_discrete_throttled_with_reasons() {
         ..GpuSnapshot::default()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_discrete_throttled_with_reasons", output);
 }
@@ -1993,7 +1993,7 @@ fn snapshot_gpu_first_refresh_without_readings() {
         ..GpuSnapshot::default()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_first_refresh_without_readings", output);
 }
@@ -2036,13 +2036,36 @@ fn render_gpu_panel(gpus: &[GpuSnapshot], height: Option<u16>) -> String {
     let theme = Theme::cyberpunk();
     let height = height.unwrap_or_else(|| gpu::panel_height(gpus));
     render_to_string(50, height, |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, gpus, &History::new(60));
     })
 }
 
 #[test]
 fn snapshot_gpu_nvidia_full() {
     insta::assert_snapshot!("gpu_nvidia_full", render_gpu_panel(&[nvidia_gpu()], None));
+}
+
+#[test]
+fn snapshot_gpu_nvidia_with_load_history() {
+    // Ramping up, five refreshes asleep, then busy again.
+    let mut history = History::new(60);
+    for tick in 0..40_u16 {
+        let mut gpu = nvidia_gpu();
+        gpu.busy_percent = Some(f32::from(tick * 5 % 101));
+        if (20..25).contains(&tick) {
+            gpu.power_state = GpuPowerState::Suspended;
+        }
+        history.record(&raptop_core::models::SystemSnapshot {
+            gpus: vec![gpu],
+            ..Default::default()
+        });
+    }
+    let gpus = [nvidia_gpu()];
+    let theme = Theme::cyberpunk();
+    let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &history);
+    });
+    insta::assert_snapshot!("gpu_nvidia_with_load_history", output);
 }
 
 #[test]
@@ -2241,7 +2264,7 @@ fn snapshot_gpu_asleep_between_frames() {
         ..integrated_gpu()
     }];
     let output = render_to_string(50, gpu::panel_height(&gpus), |frame| {
-        gpu::render_gpus(frame, frame.area(), &theme, &gpus);
+        gpu::render_gpus(frame, frame.area(), &theme, &gpus, &History::new(60));
     });
     insta::assert_snapshot!("gpu_asleep_between_frames", output);
 }

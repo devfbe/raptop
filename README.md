@@ -58,9 +58,12 @@ detail view for each.
 - **Hardware health** — temperatures with the matching core clock, batteries
   (charge, power, health, time remaining), fans and pressure stall information
 - **GPUs** — Intel (`i915`, `xe`), AMD (`amdgpu`) and NVIDIA (through NVML,
-  loaded at runtime): a dashboard panel per GPU with how busy it is, its video
-  memory, clock, temperature, power and fan, and whether — and why (power
-  limit, thermal, …) — its clock is being throttled. A GPU powered down to save
+  loaded at runtime): a dashboard panel per GPU with how busy it is (now and
+  as a sparkline), its video memory, clock, temperature, power and fan, and
+  whether — and why (power limit, thermal, …) — its clock is being throttled.
+  The GPU view (`g`) gives each GPU its own panel with charts of load, video
+  memory, temperature, power and clock, every reading and the processes
+  using it. A GPU powered down to save
   energy is left asleep, not woken to be read, and an idle one that may power
   down is read only every 30 refreshes, so raptop does not keep it awake
 - **Cgroup explorer** — browse the cgroup v2 tree with memory, CPU and process

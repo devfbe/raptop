@@ -4,6 +4,7 @@ expression: output
 ---
 ╭ 🎮  Intel iGPU card0 · i915 ────────────────────╮
 │Busy  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░             –│
+│                                                │
 │Clock ░░░░░░░░░░░░░░░░░░░░░░░░░░░░             –│
 │Temp  –                                         │
 │throttle state not reported                     │

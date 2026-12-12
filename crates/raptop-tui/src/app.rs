@@ -1883,7 +1883,13 @@ impl App {
 
         memory::render_memory(frame, left_rows[1], &self.theme, &self.snapshot.memory);
 
-        gpu::render_gpus(frame, left_rows[2], &self.theme, &self.snapshot.gpus);
+        gpu::render_gpus(
+            frame,
+            left_rows[2],
+            &self.theme,
+            &self.snapshot.gpus,
+            &self.history,
+        );
 
         sensor::render_sensors(
             frame,
@@ -2066,7 +2072,13 @@ impl App {
         let memory_gpu = Layout::vertical([Constraint::Min(0), Constraint::Length(gpu_height)])
             .split(row3_cols[0]);
         memory::render_memory(frame, memory_gpu[0], &self.theme, &self.snapshot.memory);
-        gpu::render_gpus(frame, memory_gpu[1], &self.theme, &self.snapshot.gpus);
+        gpu::render_gpus(
+            frame,
+            memory_gpu[1],
+            &self.theme,
+            &self.snapshot.gpus,
+            &self.history,
+        );
 
         self.disk_area = row3_cols[1];
         disk::render_disks(

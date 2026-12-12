@@ -8,6 +8,7 @@
 //! ```text
 //! ╭ 🎮 NVIDIA GeForce RTX 2080 SUPER card0 · nvidia ╮
 //! │Busy  ████████████████████████████░░░░     87.0%│
+//! │      ▁▁▂▂▃▅▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇│
 //! │VRAM  ███████████░░░░░░░░░░░░░░░░░░░░  3.0/8.0 GiB│
 //! │Clock ███████████████████████████░░░ 1995/2130 MHz│
 //! │Temp  71°C · 212/250 W · Fan 64%                │
@@ -17,6 +18,8 @@
 //!
 //! - **Busy** — how busy the GPU is (Intel: the share of the last interval
 //!   it was awake)
+//! - below it, how busy the GPU was over the last refreshes, newest at the
+//!   right; a gap while it slept
 //! - **VRAM** — video memory in use against the total
 //! - **Clock** — the graphics clock against the hardware maximum; for
 //!   Intel the clock it runs at while awake: the actual clock, or the
@@ -26,7 +29,7 @@
 //! - **Throttle** — whether the clock is held back and by which limits;
 //!   a throttled GPU also gets a warning badge in its title
 //!
-//! Rows a GPU has no data for are left out (Intel keeps its four rows). A
+//! Rows a GPU has no data for are left out (Intel keeps its five rows). A
 //! GPU powered down by runtime PM shows `💤 asleep`; an NVIDIA GPU whose
 //! management library is missing shows that, with its PCIe link.
 //!
@@ -36,7 +39,8 @@
 //!
 //! ## Data source
 //!
-//! Consumes [`GpuSnapshot`] from `raptop-core`. Machines without a GPU
+//! Consumes [`GpuSnapshot`] from `raptop-core`, and the load history from
+//! [`History::gpu`]. Machines without a GPU
 //! driver raptop knows have none, and the panel takes no space
 //! ([`panel_height`] is 0).
 //!
@@ -44,14 +48,17 @@
 //!
 //! Read-only — the GPU view (`g`) has every reading.
 
+use std::collections::VecDeque;
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph, Sparkline},
 };
 
+use raptop_core::history::{GpuSample, History};
 use raptop_core::models::{GpuSnapshot, GpuTemperatureSource, GpuVendor};
 
 use crate::theme::Theme;
@@ -64,6 +71,9 @@ const VALUE_WIDTH: usize = 14;
 
 /// Rows inside the border of a GPU's compact panel.
 const COMPACT_ROWS: u16 = 2;
+
+/// Bar heights of the one-row load sparkline (`▁` … `█`).
+const LOAD_LEVELS: u64 = 8;
 
 /// Bytes in a GiB.
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -83,6 +93,7 @@ enum PanelForm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Busy,
+    LoadHistory,
     Vram,
     Clock,
     Thermal,
@@ -102,11 +113,18 @@ fn full_rows(gpu: &GpuSnapshot) -> Vec<Row> {
         return vec![Row::NvmlUnavailable, Row::Pcie];
     }
     if gpu.vendor == GpuVendor::Intel {
-        return vec![Row::Busy, Row::Clock, Row::Thermal, Row::Throttle];
+        return vec![
+            Row::Busy,
+            Row::LoadHistory,
+            Row::Clock,
+            Row::Thermal,
+            Row::Throttle,
+        ];
     }
-    let mut rows = Vec::with_capacity(5);
+    let mut rows = Vec::with_capacity(6);
     if gpu.busy_percent.is_some() {
         rows.push(Row::Busy);
+        rows.push(Row::LoadHistory);
     }
     if gpu.vram_total_bytes.is_some() {
         rows.push(Row::Vram);
@@ -157,8 +175,15 @@ fn pick_form(gpus: &[GpuSnapshot], height: u16) -> PanelForm {
     }
 }
 
-/// 🎮 Render one panel per GPU, stacked in `area`, as large as they fit.
-pub fn render_gpus(frame: &mut Frame, area: Rect, theme: &Theme, gpus: &[GpuSnapshot]) {
+/// 🎮 Render one panel per GPU, stacked in `area`, as large as they fit,
+/// with each GPU's load history from `history`.
+pub fn render_gpus(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    gpus: &[GpuSnapshot],
+    history: &History,
+) {
     if gpus.is_empty() || area.height == 0 {
         return;
     }
@@ -178,7 +203,8 @@ pub fn render_gpus(frame: &mut Frame, area: Rect, theme: &Theme, gpus: &[GpuSnap
         if form == PanelForm::Title {
             frame.render_widget(Paragraph::new(title(theme, gpu)), *gpu_area);
         } else {
-            render_gpu(frame, *gpu_area, theme, gpu, form);
+            let samples = history.gpu(gpu.history_key());
+            render_gpu(frame, *gpu_area, theme, gpu, samples, form);
         }
     }
 }
@@ -216,8 +242,16 @@ fn title<'a>(theme: &Theme, gpu: &GpuSnapshot) -> Line<'a> {
     Line::from(spans)
 }
 
-/// Render a single GPU's bordered panel in `form`.
-fn render_gpu(frame: &mut Frame, area: Rect, theme: &Theme, gpu: &GpuSnapshot, form: PanelForm) {
+/// Render a single GPU's bordered panel in `form`, its load history from
+/// `samples`.
+fn render_gpu(
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+    gpu: &GpuSnapshot,
+    samples: Option<&VecDeque<GpuSample>>,
+    form: PanelForm,
+) {
     let block = Block::default()
         .title(title(theme, gpu))
         .borders(Borders::ALL)
@@ -230,20 +264,66 @@ fn render_gpu(frame: &mut Frame, area: Rect, theme: &Theme, gpu: &GpuSnapshot, f
     }
 
     let width = usize::from(inner.width);
-    let lines: Vec<Line> = match form {
-        PanelForm::Compact => compact_lines(theme, gpu, width),
-        PanelForm::Full | PanelForm::Title => full_rows(gpu)
-            .into_iter()
-            .map(|row| row_line(theme, gpu, row, width))
-            .collect(),
-    };
+    if form == PanelForm::Compact {
+        frame.render_widget(Paragraph::new(compact_lines(theme, gpu, width)), inner);
+        return;
+    }
+    let rows = full_rows(gpu);
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|&row| row_line(theme, gpu, row, width))
+        .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+
+    // The load history is a sparkline drawn over its (empty) row.
+    let label_width = u16::try_from(LABEL_WIDTH).unwrap_or(u16::MAX);
+    let Some(index) = rows.iter().position(|&row| row == Row::LoadHistory) else {
+        return;
+    };
+    let Ok(offset) = u16::try_from(index) else {
+        return;
+    };
+    if offset >= inner.height || inner.width <= label_width {
+        return;
+    }
+    let spark_area = Rect {
+        x: inner.x + label_width,
+        y: inner.y + offset,
+        width: inner.width - label_width,
+        height: 1,
+    };
+    let empty = VecDeque::new();
+    let points = load_points(samples.unwrap_or(&empty), usize::from(spark_area.width));
+    frame.render_widget(
+        Sparkline::default().data(points).max(LOAD_LEVELS).style(
+            Style::default().fg(theme.cpu_color_for_percent(gpu.busy_percent.unwrap_or(0.0))),
+        ),
+        spark_area,
+    );
+}
+
+/// The load of the newest `width` samples as sparkline bars of
+/// `1..=LOAD_LEVELS`, newest at the right: an idle GPU shows the lowest
+/// bar, so the row is never blank while it is awake. `None` for a gap
+/// (asleep) and for the columns before the history starts.
+fn load_points(samples: &VecDeque<GpuSample>, width: usize) -> Vec<Option<u64>> {
+    let skip = samples.len().saturating_sub(width);
+    let mut points = vec![None; width.saturating_sub(samples.len())];
+    points.extend(samples.iter().skip(skip).map(|sample| {
+        sample.busy.map(|busy| {
+            let above_baseline =
+                (busy.clamp(0.0, 100.0) / 100.0 * (LOAD_LEVELS - 1) as f32).round();
+            1 + above_baseline as u64
+        })
+    }));
+    points
 }
 
 /// The line of one full-panel row.
 fn row_line<'a>(theme: &Theme, gpu: &GpuSnapshot, row: Row, width: usize) -> Line<'a> {
     match row {
         Row::Busy => busy_line(theme, gpu, width),
+        Row::LoadHistory => Line::default(),
         Row::Vram => vram_line(theme, gpu, width),
         Row::Clock => clock_line(theme, gpu, width),
         Row::Thermal => temperature_line(theme, gpu),
@@ -480,11 +560,53 @@ mod tests {
     fn test_panel_height_is_zero_without_a_gpu() {
         assert_eq!(panel_height(&[]), 0);
         assert_eq!(pick_form(&[], 0), PanelForm::Full);
-        assert_eq!(panel_height(&[GpuSnapshot::default()]), 6);
+        assert_eq!(panel_height(&[GpuSnapshot::default()]), 7);
         assert_eq!(
             panel_height(&[GpuSnapshot::default(), GpuSnapshot::default()]),
-            12
+            14
         );
+    }
+
+    #[test]
+    fn test_full_panel_has_a_load_history_below_busy() {
+        let rows = full_rows(&GpuSnapshot::default());
+        assert_eq!(&rows[..2], &[Row::Busy, Row::LoadHistory]);
+        let amd = GpuSnapshot {
+            vendor: GpuVendor::Amd,
+            busy_percent: Some(3.0),
+            ..GpuSnapshot::default()
+        };
+        assert_eq!(full_rows(&amd), [Row::Busy, Row::LoadHistory]);
+    }
+
+    #[test]
+    fn test_load_points_put_the_newest_right_with_gaps() {
+        let samples: VecDeque<GpuSample> = [Some(10.0), None, Some(30.4)]
+            .into_iter()
+            .map(|busy| GpuSample {
+                busy,
+                ..GpuSample::default()
+            })
+            .collect();
+        // Eight levels; an awake GPU never drops below the first, so an
+        // idle one shows a baseline and only a gap stays empty.
+        assert_eq!(
+            load_points(&samples, 5),
+            [None, None, Some(2), None, Some(3)]
+        );
+        assert_eq!(load_points(&samples, 2), [None, Some(3)]);
+    }
+
+    #[test]
+    fn test_load_points_span_the_baseline_to_the_top() {
+        let samples: VecDeque<GpuSample> = [0.0, 100.0]
+            .into_iter()
+            .map(|busy| GpuSample {
+                busy: Some(busy),
+                ..GpuSample::default()
+            })
+            .collect();
+        assert_eq!(load_points(&samples, 2), [Some(1), Some(LOAD_LEVELS)]);
     }
 
     /// The text of a line, without its styles.
@@ -526,9 +648,9 @@ mod tests {
             ..GpuSnapshot::default()
         };
         let gpus = [intel.clone(), intel];
-        assert_eq!(panel_height(&gpus), 12);
-        assert_eq!(pick_form(&gpus, 12), PanelForm::Full);
-        assert_eq!(pick_form(&gpus, 11), PanelForm::Compact);
+        assert_eq!(panel_height(&gpus), 14);
+        assert_eq!(pick_form(&gpus, 14), PanelForm::Full);
+        assert_eq!(pick_form(&gpus, 13), PanelForm::Compact);
         assert_eq!(pick_form(&gpus, 8), PanelForm::Compact);
         assert_eq!(pick_form(&gpus, 7), PanelForm::Title);
         assert_eq!(pick_form(&gpus, 0), PanelForm::Title);
@@ -550,7 +672,7 @@ mod tests {
             vram_total_bytes: Some(1),
             ..empty_nvidia.clone()
         };
-        assert_eq!(panel_height(&[busy_and_vram]), 4);
+        assert_eq!(panel_height(&[busy_and_vram]), 5, "busy, its history, VRAM");
         let asleep = GpuSnapshot {
             power_state: GpuPowerState::Suspended,
             ..empty_nvidia
@@ -583,7 +705,15 @@ mod tests {
             let backend = ratatui::backend::TestBackend::new(width, height);
             let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
             terminal
-                .draw(|frame| render_gpus(frame, frame.area(), &Theme::cyberpunk(), &gpus))
+                .draw(|frame| {
+                    render_gpus(
+                        frame,
+                        frame.area(),
+                        &Theme::cyberpunk(),
+                        &gpus,
+                        &History::new(10),
+                    );
+                })
                 .expect("draw");
         }
     }
