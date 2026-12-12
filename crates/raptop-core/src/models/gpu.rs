@@ -120,6 +120,16 @@ impl GpuSnapshot {
     pub fn is_asleep(&self) -> bool {
         self.power_state == GpuPowerState::Suspended
     }
+
+    /// What identifies this GPU from one snapshot to the next: its PCI
+    /// slot, else its DRM card, else its name (empty without any).
+    pub fn history_key(&self) -> &str {
+        self.pci_slot
+            .as_deref()
+            .or(self.card.as_deref())
+            .or(self.name.as_deref())
+            .unwrap_or("")
+    }
 }
 
 /// 🏭 Who made a GPU.
@@ -319,6 +329,23 @@ mod tests {
             reasons: vec![GpuThrottleReason::Pl1],
         });
         assert!(gpu.is_throttled());
+    }
+
+    #[test]
+    fn test_history_key_prefers_pci_slot_then_card_then_name() {
+        let mut gpu = GpuSnapshot {
+            name: Some("RTX".into()),
+            card: Some("card0".into()),
+            pci_slot: Some("0000:56:00.0".into()),
+            ..GpuSnapshot::default()
+        };
+        assert_eq!(gpu.history_key(), "0000:56:00.0");
+        gpu.pci_slot = None;
+        assert_eq!(gpu.history_key(), "card0");
+        gpu.card = None;
+        assert_eq!(gpu.history_key(), "RTX");
+        gpu.name = None;
+        assert_eq!(gpu.history_key(), "");
     }
 
     #[test]
