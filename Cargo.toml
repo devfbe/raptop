@@ -39,7 +39,9 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # TUI
 ratatui = "0.30"
-crossterm = "0.29"
+# use-dev-tty: a level-triggered poll(2) reader. The default mio reader is
+# edge-triggered and spins forever on read() == 0 once the terminal is gone.
+crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # The version ratatui itself uses, so cell widths agree with what it draws.
 unicode-width = "0.2.0"
 

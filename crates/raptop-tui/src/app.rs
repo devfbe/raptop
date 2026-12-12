@@ -7,7 +7,7 @@ use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{
     DefaultTerminal, Frame,
@@ -50,6 +50,10 @@ const SIGNAL_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 /// How often the event loop looks for a result while the collector thread
 /// is working.
 const RESULT_CHECK_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How long crossterm may wait for each event while the loop drains the
+/// input. Not zero: crossterm's tty reader does not read at all then.
+const INPUT_DRAIN_WAIT: Duration = Duration::from_millis(1);
 
 /// Where the snapshots come from.
 enum Collector {
@@ -615,8 +619,8 @@ impl App {
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         let mut last_tick = Instant::now();
         self.start_collector_thread()?;
-        // The controlling terminal, watched for input and hangup.
-        let tty = std::fs::File::open("/dev/tty")?;
+        // The terminal crossterm reads from, watched for input and hangup.
+        let tty = crate::terminal::input().context("open the terminal for input")?;
 
         if let Some(enabled) = self.take_mouse_capture_change() {
             crate::terminal::set_mouse_capture(enabled)?;
@@ -644,7 +648,7 @@ impl App {
                 crate::terminal::Input::HungUp => self.should_quit = true,
                 crate::terminal::Input::Ready | crate::terminal::Input::Idle => {
                     // Also picks up a resize and events crossterm buffered.
-                    while event::poll(Duration::ZERO)? {
+                    while event::poll(INPUT_DRAIN_WAIT)? {
                         changed |= self.handle_event(event::read()?);
                     }
                 }

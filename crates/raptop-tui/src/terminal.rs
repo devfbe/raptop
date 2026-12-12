@@ -12,12 +12,13 @@
 //! - Ctrl+Z / `SIGTSTP` → `suspend` restores the terminal, stops the
 //!   process and sets everything up again on `SIGCONT`
 //! - the terminal vanishes (window closed, SSH dropped, tmux pane killed)
-//!   → `wait_for_input` reports the hangup and the loop ends. crossterm
-//!   0.29 must not be asked to wait on a hung-up terminal: its reader spins
-//!   forever on `read() == 0` and never returns, deaf even to SIGTERM.
+//!   → `wait_for_input` on the `input` terminal reports the hangup and
+//!   the loop ends. crossterm runs with its `use-dev-tty` reader, which on
+//!   a hung-up terminal returns after its timeout: its default mio reader
+//!   spins forever on `read() == 0`, deaf even to SIGTERM.
 
 use std::io::{self, stdout};
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -78,6 +79,23 @@ pub(crate) fn restore() {
     let _ = execute!(stdout(), DisableMouseCapture);
     let _ = disable_raw_mode();
     let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+}
+
+/// The terminal crossterm reads input from — stdin if it is a terminal,
+/// else `/dev/tty` — for [`wait_for_input`] to watch.
+///
+/// # Errors
+///
+/// Fails when stdin cannot be duplicated or `/dev/tty` cannot be opened
+/// (no controlling terminal).
+pub(crate) fn input() -> io::Result<OwnedFd> {
+    let stdin = io::stdin();
+    // SAFETY: isatty(3) only inspects the descriptor, which stdin keeps open.
+    if unsafe { libc::isatty(stdin.as_fd().as_raw_fd()) } == 1 {
+        stdin.as_fd().try_clone_to_owned()
+    } else {
+        Ok(std::fs::File::open("/dev/tty")?.into())
+    }
 }
 
 /// What [`wait_for_input`] found on the terminal.

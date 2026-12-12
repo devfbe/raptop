@@ -4,9 +4,9 @@
 //! draws, filled from one [`SystemSnapshot`] after another.
 //!
 //! Series of things that come and go — network interfaces (every container
-//! adds a veth), mounts, GPUs (an eGPU is unplugged) — are dropped once they have not been seen for
-//! [`History::FORGET_AFTER`] snapshots, so the buffers do not grow without
-//! bound on a busy host.
+//! adds a veth), mounts, GPUs (an eGPU is unplugged) — are dropped once they
+//! have not been seen for [`History::FORGET_AFTER`] snapshots, so the
+//! buffers do not grow without bound on a busy host.
 
 use std::collections::VecDeque;
 
