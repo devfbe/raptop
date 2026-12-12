@@ -1,0 +1,12 @@
+---
+source: crates/raptop-tui/tests/widget_snapshots.rs
+expression: "render_gpu_view(&gpus, 60, 8)"
+---
+╭ 🎮  GPUs ─────────────────────────────────────────────────╮
+│🎮  AMD dGPU  card1 · amdgpu                               │
+│  💤  asleep — powered down, not read                      │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯

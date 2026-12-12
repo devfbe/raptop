@@ -71,6 +71,7 @@ fn help_entries() -> Vec<HelpEntry> {
         HelpEntry::Binding("5", "Network detailed view"),
         HelpEntry::Binding("6", "Process table view"),
         HelpEntry::Binding("7", "Hardware health (sensors/battery/fans)"),
+        HelpEntry::Binding("a", "GPUs: every reading and GPU processes"),
         HelpEntry::Binding("8", "System information (neofetch-style)"),
         HelpEntry::Binding("9", "Cgroup v2 tree explorer"),
         HelpEntry::Binding("0", "Network connections (ss/netstat)"),

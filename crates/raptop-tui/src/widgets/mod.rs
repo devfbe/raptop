@@ -21,6 +21,7 @@
 //!           ├── cpu::render_cpu                — 🔥 CPU panel (per-core bars + history graphs)
 //!           ├── memory::render_memory          — 🧠 Memory panel (used | cached | buffers | free)
 //!           ├── gpu::render_gpus               — 🎮 GPU panels (Intel, AMD, NVIDIA: busy, VRAM, clock, temp, power, throttling)
+//!           ├── gpu_detail::render_gpu_detail  — 🎮 GPU view: every reading, GPU processes
 //!           ├── disk::render_disks             — 💾 Disk table (sortable)
 //!           ├── disk::render_disk_io_chart     — 📈 Per-disk I/O chart (Disk view)
 //!           ├── network::render_network        — 🌐 Interface table (sortable) + RX/TX graphs
@@ -66,6 +67,7 @@ pub mod cpu_clock;
 pub mod disk;
 pub mod docker;
 pub mod gpu;
+pub mod gpu_detail;
 pub mod header;
 pub mod health;
 pub mod help;

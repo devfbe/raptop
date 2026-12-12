@@ -18,18 +18,19 @@ use ratatui::{Terminal, backend::TestBackend};
 use raptop_core::models::{
     BatterySnapshot, BatteryState, CgroupEntry, Container, ContainerDetail, ContainerProcess,
     ContainerRuntime, ContainerState, CoreTopology, CoreType, CpuCoreSnapshot, CpuSnapshot,
-    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuPcieLink, GpuPowerState, GpuSnapshot,
-    GpuTemperature, GpuTemperatureSource, GpuThrottle, GpuThrottleReason, GpuVendor, LoadAverage,
-    MemoryMapEntry, MemoryRegion, MemorySnapshot, NamespaceEntry, NetConnection, NetProtocol,
-    NetState, NetworkSnapshot, ProcessDetail, ProcessIdentity, ProcessSnapshot, ProcessState,
-    PsiLine, PsiResource, PsiSnapshot, SensorSnapshot, SharedLibrary, SystemInfo,
+    CpuTopology, DiskKind, DiskSnapshot, FanSnapshot, GpuPcieLink, GpuPowerState, GpuProcess,
+    GpuProcessKind, GpuSnapshot, GpuTemperature, GpuTemperatureSource, GpuThrottle,
+    GpuThrottleReason, GpuVendor, LoadAverage, MemoryMapEntry, MemoryRegion, MemorySnapshot,
+    NamespaceEntry, NetConnection, NetProtocol, NetState, NetworkSnapshot, ProcessDetail,
+    ProcessIdentity, ProcessSnapshot, ProcessState, PsiLine, PsiResource, PsiSnapshot,
+    SensorSnapshot, SharedLibrary, SystemInfo,
 };
 use raptop_tui::{
     theme::Theme,
     widgets::{
-        cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, header, health,
-        help, memory, network, process, process_detail, process_tree, sensor, signal_dialog,
-        system_detail,
+        cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, gpu_detail, header,
+        health, help, memory, network, process, process_detail, process_tree, sensor,
+        signal_dialog, system_detail,
     },
 };
 
@@ -2122,6 +2123,73 @@ fn snapshot_gpu_two_gpus_compact() {
 fn snapshot_gpu_four_gpus_title_only() {
     let gpus = [integrated_gpu(), nvidia_gpu(), nvidia_gpu(), nvidia_gpu()];
     insta::assert_snapshot!("gpu_four_gpus_title_only", render_gpu_panel(&gpus, Some(4)));
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  GPU view
+// ═══════════════════════════════════════════════════════════════════════
+
+/// Render the GPU view `width`×`height`, scrolled to the top.
+fn render_gpu_view(gpus: &[GpuSnapshot], width: u16, height: u16) -> String {
+    let theme = Theme::cyberpunk();
+    let mut scroll = 0;
+    render_to_string(width, height, |frame| {
+        gpu_detail::render_gpu_detail(frame, frame.area(), &theme, gpus, &mut scroll);
+    })
+}
+
+#[test]
+fn snapshot_gpu_detail_intel_and_nvidia() {
+    let nvidia = GpuSnapshot {
+        driver_version: Some("595.104.02".into()),
+        cuda_version: Some("13.2".into()),
+        memory_controller_percent: Some(12.0),
+        encoder_percent: Some(0.0),
+        decoder_percent: Some(3.0),
+        sm_mhz: Some(1995),
+        memory_mhz: Some(7500),
+        memory_max_mhz: Some(7751),
+        performance_state: Some("P2".into()),
+        pcie_rx_bytes_per_sec: Some(250_000),
+        pcie_tx_bytes_per_sec: Some(1_200_000),
+        processes: vec![
+            GpuProcess {
+                pid: 409_427,
+                name: ".blender-wrappe".into(),
+                kind: GpuProcessKind::Graphics,
+                vram_bytes: Some(371_134_464),
+            },
+            GpuProcess {
+                pid: 509_012,
+                name: ".colmap-wrapped".into(),
+                kind: GpuProcessKind::Compute,
+                vram_bytes: Some(467_664_896),
+            },
+        ],
+        ..nvidia_gpu()
+    };
+    insta::assert_snapshot!(
+        "gpu_detail_intel_and_nvidia",
+        render_gpu_view(&[integrated_gpu(), nvidia], 80, 70)
+    );
+}
+
+#[test]
+fn snapshot_gpu_detail_amd_suspended() {
+    let gpus = [GpuSnapshot {
+        vendor: GpuVendor::Amd,
+        driver: "amdgpu".into(),
+        card: Some("card1".into()),
+        pci_slot: Some("0000:03:00.0".into()),
+        power_state: GpuPowerState::Suspended,
+        ..GpuSnapshot::default()
+    }];
+    insta::assert_snapshot!("gpu_detail_amd_suspended", render_gpu_view(&gpus, 60, 8));
+}
+
+#[test]
+fn snapshot_gpu_detail_without_gpus() {
+    insta::assert_snapshot!("gpu_detail_without_gpus", render_gpu_view(&[], 60, 5));
 }
 
 /// Between frames an idle iGPU sleeps (RC6) and reads 0 MHz; the panel

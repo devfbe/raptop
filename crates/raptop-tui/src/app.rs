@@ -32,9 +32,9 @@ use crate::collector_thread::{CollectorThread, Done, Job, run_job};
 use crate::theme::{Theme, ThemeName};
 use crate::widgets::table_layout::contains_ignore_case;
 use crate::widgets::{
-    cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, header, health, help,
-    memory, network, process, process_detail, process_tree, sensor, settings, signal_dialog,
-    system_detail,
+    cgroup_explorer, connections, container_detail, cpu, disk, docker, gpu, gpu_detail, header,
+    health, help, memory, network, process, process_detail, process_tree, sensor, settings,
+    signal_dialog, system_detail,
 };
 
 /// How many values the graphs keep — 5 minutes at the default refresh rate.
@@ -116,6 +116,8 @@ pub(crate) enum View {
     Process,
     /// 🏥 Combined hardware health: sensors + batteries + fans.
     Health,
+    /// 🎮 Every reading of every GPU, and the processes using them.
+    Gpu,
     /// Neofetch-style system information panel.
     System,
     /// Cgroup / namespace tree explorer.
@@ -161,7 +163,8 @@ impl View {
             Self::Disk => Self::Network,
             Self::Network => Self::Process,
             Self::Process => Self::Health,
-            Self::Health => Self::System,
+            Self::Health => Self::Gpu,
+            Self::Gpu => Self::System,
             Self::System => Self::CgroupExplorer,
             Self::CgroupExplorer => Self::Connections,
             Self::Connections => Self::Docker,
@@ -201,6 +204,8 @@ pub struct App {
     show_help: bool,
     /// Scroll offset for the help overlay.
     help_scroll: u16,
+    /// Lines the GPU view is scrolled down by (clamped when drawn).
+    gpu_scroll: u16,
     /// Whether auto-refresh is paused.
     paused: bool,
     /// Refresh interval.
@@ -381,6 +386,7 @@ impl App {
             view: View::Dashboard,
             show_help: false,
             help_scroll: 0,
+            gpu_scroll: 0,
             paused: false,
             refresh_interval: Duration::from_millis(clamp_refresh_ms(refresh_ms)),
             should_quit: false,
@@ -502,17 +508,17 @@ impl App {
     ///
     /// The cgroup tree is read from sysfs on demand instead of every tick, so
     /// it has to be read on entry — otherwise the explorer shows "Loading
-    /// cgroup tree..." until the next refresh. Connections are only listed
-    /// while their view is open, so entering it asks for a snapshot with
-    /// them right away rather than at the next tick.
+    /// cgroup tree..." until the next refresh. Connections and the slow GPU
+    /// readings are only collected while their view is open, so entering it
+    /// asks for a snapshot with them right away rather than at the next tick.
     fn set_view(&mut self, view: View) {
         let previous = std::mem::replace(&mut self.view, view);
         if view == View::CgroupExplorer && previous != View::CgroupExplorer {
             let root = self.cgroup_state.root().to_string();
             self.submit(Job::CgroupTree { root });
         }
-        if view == View::Connections
-            && previous != View::Connections
+        if matches!(view, View::Connections | View::Gpu)
+            && previous != view
             && !self.paused
             && matches!(self.collector, Collector::Thread(_))
         {
@@ -523,8 +529,17 @@ impl App {
     /// Ask for a new snapshot. Returns whether a request went out (not if
     /// the previous one is still being worked on).
     fn request_snapshot(&mut self) -> bool {
-        let connections = self.view == View::Connections;
-        self.submit(Job::Snapshot { connections })
+        let job = self.snapshot_job();
+        self.submit(job)
+    }
+
+    /// The snapshot the current view needs: with the network connections
+    /// only in their view, with the slow GPU readings only in the GPU view.
+    fn snapshot_job(&self) -> Job {
+        Job::Snapshot {
+            connections: self.view == View::Connections,
+            gpu_details: self.view == View::Gpu,
+        }
     }
 
     /// Have `job` done: right away while the collector runs on this thread,
@@ -857,6 +872,7 @@ impl App {
                         | View::System
                         | View::Connections
                         | View::Health
+                        | View::Gpu
                         | View::Docker
                 ) {
                     self.set_view(View::Dashboard);
@@ -894,6 +910,7 @@ impl App {
             KeyCode::Char('8') => self.set_view(View::System),
             KeyCode::Char('9') => self.set_view(View::CgroupExplorer),
             KeyCode::Char('0') => self.set_view(View::Connections),
+            KeyCode::Char('a') => self.set_view(View::Gpu),
             KeyCode::Tab => self.set_view(self.view.next()),
             KeyCode::BackTab => {
                 // Shift+Tab: cycle focused panel within Dashboard or ProcessDetail view
@@ -1023,6 +1040,7 @@ impl App {
                     self.process_tree_state.select_next(&self.tree_nodes);
                 }
                 View::Process => self.process_state.select_next(),
+                View::Gpu => self.gpu_scroll = self.gpu_scroll.saturating_add(1),
                 _ => {}
             },
             KeyCode::Up | KeyCode::Char('k') => match self.view {
@@ -1041,6 +1059,7 @@ impl App {
                     self.process_tree_state.select_prev(&self.tree_nodes);
                 }
                 View::Process => self.process_state.select_previous(),
+                View::Gpu => self.gpu_scroll = self.gpu_scroll.saturating_sub(1),
                 _ => {}
             },
             KeyCode::Home | KeyCode::Char('g') => match self.view {
@@ -1062,9 +1081,12 @@ impl App {
                     self.process_tree_state.select_index(0, &self.tree_nodes);
                 }
                 View::Process => self.process_state.select_first(),
+                View::Gpu => self.gpu_scroll = 0,
                 _ => {}
             },
             KeyCode::End | KeyCode::Char('G') => match self.view {
+                // Clamped to the last screenful when drawn.
+                View::Gpu => self.gpu_scroll = u16::MAX,
                 View::CgroupExplorer => {
                     if self.cgroup_state.visible_count > 0 {
                         self.cgroup_state.selected = self.cgroup_state.visible_count - 1;
@@ -1787,6 +1809,13 @@ impl App {
             View::Network => self.draw_network_detail(frame, body),
             View::Process => self.draw_process_full(frame, body),
             View::Health => self.draw_health(frame, body),
+            View::Gpu => gpu_detail::render_gpu_detail(
+                frame,
+                body,
+                &self.theme,
+                &self.snapshot.gpus,
+                &mut self.gpu_scroll,
+            ),
             View::System => self.draw_system_view(frame, body),
             View::CgroupExplorer => self.draw_cgroup_explorer(frame, body),
             View::ProcessDetail => self.draw_process_detail_view(frame, body),
@@ -2375,6 +2404,7 @@ impl App {
             (View::Network, "Net", "5"),
             (View::Process, "Proc", "6"),
             (View::Health, "Health", "7"),
+            (View::Gpu, "GPU", "a"),
             (View::System, "Sys", "8"),
             (View::CgroupExplorer, "Cgrp", "9"),
             (View::Connections, "Conn", "0"),
@@ -2580,7 +2610,7 @@ impl App {
                 spans.push(Span::styled("]", sep));
             }
             // Read-only views: no panel indicator
-            View::Cpu | View::Memory | View::Health | View::System => {}
+            View::Cpu | View::Memory | View::Health | View::Gpu | View::System => {}
         }
     }
 
@@ -3007,7 +3037,8 @@ mod tests {
         assert_eq!(View::Dashboard.next(), View::Dashboard2);
         assert_eq!(View::Dashboard2.next(), View::Cpu);
         assert_eq!(View::Cpu.next(), View::Memory);
-        assert_eq!(View::Health.next(), View::System);
+        assert_eq!(View::Health.next(), View::Gpu);
+        assert_eq!(View::Gpu.next(), View::System);
         assert_eq!(View::CgroupExplorer.next(), View::Connections);
         assert_eq!(View::Connections.next(), View::Docker);
         assert_eq!(View::Docker.next(), View::Dashboard);
@@ -4189,12 +4220,81 @@ mod tests {
             ('8', View::System),
             ('9', View::CgroupExplorer),
             ('0', View::Connections),
+            ('a', View::Gpu),
         ];
         for (key, view) in expected {
             let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.handle_key(KeyCode::Char(key), KeyModifiers::NONE);
             assert_eq!(app.view, view, "key '{key}' should switch to {view:?}");
         }
+    }
+
+    #[test]
+    fn test_gpu_view_asks_for_the_slow_gpu_readings() {
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        assert_eq!(
+            app.snapshot_job(),
+            Job::Snapshot {
+                connections: false,
+                gpu_details: false,
+            }
+        );
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(
+            app.snapshot_job(),
+            Job::Snapshot {
+                connections: false,
+                gpu_details: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_gpu_view_scroll_is_clamped_to_its_content() {
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        let gpu = raptop_core::models::GpuSnapshot {
+            vendor: raptop_core::models::GpuVendor::Nvidia,
+            card: Some("card0".into()),
+            ..Default::default()
+        };
+        app.apply_snapshot(SystemSnapshot {
+            gpus: vec![gpu.clone(), gpu.clone(), gpu],
+            ..fixture_snapshot()
+        });
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        for _ in 0..500 {
+            app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        screen_text(&mut app, 100, 30);
+        let lines = gpu_detail::line_count(&app.snapshot.gpus);
+        assert!(
+            lines > 30,
+            "content must be taller than the screen: {lines}"
+        );
+        let max = app.gpu_scroll;
+        assert!(
+            max > 0 && usize::from(max) < lines,
+            "scroll {max} of {lines}"
+        );
+
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        screen_text(&mut app, 100, 30);
+        assert_eq!(app.gpu_scroll, max, "no scrolling past the end");
+
+        app.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(app.gpu_scroll, 0);
+        app.handle_key(KeyCode::End, KeyModifiers::NONE);
+        screen_text(&mut app, 100, 30);
+        assert_eq!(app.gpu_scroll, max);
+    }
+
+    #[test]
+    fn test_esc_leaves_the_gpu_view_for_the_dashboard() {
+        let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
+        app.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.view, View::Dashboard);
+        assert!(!app.should_quit);
     }
 
     #[test]
@@ -4754,6 +4854,7 @@ mod tests {
             View::Network,
             View::Process,
             View::Health,
+            View::Gpu,
             View::System,
             View::CgroupExplorer,
             View::Connections,
@@ -4806,6 +4907,7 @@ mod tests {
             View::Network,
             View::Process,
             View::Health,
+            View::Gpu,
             View::System,
             View::CgroupExplorer,
             View::ProcessDetail,
@@ -4846,6 +4948,7 @@ mod tests {
             View::Cpu,
             View::Memory,
             View::Health,
+            View::Gpu,
             View::System,
             View::Disk,
         ] {
@@ -4966,7 +5069,13 @@ mod tests {
 
     #[test]
     fn test_process_sort_keys_do_nothing_in_unrelated_views() {
-        for view in [View::Cpu, View::Memory, View::Health, View::System] {
+        for view in [
+            View::Cpu,
+            View::Memory,
+            View::Health,
+            View::Gpu,
+            View::System,
+        ] {
             let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.set_view(view);
             let field = app.process_state.sort_field;
@@ -4981,7 +5090,13 @@ mod tests {
 
     #[test]
     fn test_navigation_keys_leave_the_hidden_process_table_alone() {
-        for view in [View::Cpu, View::Memory, View::Health, View::System] {
+        for view in [
+            View::Cpu,
+            View::Memory,
+            View::Health,
+            View::Gpu,
+            View::System,
+        ] {
             let mut app = test_app(ThemeName::Cyberpunk, 1000, "/tmp".to_string(), true);
             app.snapshot.processes =
                 vec![proc_with(11, None, "a", 1.0), proc_with(22, None, "b", 2.0)];

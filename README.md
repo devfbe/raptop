@@ -162,7 +162,7 @@ Press `?` in raptop for the same overview.
 | `q` / `Q` | Quit |
 | `Ctrl+C` | Quit — also from dialogs and text fields |
 | `Ctrl+Z` | Suspend to the shell (`fg` resumes) |
-| `Esc` | Close an overlay, clear an applied filter, or leave a detail view; from Health, System, Cgroups, Connections and Containers go back to the dashboard; otherwise quit |
+| `Esc` | Close an overlay, clear an applied filter, or leave a detail view; from Health, GPUs, System, Cgroups, Connections and Containers go back to the dashboard; otherwise quit |
 | `?` / `F1` | Help overlay (`j`/`k`/`g`/`G` scroll it) |
 | `F2` | Settings overlay |
 | `t` / `F3` | Next theme |
@@ -186,6 +186,7 @@ Press `?` in raptop for the same overview.
 | `5` | Network |
 | `6` | Processes |
 | `7` / `B` | Hardware health: sensors, batteries, fans, pressure |
+| `a` | GPUs: every reading (load, memory, clocks, power, PCIe, throttling, driver) and the processes using each GPU |
 | `8` | System information (neofetch-style) |
 | `9` | Cgroup explorer |
 | `0` | Network connections |

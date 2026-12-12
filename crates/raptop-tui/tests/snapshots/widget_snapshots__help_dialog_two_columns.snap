@@ -28,8 +28,8 @@ expression: output
                         ║         5  │  Network detailed view                            v  │  Tag/untag the selected process          ║
                         ║         6  │  Process table view                               V  │  Clear all tags                          ║
                         ║         7  │  Hardware health (sensors/battery/fans)        F9/x  │  Send signal (to all tagged, if any)     ║
-                        ║         8  │  System information (neofetch-style)                                                            ║
-                        ║         9  │  Cgroup v2 tree explorer                   ── Tree Views (Process Tree, Cgroups) ──             ║
-                        ║         0  │  Network connections (ss/netstat)             Space  │  Expand/collapse selected node           ║
-                        ║         B  │  Hardware health (alt shortcut)                   e  │  Expand all nodes                        ║
+                        ║         a  │  GPUs: every reading and GPU processes                                                          ║
+                        ║         8  │  System information (neofetch-style)       ── Tree Views (Process Tree, Cgroups) ──             ║
+                        ║         9  │  Cgroup v2 tree explorer                      Space  │  Expand/collapse selected node           ║
+                        ║         0  │  Network connections (ss/netstat)                 e  │  Expand all nodes                        ║
                         ╚══════════════════════════════════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════════════════════════════════╝

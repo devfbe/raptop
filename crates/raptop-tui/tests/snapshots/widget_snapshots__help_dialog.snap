@@ -27,6 +27,6 @@ expression: output
             ║         5  │  Network detailed view                  ║
             ║         6  │  Process table view                     ║
             ║         7  │  Hardware health (sensors/battery/fans) ║
+            ║         a  │  GPUs: every reading and GPU processes  ║
             ║         8  │  System information (neofetch-style)    ║
-            ║         9  │  Cgroup v2 tree explorer                ║
             ╚══════════ ↑↓ scroll  •  ?/F1/Esc to close ═══════════╝
