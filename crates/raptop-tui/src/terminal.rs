@@ -11,9 +11,15 @@
 //!   `quit_requested`, so the loop ends and the guard restores
 //! - Ctrl+Z / `SIGTSTP` → `suspend` restores the terminal, stops the
 //!   process and sets everything up again on `SIGCONT`
+//! - the terminal vanishes (window closed, SSH dropped, tmux pane killed)
+//!   → `wait_for_input` reports the hangup and the loop ends. crossterm
+//!   0.29 must not be asked to wait on a hung-up terminal: its reader spins
+//!   forever on `read() == 0` and never returns, deaf even to SIGTERM.
 
 use std::io::{self, stdout};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crossterm::{
     cursor::Show,
@@ -72,6 +78,51 @@ pub(crate) fn restore() {
     let _ = execute!(stdout(), DisableMouseCapture);
     let _ = disable_raw_mode();
     let _ = execute!(stdout(), LeaveAlternateScreen, Show);
+}
+
+/// What [`wait_for_input`] found on the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Input {
+    /// Input is waiting, or a signal (a resize) cut the wait short.
+    Ready,
+    /// Nothing arrived before the timeout.
+    Idle,
+    /// The terminal is gone: nothing will ever arrive again.
+    HungUp,
+}
+
+/// Wait up to `timeout` for input on the terminal `tty`.
+///
+/// A hangup wins over waiting input: a vanished terminal reads as both.
+///
+/// # Errors
+///
+/// Fails when poll(2) fails for another reason than a signal.
+pub(crate) fn wait_for_input(tty: BorrowedFd<'_>, timeout: Duration) -> io::Result<Input> {
+    let mut pollfd = libc::pollfd {
+        fd: tty.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `pollfd` is one valid, initialised entry, and its descriptor
+    // is borrowed for the whole call.
+    let ready = unsafe { libc::poll(&raw mut pollfd, 1, millis) };
+    if ready < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(Input::Ready)
+        } else {
+            Err(error)
+        };
+    }
+    if pollfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+        Ok(Input::HungUp)
+    } else if pollfd.revents & libc::POLLIN != 0 {
+        Ok(Input::Ready)
+    } else {
+        Ok(Input::Idle)
+    }
 }
 
 /// Whether a termination signal (SIGTERM, SIGHUP, SIGINT) has arrived.
@@ -207,6 +258,51 @@ fn set_signal_handler(signal: libc::c_int, handler: libc::sighandler_t) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+
+    /// A pipe: `(read end, write end)`.
+    fn pipe() -> (OwnedFd, OwnedFd) {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for the two descriptors pipe(2) writes.
+        let result = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        assert_eq!(result, 0, "pipe: {}", io::Error::last_os_error());
+        // SAFETY: pipe(2) succeeded, so both are open and owned by nobody else.
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn test_wait_for_input_times_out_without_input() {
+        let (reader, _writer) = pipe();
+        let input = wait_for_input(reader.as_fd(), Duration::from_millis(10)).expect("poll");
+        assert_eq!(input, Input::Idle);
+    }
+
+    #[test]
+    fn test_wait_for_input_reports_waiting_input() {
+        let (reader, writer) = pipe();
+        let written = write_bytes(&writer, b"q");
+        assert_eq!(written, 1);
+        let input = wait_for_input(reader.as_fd(), Duration::from_secs(5)).expect("poll");
+        assert_eq!(input, Input::Ready);
+    }
+
+    #[test]
+    fn test_wait_for_input_reports_a_hung_up_terminal_even_with_input_left() {
+        // A vanished terminal reads as readable *and* hung up; crossterm
+        // would then spin forever on read() == 0, so the hangup must win.
+        let (reader, writer) = pipe();
+        write_bytes(&writer, b"q");
+        drop(writer);
+        let input = wait_for_input(reader.as_fd(), Duration::from_secs(5)).expect("poll");
+        assert_eq!(input, Input::HungUp);
+    }
+
+    /// write(2) `bytes` to `fd`.
+    fn write_bytes(fd: &OwnedFd, bytes: &[u8]) -> isize {
+        // SAFETY: `bytes` is valid for its length; `fd` is open.
+        unsafe { libc::write(fd.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) }
+    }
 
     #[test]
     fn test_mouse_capture_does_not_ask_for_motion_events() {

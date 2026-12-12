@@ -3,6 +3,7 @@
 //! The main application struct, event loop, keyboard handling, view switching,
 //! and UI layout orchestration. This is the heart of the TUI frontend.
 
+use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -614,6 +615,8 @@ impl App {
     pub fn run(mut self, mut terminal: DefaultTerminal) -> Result<()> {
         let mut last_tick = Instant::now();
         self.start_collector_thread()?;
+        // The controlling terminal, watched for input and hangup.
+        let tty = std::fs::File::open("/dev/tty")?;
 
         if let Some(enabled) = self.take_mouse_capture_change() {
             crate::terminal::set_mouse_capture(enabled)?;
@@ -633,9 +636,18 @@ impl App {
             } else {
                 SIGNAL_CHECK_INTERVAL
             };
+            // raptop waits on the terminal itself, so a vanished terminal
+            // is noticed here: crossterm is only asked once input is
+            // waiting, and then without waiting (see `terminal`).
             let mut changed = false;
-            if event::poll(timeout.min(wake_up))? {
-                changed = self.handle_event(event::read()?);
+            match crate::terminal::wait_for_input(tty.as_fd(), timeout.min(wake_up))? {
+                crate::terminal::Input::HungUp => self.should_quit = true,
+                crate::terminal::Input::Ready | crate::terminal::Input::Idle => {
+                    // Also picks up a resize and events crossterm buffered.
+                    while event::poll(Duration::ZERO)? {
+                        changed |= self.handle_event(event::read()?);
+                    }
+                }
             }
 
             if crate::terminal::quit_requested() {
