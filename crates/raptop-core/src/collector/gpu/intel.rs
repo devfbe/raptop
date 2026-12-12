@@ -329,7 +329,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         alder_lake(root.path());
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now(), false);
 
         assert_eq!(gpus.len(), 1);
         let gpu = &gpus[0];
@@ -351,7 +351,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         alder_lake(root.path());
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now(), false);
 
         let gpu = &gpus[0];
         assert_eq!(gpu.vendor, GpuVendor::Intel);
@@ -368,10 +368,10 @@ mod tests {
         let mut tracker = GpuTracker::default();
         let start = Instant::now();
 
-        tracker.collect(&drm, start);
+        tracker.collect(&drm, start, false);
         // 250 ms idle out of 1000 ms.
         write(&dir, "gt/gt0/rc6_residency_ms", "1250");
-        let gpus = tracker.collect(&drm, start + Duration::from_secs(1));
+        let gpus = tracker.collect(&drm, start + Duration::from_secs(1), false);
 
         let busy = gpus[0].busy_percent.expect("busy");
         assert!((busy - 75.0).abs() < 0.01, "busy = {busy}");
@@ -385,9 +385,9 @@ mod tests {
         let mut tracker = GpuTracker::default();
         let start = Instant::now();
 
-        tracker.collect(&drm, start);
+        tracker.collect(&drm, start, false);
         write(&dir, "gt/gt0/rc6_residency_ms", "10");
-        let gpus = tracker.collect(&drm, start + Duration::from_secs(1));
+        let gpus = tracker.collect(&drm, start + Duration::from_secs(1), false);
 
         assert_eq!(gpus[0].busy_percent, None);
     }
@@ -400,7 +400,7 @@ mod tests {
         write(&dir, "gt/gt0/throttle_reason_thermal", "1");
         write(&dir, "gt/gt0/throttle_reason_pl1", "1");
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now(), false);
 
         assert!(gpus[0].is_throttled());
         assert_eq!(
@@ -417,7 +417,7 @@ mod tests {
         write(&dir, "gt_act_freq_mhz", "300");
         write(&dir, "gt_RP0_freq_mhz", "1100");
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now(), false);
 
         assert_eq!(gpus[0].graphics_mhz, Some(300));
         assert_eq!(gpus[0].graphics_max_mhz, Some(1100));
@@ -444,7 +444,7 @@ mod tests {
         write(&dir, "device/hwmon/hwmon9/temp2_input", "61500");
         write(&dir, "device/hwmon/hwmon9/temp2_label", "pkg");
 
-        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now());
+        let gpus = GpuTracker::default().collect(&root.path().join("drm"), Instant::now(), false);
 
         let gpu = &gpus[0];
         assert_eq!(gpu.driver, "xe");

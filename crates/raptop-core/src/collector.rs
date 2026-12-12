@@ -100,6 +100,9 @@ pub struct SystemCollector {
     /// Whether [`Self::refresh`] lists the network connections.
     collect_connections: bool,
 
+    /// Whether [`Self::refresh`] takes the GPU readings that take long.
+    collect_gpu_details: bool,
+
     /// Timestamp of the last successful refresh (for computing per-second rates).
     last_refresh: std::time::Instant,
 }
@@ -132,6 +135,7 @@ impl SystemCollector {
             prev_package_throttle_count: None,
             containers: ContainerTracker::new(),
             collect_connections: true,
+            collect_gpu_details: false,
             last_refresh: std::time::Instant::now(),
         }
     }
@@ -173,10 +177,13 @@ impl SystemCollector {
             Vec::new()
         };
         let batteries = battery::collect_batteries(std::path::Path::new(POWER_SUPPLY_ROOT));
-        let mut gpus = self
-            .gpus
-            .collect(std::path::Path::new(DRM_ROOT), std::time::Instant::now());
+        let mut gpus = self.gpus.collect(
+            std::path::Path::new(DRM_ROOT),
+            std::time::Instant::now(),
+            self.collect_gpu_details,
+        );
         gpu::add_package_temperature(&mut gpus, &sensors);
+        gpu::add_process_names(&mut gpus, &processes);
         let fans = Self::collect_fans();
         let containers = self.containers.collect(&processes);
         let load_average = self.collect_load_average();
@@ -220,6 +227,14 @@ impl SystemCollector {
     /// off in between; the snapshots then have no connections.
     pub fn set_collect_connections(&mut self, collect: bool) {
         self.collect_connections = collect;
+    }
+
+    /// Whether [`Self::refresh`] takes the GPU readings that take long:
+    /// the PCIe throughput of NVIDIA GPUs, which NVML samples for about
+    /// 20 ms per direction. Off by default; a frontend turns it on while
+    /// it shows them.
+    pub fn set_collect_gpu_details(&mut self, collect: bool) {
+        self.collect_gpu_details = collect;
     }
 
     /// The Docker API socket queried for container names and images.

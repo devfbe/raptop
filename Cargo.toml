@@ -22,6 +22,8 @@ raptop-tui = { path = "crates/raptop-tui", version = "0.1.0" }
 # Core system info
 sysinfo = "0.34"
 libc = "0.2"
+# NVIDIA GPUs: NVML, loaded at runtime (no link-time dependency on the driver)
+nvml-wrapper = "0.13"
 
 # Serialization (for config, snapshots, export)
 serde = { version = "1", features = ["derive"] }
