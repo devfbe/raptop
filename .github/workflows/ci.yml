@@ -9,12 +9,23 @@ on:
 permissions:
   contents: read
 
+# Only actions published by GitHub itself; everything else is a plain command.
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  # Incremental artifacts only bloat the cache in CI.
+  CARGO_INCREMENTAL: 0
+  # Tool versions: bump them here, the caches follow.
+  NEXTEST_VERSION: 0.9.152
+  CARGO_AUDIT_VERSION: 0.23.0
+  NIX_VERSION: 2.36.0
+  # sha256 of https://releases.nixos.org/nix/nix-$NIX_VERSION/install; the
+  # script itself checks the hash of the tarball it downloads.
+  NIX_INSTALLER_SHA256: 8388dfd4d3c3a0c2dc79f764d453eafcc244255f47c93c1958f4775af22f0353
 
 jobs:
   fmt:
@@ -22,9 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
       - run: cargo fmt --all --check
 
   clippy:
@@ -32,10 +44,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust stable
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Cache cargo
+        uses: actions/cache@v6
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -43,11 +67,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - name: Install Rust stable
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Cache cargo
+        uses: actions/cache@v6
         with:
-          tool: cargo-nextest
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-
+      - name: Cache cargo-nextest
+        id: nextest
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: cargo-nextest-${{ env.NEXTEST_VERSION }}-${{ env.ImageOS }}
+      - name: Install cargo-nextest
+        if: steps.nextest.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-nextest --version "$NEXTEST_VERSION"
       - name: nextest
         run: cargo nextest run --workspace --locked
       - name: doc tests
@@ -58,8 +102,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust stable
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
@@ -70,10 +128,22 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # Keep in sync with `rust-version` in Cargo.toml.
-      - uses: dtolnay/rust-toolchain@master
+      - name: Install Rust 1.88
+        id: rust
+        run: |
+          rustup toolchain install 1.88 --profile minimal
+          rustup default 1.88
+          echo "version=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - name: Cache cargo
+        uses: actions/cache@v6
         with:
-          toolchain: "1.88"
-      - uses: Swatinem/rust-cache@v2
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ github.job }}-${{ steps.rust.outputs.version }}-
       - run: cargo build --workspace --all-targets --locked
 
   audit:
@@ -81,9 +151,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: taiki-e/install-action@v2
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cache cargo-audit
+        id: audit
+        uses: actions/cache@v6
         with:
-          tool: cargo-audit
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ env.CARGO_AUDIT_VERSION }}-${{ env.ImageOS }}
+      - name: Install cargo-audit
+        if: steps.audit.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
       - run: cargo audit
 
   nix:
@@ -91,5 +171,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: cachix/install-nix-action@v31
+      - name: Install Nix
+        run: |
+          installer="$RUNNER_TEMP/nix-install"
+          curl -sSfL -o "$installer" "https://releases.nixos.org/nix/nix-$NIX_VERSION/install"
+          echo "$NIX_INSTALLER_SHA256  $installer" | sha256sum -c -
+          echo "experimental-features = nix-command flakes" > "$RUNNER_TEMP/nix.conf"
+          sh "$installer" --daemon --yes --no-channel-add \
+            --nix-extra-conf-file "$RUNNER_TEMP/nix.conf"
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
       - run: nix flake check -L
